@@ -1,0 +1,10 @@
+/.cache/
+/web/node_modules/
+/web/dist/
+/state/
+/config/
+/vault/
+/secrets/
+/gm-chronicler
+*.sqlite*
+.env

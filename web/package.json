@@ -1,0 +1,23 @@
+{
+  "name": "gm-chronicler-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "5.90.21",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "toml-eslint-parser": "1.0.3"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "playwright-core": "1.58.2",
+    "typescript": "5.9.3",
+    "vite": "7.3.1"
+  }
+}

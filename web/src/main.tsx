@@ -1,0 +1,213 @@
+import {StrictMode, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react'
+import {createRoot} from 'react-dom/client'
+import {QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
+import {actionId, json, label, request, stamp, type Action, type Document, type Models, type Run, type Snapshot} from './api'
+import {ModelForm, modelForm} from './model-form'
+import './style.css'
+
+const client = new QueryClient({defaultOptions: {queries: {retry: false, staleTime: 0}}})
+const snapshotKey = ['snapshot']
+const modelsKey = ['models']
+const actionable = (r: Run) => !finished(r) && !/^(waiting|running|releasing|generating|queued)$/i.test(r.status) && !(r.private && r.approved)
+const attention = (r: Run) => actionable(r) && (/held|review|interrupted|failed|blocked|approved/i.test(r.status) || (r.documents ?? []).some(d => /held|blocked|fail/i.test(d.state)))
+const nextScan = (snapshot: Snapshot) => snapshot.automation === false ? 'Nightly disabled' : stamp(snapshot.nextScan)
+const finished = (r: Run) => /^(released|complete|completed|done)$/i.test(r.status)
+function Status({value}: {value: string}) {return <span className="status">{label(value || 'Unknown')}</span>}
+function ErrorNotice({error}: {error: Error | null}) {return error && <p role="alert" className="notice">{error.message} Your unsaved work is unchanged; refresh and retry if needed.</p>}
+function Empty({children}: {children: ReactNode}) {return <p className="muted empty">{children}</p>}
+function Heading({eyebrow, title, children}: {eyebrow: string; title: string; children?: ReactNode}) {return <header className="heading"><p className="eyebrow">{eyebrow}</p><h1>{title}</h1>{children && <p className="muted">{children}</p>}</header>}
+
+function RunList({runs, open}: {runs: Run[]; open: (id: string) => void}) {
+  if (!runs.length) return <Empty>No sessions in this list.</Empty>
+  return <ul className="ledger-list">{runs.map(r => <li key={r.id}>
+    <div className="date-stamp"><strong>{r.date || 'Undated'}</strong><span>Session {r.number}</span></div>
+    <div className="run-name"><h3>{r.campaign || 'Untitled campaign'}</h3><p>{r.slot} · <Status value={r.status}/></p>{r.reason && <p className="muted">{r.reason}</p>}</div>
+    <button onClick={() => open(r.id)} aria-label={`Open ${r.campaign} session ${r.number}`}>Open session <span aria-hidden="true">→</span></button>
+  </li>)}</ul>
+}
+function Activity({snapshot, open}: {snapshot: Snapshot; open: (id: string) => void}) {
+  const events = [...(snapshot.events ?? [])].sort((a,b) => b.sequence - a.sequence)
+  return events.length ? <ol className="activity">{events.map(e => <li key={e.sequence}>
+    <time dateTime={e.at}>{stamp(e.at)}</time><div><strong>{label(e.stage)}</strong><p>{e.detail}</p>{e.run && <button className="text-button" onClick={() => open(e.run)}> {snapshot.runs?.find(r => r.id === e.run)?.campaign ?? e.run} <span aria-hidden="true">→</span></button>}</div>
+  </li>)}</ol> : <Empty>No activity has been recorded.</Empty>
+}
+
+type View = 'morning' | 'sessions' | 'attention' | 'activity' | 'import' | 'models' | 'settings' | 'workbench'
+const navigation: {id: View; name: string}[] = [{id:'morning',name:'Morning report'},{id:'sessions',name:'Sessions'},{id:'attention',name:'Attention'},{id:'activity',name:'Activity'},{id:'import',name:'Private import'},{id:'models',name:'Models'},{id:'settings',name:'Settings'}]
+function App() {
+  const query = useQuery({queryKey: snapshotKey, queryFn: () => request<Snapshot>('/snapshot')})
+  const qc = useQueryClient()
+  const [view, setView] = useState<View>('morning')
+  const [runId, setRunId] = useState('')
+  const [connection, setConnection] = useState<'connecting'|'live'|'stale'>('connecting')
+  const [dirty, setDirty] = useState(false)
+  const heading = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const sequence = qc.getQueryData<Snapshot>(snapshotKey)?.sequence ?? 0
+    const stream = new EventSource(`/api/events?after=${sequence}`)
+    const refresh = () => {setConnection('connecting'); void qc.fetchQuery({queryKey:snapshotKey,queryFn:()=> request<Snapshot>('/snapshot'),staleTime:0}).then(()=>{if(stream.readyState===EventSource.OPEN)setConnection('live')},()=>setConnection('stale')); void qc.invalidateQueries({queryKey: modelsKey})}
+    stream.onopen = refresh
+    stream.onmessage = refresh
+    stream.addEventListener('update', refresh)
+    stream.addEventListener('snapshot', refresh)
+    stream.addEventListener('event', refresh)
+    stream.onerror = () => setConnection('stale')
+    return () => stream.close()
+  }, [qc])
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (event: BeforeUnloadEvent) => {event.preventDefault(); event.returnValue = ''}
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+  const navigate = (next: View, id = '') => {
+    if (next === view && (next !== 'workbench' || id === runId)) return
+    if (dirty && !window.confirm('Discard unsaved changes and leave this page?')) return
+    setDirty(false); setView(next); setRunId(id); requestAnimationFrame(() => heading.current?.focus())
+  }
+  const open = (id: string) => navigate('workbench', id)
+  const snapshot = query.data
+  const runs = [...(snapshot?.runs ?? [])].sort((a,b) => b.date.localeCompare(a.date) || b.number - a.number)
+  const issues = runs.filter(attention)
+  const next = issues[0] ?? runs.find(actionable)
+  const scan = useMutation({mutationFn: () => request('/scan', json('POST', snapshot!.csrf, {})), onSuccess: () => qc.invalidateQueries({queryKey:snapshotKey})})
+  const stale = query.isError || connection !== 'live'
+  return <><a className="skip" href="#main">Skip to content</a><div className="shell">
+    <aside><div className="masthead"><p className="eyebrow">Campaign operations</p><div className="brand">GM Chronicler</div><p className="muted">The session ledger</p></div>
+      <nav aria-label="Main navigation">{navigation.map(n => <button key={n.id} className={view === n.id ? 'active' : ''} aria-current={view === n.id ? 'page' : undefined} onClick={() => navigate(n.id)}>{n.name}{n.id === 'attention' && issues.length > 0 && <span className="count">{issues.length}</span>}</button>)}</nav>
+      <div className="sidebar-foot"><span className="eyebrow">Publication policy</span><p>Private imports never publish. Managed campaigns may be configured to auto-release.</p></div>
+    </aside>
+    <main id="main" ref={heading} tabIndex={-1}>
+      <div className="topline"><span className="eyebrow">Ledger / {view === 'workbench' ? 'Session workbench' : navigation.find(n => n.id === view)?.name}</span><span role="status" className="connection">{query.isError || connection === 'stale' ? 'Updates interrupted' : connection === 'live' ? 'Live updates' : 'Connecting…'}</span></div>
+      {(query.isError || connection === 'stale') && <div className="notice" role="alert">Live information may be out of date. Your edits are kept. <button onClick={() => void query.refetch()} disabled={query.isFetching}>Refresh ledger</button></div>}
+      {!snapshot ? <><Heading eyebrow="Session ledger" title={query.isError ? 'Could not read ledger' : 'Opening ledger…'}/><ErrorNotice error={query.error}/>{query.isError && <button onClick={() => void query.refetch()}>Try again</button>}</> : <>
+        {view === 'morning' && <><Heading eyebrow={new Date().toLocaleDateString(undefined,{weekday:'long',year:'numeric',month:'long',day:'numeric'})} title="Morning report">Review the latest sessions before anything leaves the ledger.</Heading>
+          <div className="morning-grid"><section className="lead"><p className="eyebrow">Next action</p>{next ? <><h2>{next.campaign} · session {next.number}</h2><p className="muted">{next.date} · {label(next.status)}{next.reason && ` — ${next.reason}`}</p><button className="primary" onClick={() => open(next.id)}>Open session workbench →</button></> : <><h2>Ledger is clear</h2><p className="muted">No session needs a decision right now. Scan for recordings or import a ZIP privately.</p><button className="primary" disabled={scan.isPending || snapshot.scanning || stale} onClick={() => scan.mutate()}>{(scan.isPending || snapshot.scanning) ? 'Scanning…' : 'Scan for recordings'}</button></>}</section>
+          <div className="summary"><div><span className="eyebrow">Sessions</span><strong>{runs.length}</strong><button className="text-button" onClick={() => navigate('sessions')}>View ledger →</button></div><div><span className="eyebrow">Need attention</span><strong>{issues.length}</strong><button className="text-button" onClick={() => navigate('attention')}>Review queue →</button></div><div><span className="eyebrow">Next scan</span><strong className="scan-date">{nextScan(snapshot)}</strong><button disabled={scan.isPending || snapshot.scanning || stale} className="text-button" onClick={() => scan.mutate()}>{(scan.isPending || snapshot.scanning) ? 'Scanning…' : 'Scan now →'}</button></div></div></div><ErrorNotice error={scan.error}/>
+          <section><div className="section-heading"><h2>Recent sessions</h2><button className="text-button" onClick={() => navigate('sessions')}>All sessions →</button></div><RunList runs={runs.slice(0,5)} open={open}/></section></>}
+        {view === 'sessions' && <><Heading eyebrow="Session index" title="Sessions">Recordings, drafts and release records by session date.</Heading><RunList runs={runs} open={open}/></>}
+        {view === 'attention' && <><Heading eyebrow="Review queue" title="Attention">Sessions with unresolved work, findings or a local failure.</Heading><RunList runs={issues} open={open}/></>}
+        {view === 'activity' && <><Heading eyebrow={`Ledger entry ${snapshot.sequence}`} title="Activity">Processing and release history, newest first.</Heading><Activity snapshot={snapshot} open={open}/></>}
+        {view === 'import' && <ImportForm csrf={snapshot.csrf} stale={stale} setDirty={setDirty}/>}
+        {view === 'models' && <ModelsEditor csrf={snapshot.csrf} stale={stale} currentRevision={snapshot.modelsRevision} setDirty={setDirty}/>}
+        {view === 'settings' && <><Heading eyebrow="Installation" title="Settings">Read-only installation status. Change installation settings on the server; model settings are edited in Models.</Heading><section className="panel"><h2>Installed configuration</h2><dl className="settings-grid"><div><dt>Nightly automation</dt><dd>{snapshot.automation === undefined ? 'Not reported' : snapshot.automation ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Test mode</dt><dd>{snapshot.testMode === undefined ? 'Not reported' : snapshot.testMode ? 'Enabled — no external publication' : 'Disabled'}</dd></div><div><dt>Next scan</dt><dd>{nextScan(snapshot)}</dd></div><div><dt>Config location</dt><dd><code>/config/config.toml</code> <span className="muted">(default; active path not reported)</span></dd></div></dl></section></>}
+        {view === 'workbench' && (() => {const run = runs.find(r => r.id === runId); return run ? <Workbench key={run.id} run={run} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty}/> : <><Heading eyebrow="Workbench" title="Session not found"/><button onClick={() => navigate('sessions')}>Return to sessions</button></>})()}
+      </>}
+    </main></div></>
+}
+
+function ImportForm({csrf, stale, setDirty}: {csrf:string; stale:boolean; setDirty:(dirty:boolean)=>void}) {
+  const qc = useQueryClient()
+  const form = useRef<HTMLFormElement>(null)
+  const mutation = useMutation({mutationFn: (body:FormData) => request('/import', {method:'POST', headers:{'X-CSRF-Token': csrf}, body}), onSuccess: async () => {form.current?.reset(); setDirty(false); await qc.invalidateQueries({queryKey:snapshotKey})}})
+  const submit = (e:FormEvent<HTMLFormElement>) => {e.preventDefault(); mutation.mutate(new FormData(e.currentTarget))}
+  return <><Heading eyebrow="Manual intake" title="Import a recording ZIP">Imports are private and never publish, even after approval. Review documents and download them locally.</Heading>
+    <form className="panel form" ref={form} onSubmit={submit} onChange={() => {setDirty(true); if (mutation.isSuccess) mutation.reset()}}><fieldset disabled={stale || mutation.isPending}><legend>Session identification</legend>
+      <label>Recording ZIP or subtitles<input type="file" accept=".zip,.srt,.vtt,application/zip" name="file" required/></label>
+      <div className="form-grid"><label>Campaign<input name="campaign" required/></label><label>Slot reference (optional)<input name="slot"/></label><label>Session date<input type="date" name="date" required/></label><label>Session number<input type="number" name="number" min="0" step="1" required/></label></div><label>Optional dramatic recap<select name="dramatic" defaultValue="off"><option value="off">No</option><option value="on">Include dramatic recap</option></select></label>
+      <button className="primary" type="submit">{mutation.isPending ? 'Importing…' : 'Import privately'}</button></fieldset><ErrorNotice error={mutation.error}/>{mutation.isSuccess && <p role="status">Recording imported. Open Sessions to continue.</p>}</form></>
+}
+
+function ModelDiff({original, proposed}: {original:string; proposed:string}) {
+  const a = original.split('\n'), b = proposed.split('\n')
+  let start = 0, end = 0
+  while (start < Math.min(a.length,b.length) && a[start] === b[start]) start++
+  while (end < Math.min(a.length,b.length)-start && a[a.length-1-end] === b[b.length-1-end]) end++
+  return <div className="form-grid"><div><h3>Original · removed lines</h3><pre>{a.slice(start,a.length-end).map((line,i) => `− ${start+i+1}: ${line}`).join('\n') || 'No removed lines'}</pre></div><div><h3>Proposed · added lines</h3><pre>{b.slice(start,b.length-end).map((line,i) => `+ ${start+i+1}: ${line}`).join('\n') || 'No added lines'}</pre></div></div>
+}
+
+function ModelsEditor({csrf, stale, currentRevision, setDirty}: {csrf:string; stale:boolean; currentRevision:string; setDirty:(dirty:boolean)=>void}) {
+  const qc = useQueryClient()
+  const query = useQuery({queryKey:modelsKey, queryFn:() => request<Models>('/models')})
+  const [draft, setDraft] = useState<Models|null>(null)
+  const [showDiff, setShowDiff] = useState(false)
+  const base = draft === null ? query.data : draft
+  const [text, setText] = useState('')
+  const value = draft === null ? query.data?.text ?? '' : text
+  const [invalid, setInvalid] = useState<Record<string,string>>({})
+  const hasInvalid = Object.keys(invalid).length > 0
+  const ast = modelForm(value)
+  const advanced = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {if (!ast && advanced.current) advanced.current.open = true},[ast])
+  const dirty = draft !== null && (value !== draft.text || hasInvalid)
+  const conflict = dirty && (draft.revision !== query.data?.revision || (currentRevision && currentRevision !== draft.revision))
+  useEffect(() => {setDirty(dirty); if (!dirty) setDraft(null)},[dirty,draft,setDirty])
+  const discard = () => {setDraft(null); setInvalid({}); setShowDiff(false)}
+  const change = (next:string) => {if (draft === null) setDraft(query.data!); setText(next); setShowDiff(false); if (mutation.isSuccess) mutation.reset()}
+  const invalidChange = (next:Record<string,string>) => {if (Object.keys(next).length && draft === null) {setDraft(query.data!); setText(value)}; setInvalid(next); setShowDiff(false); if (mutation.isSuccess) mutation.reset()}
+  const mutation = useMutation({mutationFn: () => request('/models', json('PUT',csrf,{text:value, revision:base!.revision,confirm:true})), onSuccess: async () => {await Promise.all([qc.invalidateQueries({queryKey:modelsKey}),qc.invalidateQueries({queryKey:snapshotKey})]); discard()}})
+  return <><Heading eyebrow="Configuration" title="Model settings">Configure the models that extract evidence, write drafts and review sessions. Changes apply only after you compare and explicitly save a new revision.</Heading>
+    {!query.data ? <><ErrorNotice error={query.error}/>{query.isError ? <button onClick={() => void query.refetch()}>Retry</button> : <p>Loading model configuration…</p>}</> : <section className="panel form"><p className="eyebrow">Revision <code>{base?.revision}</code></p>{conflict && <p className="notice" role="alert">Another model revision is current. Your local changes are preserved. Copy them before discarding to load the new revision.</p>}
+      {ast ? <ModelForm ast={ast} text={value} onChange={change} invalid={invalid} setInvalid={invalidChange} disabled={mutation.isPending}/> : <p role="alert" className="notice">The TOML cannot be parsed. Fix it in Advanced TOML; your draft is preserved.</p>}
+      {hasInvalid && <p role="alert" className="notice">Correct the highlighted form values before comparing or editing raw TOML. Nothing has been saved.</p>}
+      <details ref={advanced}><summary>Advanced TOML (all settings)</summary><p className="muted">The form and TOML share the same draft. Options not shown in the form are preserved. Never paste actual tokens.</p><label>Model configuration (TOML)<textarea rows={18} spellCheck={false} value={value} disabled={mutation.isPending || hasInvalid} onChange={e => change(e.target.value)}/></label></details>
+      <p role="status" className="muted">{dirty ? 'Unsaved changes' : 'No unsaved changes'}</p>
+      <div className="actions"><button disabled={!dirty || hasInvalid || mutation.isPending} onClick={() => setShowDiff(!showDiff)}>{showDiff ? 'Hide comparison' : 'Compare changes'}</button><button disabled={!draft || mutation.isPending} onClick={() => {if (!dirty || window.confirm('Discard the unsaved model configuration?')) discard()}}>Discard changes</button></div>
+      {showDiff && <div className="diff"><h2>Review changes</h2><ModelDiff original={base?.text ?? ''} proposed={value}/><p className="muted">Changed line range; unchanged beginning and end are omitted.</p><button className="primary" disabled={!dirty || hasInvalid || !ast || !!conflict || stale || query.isError || mutation.isPending} onClick={() => {if(window.confirm('Save the proposed TOML as the new model configuration?')) mutation.mutate()}}>{mutation.isPending ? 'Saving…' : 'Confirm and save revision'}</button></div>}
+      <ErrorNotice error={mutation.error ?? query.error}/>{mutation.isSuccess && <p role="status">Model configuration saved.</p>}</section>}</>
+}
+
+function Workbench({run, csrf, stale, testMode, setDirty}: {run: Run; csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void}) {
+  const qc = useQueryClient()
+  const docs = run.documents ?? []
+  const [selected, setSelected] = useState('')
+  const doc = docs.find(d => d.kind === selected) ?? docs[0]
+  const [mapping, setMapping] = useState<{version:number; values:Record<string,string>}|null>(null)
+  const [draft, setDraft] = useState<{version:number; doc:Document; text:string}|null>(null)
+  const [reason, setReason] = useState('')
+  const [reasonVersion, setReasonVersion] = useState(run.version)
+  const changed = !!draft && draft.text !== draft.doc.text
+  const mappingChanged = !!mapping
+  const dirty = changed || mappingChanged || !!reason
+  const conflict = (changed && draft.version !== run.version) || (mappingChanged && mapping.version !== run.version) || (!!reason && reasonVersion !== run.version)
+  useEffect(() => {setDirty(dirty)},[dirty,setDirty])
+  const mutation = useMutation({mutationFn: (action:Action) => request<Run>(`/runs/${encodeURIComponent(run.id)}/action`,json('POST',csrf,action)), onError: () => qc.invalidateQueries({queryKey:snapshotKey}), onSuccess: async (updated, action) => {
+    if (updated?.id === run.id) qc.setQueryData<Snapshot>(snapshotKey, old => old ? {...old,runs:old.runs?.map(r => r.id === updated.id && r.version < updated.version ? updated : r) ?? []} : old)
+    if (action.action === 'map') setMapping(null)
+    if (action.action === 'edit' || action.action === 'correct shared fact') setDraft(null)
+    setReason(''); await qc.invalidateQueries({queryKey:snapshotKey})
+  }})
+  const busy = /^(running|releasing|generating|queued)$/i.test(run.status)
+  const locked = stale || busy || mutation.isPending || conflict
+  const act = (action:string, extra:Partial<Action> = {}) => mutation.mutate({action,version:run.version,actionId:actionId(),...extra})
+  const docAction = (action:string, extra:Partial<Action> = {}) => doc && act(action,{kind:doc.kind,revision:doc.revision,...extra})
+  const selectDoc = (kind:string) => {if (kind === doc?.kind) return; if ((changed || reason) && !window.confirm('Discard unsaved document edits and reason?')) return; setDraft(null); setSelected(kind); setReason('')}
+  const discard = () => {if (window.confirm('Discard unsaved changes in this workbench?')) {setDraft(null); setMapping(null); setReason('')}}
+  const values = mapping?.values ?? run.mapping ?? {}
+  const voices = run.source?.voices ?? []
+  const tracks = run.source?.tracks ?? []
+  const text = draft?.text ?? doc?.text ?? ''
+  const approvedDocs = ['full','teaser'].every(k => docs.some(d => d.kind === k)) && docs.every(d => /^(accepted|accepted with warnings|omitted)$/i.test(d.state))
+  const allMapped = voices.length > 0 && voices.every(v => !!values[v]) && new Set(voices.map(v => values[v])).size === voices.length
+  const publicationBlocked = run.private || testMode || run.receipts?.some(r => /^(intent|uncertain)$/i.test(r.state))
+  const editingBlocked = finished(run) || run.approved || busy || !!run.receipts?.some(r => /^(intent|uncertain|sent|delivered)$/i.test(r.state))
+  const released = finished(run)
+  const uncertainDoc = !!doc && /^(drafting|revising|omitted)$/i.test(doc.state)
+  const optionalDoc = !!doc && ['snarky','limerick','dramatic','campaign so far'].includes(doc.kind)
+  const docLocked = editingBlocked || uncertainDoc
+  const shared = doc?.kind === 'full' && docs.length > 1
+  const docEditLocked = docLocked
+  return <><Heading eyebrow={`${run.date} / Session ${run.number}`} title={run.campaign}>{run.slot} · {run.private ? 'Private import' : 'Managed session'}</Heading>
+    <div className="session-meta"><Status value={run.status}/><span>Run version {run.version}</span>{run.modelRevision && <span>Models <code>{run.modelRevision}</code></span>}</div>
+    {run.reason && <p className="notice">{run.reason}</p>}{conflict && <p className="notice" role="alert">This session changed while you were editing. Your text and mapping are preserved; copy anything you need before discarding to reload the latest version.</p>}
+    {dirty && <div className="notice"><span>Unsaved changes</span><button disabled={mutation.isPending} onClick={discard}>Discard changes</button></div>}
+    <ErrorNotice error={mutation.error}/>{mutation.isSuccess && <p role="status" className="muted">Action recorded. Check the updated session below.</p>}
+    <section className="panel source-panel"><div className="source-intro"><div className="section-heading"><div><p className="eyebrow">01 / Source</p><h2>Recording & speaker mapping</h2></div></div><p className="muted">{run.source?.recording || 'No recording name available'}{run.source?.cueCount != null && ` · ${run.source.cueCount} cues`}</p></div><div className="source-controls">
+      <p className="muted">{run.private ? 'Private imports never publish.' : 'For campaigns with automation, confirmed speaker mappings are reused for future recordings with an identical roster.'}</p>
+      {voices.length ? <><p>{docs.length ? 'Speaker mapping is fixed for this edition.' : 'Confirm every transcript voice against a distinct Craig recording track before drafting.'}</p><div className="mapping">{voices.map(voice => <label key={voice}>{voice}<select value={values[voice] || ''} disabled={locked || editingBlocked || docs.length > 0} onChange={e => {const next = {...values}; if(e.target.value) next[voice] = e.target.value; else delete next[voice]; setMapping(voices.every(v => (next[v] || '') === (run.mapping?.[v] || '')) ? null : {version:mapping?.version ?? run.version,values:next})}}><option value="">Choose recorded track</option>{tracks.map(t => <option key={t.id} value={t.id}>{t.name} ({t.id})</option>)}</select></label>)}</div><button disabled={locked || changed || editingBlocked || docs.length > 0 || !allMapped} onClick={() => act('map',{mapping:values})}>Save speaker mapping</button></> : <Empty>No transcript voices available.</Empty>}
+      <div className="actions"><button className="primary" disabled={locked || dirty || editingBlocked || !Object.keys(run.mapping ?? {}).length || !/^(ready|held)$/i.test(run.status)} onClick={() => {if(window.confirm('Generate private drafts using the configured models?')) act('generate')}}>{busy ? 'Processing…' : docs.length ? 'Continue generation' : 'Generate drafts'}</button></div></div>
+    </section>
+    <section className="panel"><p className="eyebrow">02 / Documents</p><h2>Session workbench</h2>{doc ? <><div className="doc-selector" aria-label="Documents">{docs.map(d => <button key={d.kind} className={d.kind === doc.kind ? 'active' : ''} aria-pressed={d.kind === doc.kind} disabled={mutation.isPending} onClick={() => selectDoc(d.kind)}>{label(d.kind)} <span className="muted">· {label(d.state)}</span></button>)}</div>
+      <div className="section-heading"><h3>{label(doc.kind)}</h3><span className="muted">Revision {doc.revision} · {doc.used} / {doc.max} rewrites used</span>{doc.text && <a className="button" href={`/api/runs/${encodeURIComponent(run.id)}/documents/${encodeURIComponent(doc.kind)}/pdf`}>Download private PDF</a>}</div>
+      <div className="document-grid"><div className="document-editor"><label>Document text<textarea rows={Math.min(18,Math.max(6,text.split('\n').length+2))} value={text} readOnly={docEditLocked} disabled={mutation.isPending} onChange={e => setDraft(e.target.value === (draft?.doc ?? doc).text ? null : {version:draft?.version ?? run.version,doc:draft?.doc ?? doc,text:e.target.value})}/></label><p className="muted" role="status">{changed ? 'Local changes are not saved' : `Saved revision ${doc.revision}`}{doc.kind === 'full' && docs.length > 1 && ' · Editing the full recap reopens all dependent documents for review.'}</p>{doc.history?.length ? <details><summary>Earlier revisions ({doc.history.length})</summary>{[...doc.history].reverse().map(h => <details key={h.revision}><summary>Revision {h.revision} · {label(h.state)}</summary><pre className="history-text">{h.text}</pre></details>)}</details> : null}
+      <div className="actions"><button className="primary" disabled={locked || !changed || !text.trim() || mappingChanged || docEditLocked || (!!shared && !reason.trim())} onClick={() => {if(!shared || window.confirm(`Reopen ${docs.filter(d=>d.kind!=='full'&&d.state!=='omitted').map(d=>label(d.kind)).join(', ')} for review?`)) docAction(shared?'correct shared fact':'edit',{revision:draft!.doc.revision,text,reason})}}>{shared?'Save correction and reopen':'Save edited draft'}</button><button disabled={locked || dirty || docLocked || !doc.text.trim()} onClick={() => docAction('review')}>Run review</button></div>
+      </div><section className="review-pane" aria-label="Document review"><h3>Document review</h3>{doc.review && <p className="muted">Verdict: {label(doc.review.verdict)}</p>}{(doc.findings ?? []).length > 0 ? <div className="findings"><h3>Review findings</h3><ul>{doc.findings!.map((f,i) => <li key={i}>{f}</li>)}</ul></div> : <p className="muted">No review findings recorded.</p>}
+      <label>Reason or rewrite instructions <span className="muted">(required to rewrite, omit or accept warnings)</span><input value={reason} disabled={mutation.isPending || editingBlocked} onChange={e => {if(!reason) setReasonVersion(run.version); setReason(e.target.value)}}/></label>
+      <div className="actions"><button disabled={locked || changed || mappingChanged || docLocked || !['held','reopened'].includes(doc.state) || !reason.trim()} onClick={() => docAction('rewrite',{reason})}>Rewrite draft</button><button disabled={locked || changed || mappingChanged || docLocked || !optionalDoc || !reason.trim()} onClick={() => {if(window.confirm(`Omit ${label(doc.kind)} from this session?`)) docAction('omit',{reason})}}>Omit document</button><button disabled={locked || changed || mappingChanged || docLocked || doc.state !== 'held' || doc.review?.verdict !== 'minor' || !reason.trim()} onClick={() => {if(window.confirm(`Accept revision ${doc.revision} of ${label(doc.kind)} with its warnings?`)) docAction('accept',{reason})}}>Accept warnings</button></div></section></div></> : <Empty>Generate drafts above to begin document review.</Empty>}</section>
+    <section className="panel release"><p className="eyebrow">03 / Publication</p><h2>Release approval</h2><div className="release-grid"><div><p>{run.approved ? 'Publication has been approved for this session.' : 'Approval is separate from accepting individual documents and does not itself publish. Approve only when all documents have been accepted or intentionally omitted.'}</p><button disabled={locked || dirty || !approvedDocs || run.approved || released} onClick={() => {if(window.confirm('Approve publication of the accepted documents for this session?')) act('approve')}}>Approve publication</button>{run.approved && !released && !run.receipts?.some(r=>['verified','queued','intent','uncertain','local journal'].includes(r.state)) && <button disabled={locked || dirty} onClick={()=>act('unapprove')}>Withdraw approval</button>}
+      </div><div><h3>Release to destinations</h3><p>{run.private ? 'Private imports cannot be published.' : testMode ? 'Test mode prohibits external publication.' : 'Release can send approved documents to configured external destinations. Check receipts before retrying any interrupted release.'}</p><button className="primary" disabled={locked || dirty || !run.approved || released || !!publicationBlocked} onClick={() => {if(window.confirm('Release this approved session to its configured destinations?')) act('release')}}>{run.receipts?.length ? 'Continue release' : 'Release approved session'}</button>
+      </div><div><h3 className="receipt-heading">Destination receipts</h3>{run.receipts?.length ? <ul className="receipts">{run.receipts.map((r,i) => <li key={`${r.destination}-${i}`}><strong>{r.destination}</strong><Status value={r.state}/><p>{r.detail}</p></li>)}</ul> : <Empty>No release receipts yet.</Empty>}</div></div></section>
+  </>
+}
+
+createRoot(document.getElementById('root')!).render(<StrictMode><QueryClientProvider client={client}><App/></QueryClientProvider></StrictMode>)

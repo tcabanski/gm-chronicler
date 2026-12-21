@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type CampaignSettings struct {
+	Mode                string `json:"mode"`
+	ObsidianFolder      string `json:"obsidianFolder"`
+	GuildID             string `json:"guildId"`
+	SchedulingChannelID string `json:"schedulingChannelId"`
+	RecordingChannelID  string `json:"recordingChannelId"`
+	NotesChannelID      string `json:"notesChannelId"`
+	FoundryWorld        string `json:"foundryWorld"`
+	FoundryPosting      bool   `json:"foundryPosting"`
+	UpdateNextTitle     bool   `json:"updateNextTitle"`
+	UpdateNextTeaser    bool   `json:"updateNextTeaser"`
+	FixedTeaser         string `json:"fixedTeaser"`
+	NotesDelivery       bool   `json:"notesDelivery"`
+	PrepDelivery        bool   `json:"prepDelivery"`
+	TitlePrefix         string `json:"titlePrefix"`
+}
+type CastMember struct {
+	ID            string          `json:"id"`
+	DiscordID     string          `json:"discordId"`
+	DiscordName   string          `json:"discordName"`
+	CharacterName string          `json:"characterName"`
+	Companions    json.RawMessage `json:"companions"`
+	IsGM          bool            `json:"isGm"`
+	Retired       bool            `json:"retired"`
+}
+type RunData struct {
+	Format           string           `json:"format,omitempty"`
+	Dramatic         bool             `json:"dramatic,omitempty"`
+	Settings         CampaignSettings `json:"settings"`
+	WorkflowSettings json.RawMessage  `json:"workflowSettings,omitempty"`
+	Rules            json.RawMessage  `json:"rules,omitempty"`
+	Cast             []CastMember     `json:"cast"`
+	StartsAt         string           `json:"startsAt"`
+	Duration         int              `json:"duration"`
+	DriveID          string           `json:"driveId"`
+	DriveParent      string           `json:"driveParent"`
+	DriveRevision    string           `json:"driveRevision"`
+	SourceHash       string           `json:"sourceHash"`
+	Context          string           `json:"context"`
+	Aggregate        string           `json:"aggregate"`
+	AggregateHash    string           `json:"aggregateHash"`
+	Evidence         json.RawMessage  `json:"evidence"`
+	Plan             json.RawMessage  `json:"plan"`
+	Next             json.RawMessage  `json:"next"`
+}
+
+func runData(r Run) (RunData, error) {
+	var d RunData
+	if len(r.Internal) == 0 {
+		return d, nil
+	}
+	e := json.Unmarshal(r.Internal, &d)
+	return d, e
+}
+func setData(r *Run, d RunData) { r.Internal, _ = json.Marshal(d) }
+func (a *App) archivePath(r Run) string {
+	d, _ := runData(r)
+	ext := d.Format
+	if ext != ".srt" && ext != ".vtt" {
+		ext = ".zip"
+	}
+	return filepath.Join(a.cfg.State, r.ID+ext)
+}
+func sourceView(s Source) SourceView {
+	v := SourceView{Format: s.Format, Recording: s.Info.RecordingID, Voices: SpeakerLabels(s.Cues), Tracks: []TrackView{}, CueCount: len(s.Cues)}
+	for _, t := range s.Info.Tracks {
+		v.Tracks = append(v.Tracks, TrackView{t.Name, t.ID})
+	}
+	return v
+}
+func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
+	req.Body = http.MaxBytesReader(w, req.Body, 512<<20)
+	reader, e := req.MultipartReader()
+	if e != nil {
+		problem(w, 400, "Upload a Craig ZIP or subtitle file as multipart form data")
+		return
+	}
+	fields := map[string]string{}
+	id := randomID()
+	f, e := os.OpenFile(filepath.Join(a.cfg.State, id+".zip"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if e != nil {
+		problem(w, 500, "Private storage unavailable")
+		return
+	}
+	keep := false
+	defer func() {
+		f.Close()
+		if !keep {
+			os.Remove(f.Name())
+		}
+	}()
+	fileSeen := false
+	for {
+		p, e := reader.NextPart()
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			problem(w, 400, "Invalid or oversized upload")
+			return
+		}
+		if p.FormName() == "file" {
+			if fileSeen {
+				p.Close()
+				problem(w, 400, "Only one source per import")
+				return
+			}
+			fileSeen = true
+			_, e = io.Copy(f, p)
+			p.Close()
+			if e != nil {
+				problem(w, 400, "Upload could not be stored")
+				return
+			}
+		} else {
+			b, e := io.ReadAll(io.LimitReader(p, 4097))
+			p.Close()
+			if e != nil || len(b) > 4096 {
+				problem(w, 400, "Invalid import field")
+				return
+			}
+			fields[p.FormName()] = strings.TrimSpace(string(b))
+		}
+	}
+	if !fileSeen || f.Sync() != nil || f.Close() != nil {
+		problem(w, 400, "Source file required")
+		return
+	}
+	number, e := strconv.Atoi(fields["number"])
+	if e != nil || number < 0 || fields["campaign"] == "" || len(fields["campaign"]) > 200 {
+		problem(w, 400, "Campaign and nonnegative session number required")
+		return
+	}
+	if _, e = time.Parse("2006-01-02", fields["date"]); e != nil {
+		problem(w, 400, "Valid session date required")
+		return
+	}
+	format := ".zip"
+	var s Source
+	s, e = LoadSource(f.Name())
+	if e != nil {
+		stat, statErr := os.Stat(f.Name())
+		var b []byte
+		var readErr error
+		if statErr == nil && stat.Size() <= MaxSubtitleBytes {
+			b, readErr = os.ReadFile(f.Name())
+		} else {
+			readErr = errors.New("not a subtitle")
+		}
+		if readErr == nil && len(b) <= MaxSubtitleBytes {
+			for _, ext := range []string{".vtt", ".srt"} {
+				if parsed, parseErr := ParseSource(b, ext); parseErr == nil {
+					s, e, format = parsed, nil, ext
+					break
+				}
+			}
+		}
+	}
+	if e != nil {
+		problem(w, 400, "Source rejected: "+e.Error())
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, rev, e := a.currentModels()
+	if e != nil {
+		problem(w, 500, "Model revision unavailable")
+		return
+	}
+	r := Run{ID: id, Campaign: fields["campaign"], CampaignID: "private-" + hash([]byte(fields["campaign"]))[:24], Slot: fields["slot"], Date: fields["date"], Number: number, Private: true, Source: sourceView(s), Mapping: map[string]string{}, Documents: []Document{}, Receipts: []Receipt{}, ModelRevision: rev, Status: "held", Reason: "Confirm every transcript voice against the recording tracks"}
+	digest, e := fileDigest(f.Name())
+	if e != nil {
+		problem(w, 500, "Source hash unavailable")
+		return
+	}
+	setData(&r, RunData{Format: format, Dramatic: fields["dramatic"] == "on", SourceHash: digest})
+	if format != ".zip" {
+		for i, v := range r.Source.Voices {
+			r.Source.Tracks = append(r.Source.Tracks, TrackView{v, strconv.Itoa(i + 1)})
+		}
+		if e = os.Rename(f.Name(), a.archivePath(r)); e != nil {
+			problem(w, 500, "Source could not be stored")
+			return
+		}
+		defer func() {
+			if !keep {
+				os.Remove(a.archivePath(r))
+			}
+		}()
+	}
+	if r.Slot == "" {
+		r.Slot = r.Date + "/" + strconv.Itoa(number)
+	}
+	if e = a.save(&r, "import", "Private source stored"); e != nil {
+		problem(w, 409, "This private campaign and slot already exists or could not be saved")
+		return
+	}
+	keep = true
+	respond(w, publicRun(r))
+}
+func fileDigest(path string) (string, error) {
+	f, e := os.Open(path)
+	if e != nil {
+		return "", e
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, e = io.Copy(h, f); e != nil {
+		return "", e
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+func (a *App) verifySource(r Run) error {
+	data, e := runData(r)
+	if e != nil {
+		return e
+	}
+	if data.SourceHash == "" {
+		return nil
+	}
+	digest, e := fileDigest(a.archivePath(r))
+	if e != nil || digest != data.SourceHash {
+		return errors.New("Frozen source changed or unavailable")
+	}
+	return nil
+}
+func (a *App) validateMapping(r *Run, mapping map[string]string) (map[string]Identity, error) {
+	if e := a.verifySource(*r); e != nil {
+		return nil, e
+	}
+	s, e := LoadSource(a.archivePath(*r))
+	if e != nil {
+		return nil, errors.New("Frozen source unavailable")
+	}
+	if r.Private && len(s.Info.Tracks) == 0 {
+		for _, v := range r.Source.Tracks {
+			s.Info.Tracks = append(s.Info.Tracks, Identity{Name: v.Name, ID: v.ID})
+		}
+	}
+	return validateSourceMapping(*r, s, mapping)
+}
+
+func validateSourceMapping(r Run, s Source, mapping map[string]string) (map[string]Identity, error) {
+	if len(mapping) == 0 || len(mapping) != len(SpeakerLabels(s.Cues)) {
+		return nil, errors.New("Confirm every voice explicitly")
+	}
+	for _, cue := range s.Cues {
+		if cue.Speaker == "" || mapping[cue.Speaker] == "" {
+			return nil, errors.New("Every cue needs an explicitly mapped voice")
+		}
+	}
+	tracks := map[string]bool{}
+	for _, t := range s.Info.Tracks {
+		if t.ID == "" || tracks[t.ID] {
+			return nil, errors.New("Recorded track identity collision")
+		}
+		tracks[t.ID] = true
+	}
+	resolved, e := ResolveSpeakers(s, mapping)
+	if e != nil || len(resolved) != len(mapping) {
+		return nil, errors.New("Each voice must resolve to a recorded track")
+	}
+	used := map[string]bool{}
+	for _, v := range resolved {
+		if used[v.ID] {
+			return nil, errors.New("Two voices map to the same account; resolve ambiguity first")
+		}
+		used[v.ID] = true
+	}
+	if r.Private {
+		return resolved, nil
+	}
+	data, e := runData(r)
+	if e != nil {
+		return nil, e
+	}
+	roster := map[string]CastMember{}
+	count := 0
+	gm := false
+	for _, m := range data.Cast {
+		if m.Retired {
+			continue
+		}
+		count++
+		if m.DiscordID == "" {
+			return nil, errors.New("Scheduler roster has an account without Discord ID")
+		}
+		if _, ok := roster[m.DiscordID]; ok {
+			return nil, errors.New("Duplicate account in Scheduler roster")
+		}
+		roster[m.DiscordID] = m
+	}
+	for id := range used {
+		m, ok := roster[id]
+		if !ok {
+			return nil, errors.New("Recorded voice not in Scheduler roster")
+		}
+		gm = gm || m.IsGM
+	}
+	if !gm || len(used)*2 <= count {
+		return nil, errors.New("GM and strict roster majority required")
+	}
+	return resolved, nil
+}
+func campaignPath(folder string) (string, error) {
+	if folder == "" || !filepath.IsLocal(folder) || strings.Contains(folder, "\\") || filepath.Clean(folder) != folder || folder == "." {
+		return "", errors.New("Invalid Scheduler vault folder")
+	}
+	return filepath.Join("RPG", "Campaigns", folder), nil
+}
+func (a *App) vaultContext(data *RunData) error {
+	base, e := campaignPath(data.Settings.ObsidianFolder)
+	if e != nil {
+		return e
+	}
+	root, e := os.OpenRoot(a.cfg.Vault)
+	if e != nil {
+		return errors.New("Vault unavailable")
+	}
+	defer root.Close()
+	var names []string
+	for _, n := range []string{"Cast.md", "Glossary.md", "Corrections.md", "Campaign Corrections.md", "Boundaries.md", "Player Boundaries.md", "Campaign Corrections and Player Boundaries.md", "Session Notes.md"} {
+		p := filepath.Join(base, n)
+		if _, err := root.Stat(p); err == nil {
+			names = append(names, p)
+		} else if !os.IsNotExist(err) {
+			return errors.New("Vault context inaccessible")
+		}
+	}
+	notes, e := ReadVaultContext(a.cfg.Vault, names)
+	if e != nil {
+		return e
+	}
+	var b strings.Builder
+	for _, n := range notes {
+		if filepath.Base(n.Path) == "Session Notes.md" {
+			data.Aggregate = n.Text
+			data.AggregateHash = hash([]byte(n.Text))
+		}
+		b.WriteString("\n--- " + filepath.Base(n.Path) + " ---\n")
+		b.WriteString(n.Text)
+	}
+	data.Context = b.String()
+	return nil
+}

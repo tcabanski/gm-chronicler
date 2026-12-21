@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+func modelFixture(t *testing.T, handler http.HandlerFunc) *Models {
+	t.Helper()
+	s := httptest.NewServer(handler)
+	t.Cleanup(s.Close)
+	t.Setenv("CHRONICLER_TEST_KEY", "synthetic-secret")
+	r := ModelRoute{Endpoint: s.URL + "/v1/chat/completions", Model: "writer", CredentialEnv: "CHRONICLER_TEST_KEY", MaxTokens: 1200}
+	limit := 1
+	m := &Models{AllowedEndpoints: []string{r.Endpoint}, TimeoutSeconds: 2, MaxResponseBytes: 4096, MaxRewrites: &limit, Evidence: r, Writer: r, Reviewer: r}
+	m.Evidence.Model, m.Reviewer.Model = "evidence", "reviewer"
+	return m
+}
+
+func modelResponse(w http.ResponseWriter, content string) {
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": "test-receipt", "choices": []any{map[string]any{"message": map[string]string{"content": content}, "finish_reason": "stop"}}, "usage": map[string]int{"prompt_tokens": 50, "completion_tokens": 30, "total_tokens": 80}})
+}
+
+func TestModelWorkflow(t *testing.T) {
+	var calls []string
+	m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer synthetic-secret" || r.URL.Path != "/v1/chat/completions" || r.Method != http.MethodPost {
+			t.Error("wrong HTTP request")
+		}
+		var req struct {
+			Model    string              `json:"model"`
+			Max      int                 `json:"max_tokens"`
+			Effort   string              `json:"reasoning_effort"`
+			Messages []map[string]string `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Max != 1200 || len(req.Messages) != 2 {
+			t.Error("bad payload", err)
+			return
+		}
+		calls = append(calls, req.Model)
+		switch req.Model {
+		case "evidence":
+			if req.Effort != "low" {
+				t.Error("missing evidence effort")
+			}
+			modelResponse(w, `{"coverage":[{"cue":1,"status":"recap"},{"cue":2,"status":"evidence"},{"cue":3,"status":"evidence"}],"facts":[{"fact":"Door opened.","citations":[{"cue":2,"quote":"open the door"}]},{"fact":"Party left.","citations":[{"cue":3,"quote":"we leave"}]}]}`)
+		case "writer", "teaser-writer":
+			modelResponse(w, "Door opened and the party left.")
+		case "reviewer":
+			if req.Effort != "high" {
+				t.Error("missing review effort")
+			}
+			if strings.Contains(req.Messages[1]["content"], "OLD_DRAFT") {
+				t.Error("review exposed previous draft")
+			}
+			modelResponse(w, `{"verdict":"clean","findings":[]}`)
+		default:
+			t.Error("unexpected model")
+		}
+	})
+	m.Evidence.ReasoningEffort, m.Reviewer.ReasoningEffort = "low", "high"
+	cues := []SourceCue{{Number: 1, Text: "Last week we travelled", Opening: true}, {Number: 2, Text: "I open the door"}, {Number: 3, Text: "Now we leave"}}
+	e, u, err := m.Extract(context.Background(), cues)
+	if err != nil || len(e.Facts) != 2 || u.TotalTokens == nil || *u.TotalTokens != 80 || u.PromptVersion != EvidencePromptVersion || u.ReasoningEffort != "low" {
+		t.Fatalf("evidence / usage: %+v %+v %v", e, u, err)
+	}
+	input := DocumentInput{Kind: "full", Title: "Session 1", Evidence: []Evidence{e}, Previous: "OLD_DRAFT", SourceCues: cues}
+	text, _, err := m.Write(context.Background(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, receipt, err := m.Review(context.Background(), input, text)
+	if err != nil || receipt.ReasoningEffort != "high" {
+		t.Fatal(err, receipt)
+	}
+	if decision, err := EvaluateReview(review); decision != ReviewAccept || err != nil {
+		t.Fatalf("review %s %v", decision, err)
+	}
+	input.Kind = "teaser"
+	if _, _, err := m.Write(context.Background(), input); err == nil {
+		t.Fatal("derived doc allowed before backbone")
+	}
+	input.Backbone = text
+	limit := 0
+	route := m.Writer
+	route.Model, route.Prompt = "teaser-writer", "Keep it brief."
+	m.Documents = map[string]DocumentModels{"teaser": {MaxRewrites: &limit, Writer: &route}}
+	if m.RewriteLimit("teaser") != 0 || m.RewriteLimit("full") != 1 {
+		t.Fatal("rewrite cap")
+	}
+	if _, u, err := m.Write(context.Background(), input); err != nil || u.Model != route.Model || u.PromptVersion == WriterPromptVersion {
+		t.Fatalf("override: %+v %v", u, err)
+	}
+	if fmt.Sprint(calls) != "[evidence writer reviewer teaser-writer]" {
+		t.Fatalf("calls %v", calls)
+	}
+}
+
+func TestModelTransportBoundaries(t *testing.T) {
+	redirected := false
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { redirected = true }))
+	defer sink.Close()
+	mode := "redirect"
+	m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "redirect":
+			http.Redirect(w, r, sink.URL, http.StatusTemporaryRedirect)
+		case "big":
+			_, _ = w.Write([]byte(strings.Repeat("x", 4097)))
+		case "secret":
+			modelResponse(w, "synthetic-secret")
+		}
+	})
+	input := DocumentInput{Kind: "full", Title: "test", Evidence: []Evidence{{}}}
+	for _, test := range []string{"redirect", "big", "secret"} {
+		mode = test
+		if text, _, err := m.Write(context.Background(), input); err == nil || text != "" {
+			t.Fatalf("accepted %s response", mode)
+		}
+	}
+	if redirected {
+		t.Fatal("redirect followed")
+	}
+	m.Writer.Endpoint = sink.URL + "/v1/chat/completions"
+	if err := m.Validate(); err == nil {
+		t.Fatal("allowed unlisted endpoint")
+	}
+	for _, endpoint := range []string{"http://example.com/v1/chat/completions", "https://user:secret@example.com/v1/chat/completions", "https://example.com/v1/chat/completions?x=1", "https://example.com/../v1/chat/completions", "https://example.com/v1/chat/completions#"} {
+		if validEndpoint(endpoint) {
+			t.Errorf("accepted endpoint %s", endpoint)
+		}
+	}
+	if m, err := LoadModels("models.example.toml"); err != nil || m.RewriteLimit("variant") != 3 {
+		t.Fatalf("example config: %v", err)
+	}
+}
+
+func TestEvidenceAndReviewPolicy(t *testing.T) {
+	cues := []SourceCue{{Number: 1, Text: "earlier session", Recap: true}, {Number: 2, Text: "we leave"}}
+	for _, invalid := range []string{
+		`{"coverage":[{"cue":1,"status":"recap"}],"facts":[]}`,
+		`{"coverage":[{"cue":1,"status":"recap"},{"cue":2,"status":"recap"}],"facts":[]}`,
+		`{"coverage":[{"cue":1,"status":"recap"},{"cue":2,"status":"evidence"}],"facts":[]}`,
+		`{"coverage":[{"cue":1,"status":"recap"},{"cue":2,"status":"evidence"}],"facts":[{"fact":"invented","citations":[{"cue":2,"quote":"made up"}]}]}`,
+	} {
+		var e Evidence
+		if strictJSON(invalid, &e) == nil && ValidateEvidence(e, cues) == nil {
+			t.Errorf("accepted invalid evidence: %s", invalid)
+		}
+	}
+	for _, sample := range []struct {
+		raw    string
+		accept bool
+	}{
+		{`{"verdict":"clean","findings":[]}`, true},
+		{`{"verdict":"minor","findings":[{"severity":"minor","code":"spelling","verified":true,"description":"Typo","citations":[]}]}`, true},
+		{`{"verdict":"minor","findings":[{"severity":"minor","code":"spelling","verified":false,"description":"Typo","citations":[]}]}`, false},
+		{`{"verdict":"minor","findings":[{"severity":"minor","code":"invented_detail","verified":true,"description":"Not sourced","citations":[]}]}`, false},
+		{`{"verdict":"major","findings":[{"severity":"major","code":"spelling","verified":true,"description":"Named wrong character","citations":[]}]}`, false},
+		{`{"verdict":"clean","findings":[],"verdict":"clean"}`, false},
+		{`{"verdict":"clean","findings":null}`, false},
+		{`{"verdict":"clean","findings":[],"extra":1}`, false},
+		{`{"verdict":"clean","findings":[]} {}`, false},
+		{`{"verdict":"clean","findings":[{"severity":"minor","code":"spelling","verified":true,"description":"Typo","citations":[]}]}`, false},
+	} {
+		var review Review
+		err := strictJSON(sample.raw, &review)
+		decision, evalErr := EvaluateReview(review)
+		if (err == nil && evalErr == nil && decision == ReviewAccept) != sample.accept {
+			t.Errorf("unexpected policy for %s: %s %v %v", sample.raw, decision, err, evalErr)
+		}
+	}
+}
+
+func TestReasoningEscalationAndDefaults(t *testing.T) {
+	var requests []map[string]json.RawMessage
+	m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		requests = append(requests, payload)
+		modelResponse(w, "A recap")
+	})
+	m.MaxRewrites = nil
+	for kind, want := range map[string]int{"full": 3, "snarky": 3, "limerick": 3, "dramatic": 3, "teaser": 2, "campaign so far": 2} {
+		if m.RewriteLimit(kind) != want || m.acceptancePolicy(kind) != "hold" {
+			t.Fatal("wrong defaults", kind)
+		}
+	}
+	stronger := m.Writer
+	stronger.Model, stronger.ReasoningEffort = "stronger", "medium"
+	strongest := stronger
+	strongest.ReasoningEffort = "high"
+	m.Documents = map[string]DocumentModels{"full": {Prompt: "FORMAT_PREFERENCE", WriterEscalation: []WriterEscalation{{2, stronger}, {3, strongest}}}}
+	m.Writer.ReasoningEffort = "low"
+	b, err := toml.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Models
+	if err := toml.NewDecoder(strings.NewReader(string(b))).DisallowUnknownFields().Decode(&decoded); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"low", "low", "medium", "high", "high"} {
+		_, receipt, err := decoded.Write(context.Background(), DocumentInput{Kind: "full", Title: "Session", Evidence: []Evidence{{}}, Rewrite: i})
+		if err != nil || receipt.ReasoningEffort != want || string(requests[i]["reasoning_effort"]) != fmt.Sprintf("%q", want) || !strings.Contains(string(requests[i]["messages"]), "FORMAT_PREFERENCE") {
+			t.Fatalf("rewrite %d: %+v %v", i, receipt, err)
+		}
+	}
+	decoded.Writer.ReasoningEffort = ""
+	_, receipt, err := decoded.Write(context.Background(), DocumentInput{Kind: "full", Title: "Session", Evidence: []Evidence{{}}})
+	if err != nil || receipt.ReasoningEffort != "" || requests[5]["reasoning_effort"] != nil {
+		t.Fatal("empty effort not omitted", err)
+	}
+	// Even another allowlisted endpoint is forbidden for escalation.
+	decoded.AllowedEndpoints = append(decoded.AllowedEndpoints, "https://other.invalid/v1/chat/completions")
+	for _, mutate := range []func(*WriterEscalation){
+		func(s *WriterEscalation) { s.FromRewrite = 0 },
+		func(s *WriterEscalation) { s.FromRewrite = 4 },
+		func(s *WriterEscalation) { s.FromRewrite = 3 },
+		func(s *WriterEscalation) { s.Route.Model = decoded.Reviewer.Model },
+		func(s *WriterEscalation) { s.Route.CredentialEnv = "OTHER_TEST_KEY" },
+		func(s *WriterEscalation) { s.Route.Endpoint = "https://other.invalid/v1/chat/completions" },
+		func(s *WriterEscalation) { s.Route.ReasoningEffort = "extreme" },
+	} {
+		steps := decoded.Documents["full"].WriterEscalation
+		original := steps[0]
+		mutate(&steps[0])
+		if decoded.Validate() == nil {
+			t.Error("accepted invalid escalation", steps[0])
+		}
+		steps[0] = original
+	}
+	if len(decoded.Routes()) != 5 {
+		t.Fatal("missing escalation routes from installation checks")
+	}
+	decoded.Documents["teaser"] = DocumentModels{AcceptancePolicy: "always_accept"}
+	if decoded.Validate() == nil {
+		t.Fatal("accepted unknown policy")
+	}
+	delete(decoded.Documents, "teaser")
+	decoded.Documents["variant"] = DocumentModels{AcceptancePolicy: "accept_eligible", WriterEscalation: []WriterEscalation{{2, stronger}}}
+	decoded.Documents["limerick"] = DocumentModels{AcceptancePolicy: "hold"}
+	if err := decoded.Validate(); err != nil || decoded.acceptancePolicy("snarky") != "accept_eligible" || decoded.acceptancePolicy("limerick") != "hold" || decoded.writerRoute("snarky", 2).Model != stronger.Model {
+		t.Fatal("invalid inheritance", err)
+	}
+	if len(requests) != 6 {
+		t.Fatal("unexpected provider requests")
+	}
+}
+
+func TestTeaserWriterIsolation(t *testing.T) {
+	m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []struct{ Content string } }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		data := req.Messages[1].Content
+		if strings.Contains(data, "PRIVATE") || !strings.Contains(data, "Accepted player text") {
+			t.Error("unsafe teaser input", data)
+		}
+		modelResponse(w, "The road ahead\n\nWhat will the party choose?")
+	})
+	input := DocumentInput{Kind: "teaser", Title: "Session", Backbone: "Accepted player text", Evidence: []Evidence{{Facts: []EvidenceFact{{Fact: "PRIVATE evidence"}}}}, SourceCues: []SourceCue{{Text: "PRIVATE cue"}}, Context: []ContextNote{{Text: "PRIVATE GM note"}}, Prior: "PRIVATE history", Previous: "PRIVATE draft", Feedback: &Review{Findings: []ReviewFinding{{Description: "PRIVATE reviewer quote"}}}, Rewrite: 1}
+	if _, _, err := m.Write(context.Background(), input); err != nil {
+		t.Fatal(err)
+	}
+}

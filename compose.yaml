@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+services:
+  chronicler:
+    build: .
+    image: gm-chronicler:local
+    ports:
+      - '127.0.0.1:8080:8080'
+    volumes:
+      - chronicler-state:/state
+      - ./config:/config
+      - ./vault:/vault
+      - ./secrets:/run/secrets:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=0700,uid=10001,gid=10001
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+volumes:
+  chronicler-state:

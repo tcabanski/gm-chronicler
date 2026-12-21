@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copy to config/config.toml. All paths are inside the container.
+listen = "0.0.0.0:8080"
+state = "/state"
+vault = "/vault"
+models = "/config/models.toml"
+operator = "operator"
+password_file = "/run/secrets/operator_password"
+timezone = "UTC"
+nightly = "03:00"
+automation = false
+# Unattended clean-review release additionally requires explicit campaign IDs and opt-in.
+auto_campaigns = []
+auto_publish = false
+first_managed_date = ""
+test_mode = true
+scheduler_url = ""
+scheduler_token_file = ""
+drive_folder = ""
+# Google installed/desktop OAuth client JSON; read-only secret.
+drive_client_file = "/run/secrets/drive-client.json"
+# Private, persistent refresh token; must be beneath state.
+drive_token_file = "/state/drive-token.json"
+trash_after_delivery = false
+foundry_url = ""
+foundry_timezone = ""
+# Exact provider destinations and credential references; browser cannot edit these.
+model_endpoints = ["https://example.invalid/v1/chat/completions"]
+[model_credentials]
+"/run/secrets/model_api_key" = "https://example.invalid/v1/chat/completions"

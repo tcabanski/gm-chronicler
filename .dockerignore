@@ -1,0 +1,11 @@
+.git
+.cache
+web/node_modules
+web/dist
+state
+config
+vault
+secrets
+.env
+*.sqlite*
+gm-chronicler
