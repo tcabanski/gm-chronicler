@@ -16,6 +16,8 @@ first_managed_date = ""
 test_mode = true
 scheduler_url = ""
 scheduler_token_file = ""
+# Optional bot credential for standalone notes delivery only; linked campaigns use Scheduler.
+# discord_token_file = "/run/secrets/discord_bot_token"
 drive_folder = ""
 # Google installed/desktop OAuth client JSON; read-only secret.
 drive_client_file = "/run/secrets/drive-client.json"

@@ -22,7 +22,7 @@ func rememberMapping(tx *sql.Tx, campaign string, resolved map[string]Identity) 
 }
 
 func (a *App) automaticEnabled(r Run) bool {
-	return !r.Private && !a.cfg.TestMode && a.cfg.Automation && !r.OperatorAssisted && slices.Contains(a.cfg.AutoCampaigns, r.CampaignID)
+	return !r.Private && !r.Standalone && !a.cfg.TestMode && a.cfg.Automation && !r.OperatorAssisted && slices.Contains(a.cfg.AutoCampaigns, r.CampaignID)
 }
 
 // Scheduler v1 has no editorial approval flag. Its known settings are

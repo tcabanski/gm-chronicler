@@ -246,7 +246,7 @@ func (d *DriveClient) FreezeRevision(ctx context.Context, file DriveFile, dst io
 const driveTrashDestination = "Drive trash"
 
 func driveCleanupReady(r Run, data RunData) bool {
-	if !r.Approved || r.Attempt < 1 || receiptState(r, "Vault") != "verified" || receiptState(r, schedulerResultDestination) != "verified" {
+	if r.Standalone || !r.Approved || r.Attempt < 1 || receiptState(r, "Vault") != "verified" || receiptState(r, schedulerResultDestination) != "verified" {
 		return false
 	}
 	notes := receiptState(r, schedulerNotesDestination)
@@ -268,7 +268,7 @@ func driveCleanupReady(r Run, data RunData) bool {
 
 // Trash only after verified delivery. Retain the frozen private archive either way.
 func (a *App) trashAfterDelivery(r *Run) error {
-	if r.Private || a.cfg.TestMode {
+	if r.Private || r.Standalone || a.cfg.TestMode {
 		return nil
 	}
 	if receiptState(*r, driveTrashDestination) == "verified" {

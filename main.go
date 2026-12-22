@@ -50,6 +50,7 @@ type Config struct {
 	TestMode           bool              `toml:"test_mode"`
 	SchedulerURL       string            `toml:"scheduler_url"`
 	SchedulerTokenFile string            `toml:"scheduler_token_file"`
+	DiscordTokenFile   string            `toml:"discord_token_file"`
 	DriveFolder        string            `toml:"drive_folder"`
 	DriveClientFile    string            `toml:"drive_client_file"`
 	DriveTokenFile     string            `toml:"drive_token_file"`
@@ -109,6 +110,8 @@ type Run struct {
 	ModelRevision    string            `json:"modelRevision"`
 	Approved         bool              `json:"approved"`
 	Private          bool              `json:"private"`
+	Standalone       bool              `json:"standalone"`
+	Destination      string            `json:"destination"`
 	Attempt          int               `json:"attempt"`
 	Updated          string            `json:"updated"`
 	OperatorAssisted bool              `json:"operatorAssisted"`
@@ -265,6 +268,7 @@ func openApp(c Config) (*App, error) {
  CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT NOT NULL,at TEXT NOT NULL,stage TEXT NOT NULL,detail TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY,run TEXT NOT NULL,body_hash TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS local_campaigns(id TEXT PRIMARY KEY,name TEXT NOT NULL COLLATE NOCASE UNIQUE,folder TEXT NOT NULL COLLATE NOCASE UNIQUE,body BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS model_versions(revision TEXT PRIMARY KEY,body BLOB NOT NULL,created TEXT NOT NULL);`)
 	if e != nil {
 		db.Close()
@@ -388,7 +392,15 @@ func (a *App) currentModels() ([]byte, string, error) {
 	_, e = a.db.Exec(`INSERT OR IGNORE INTO model_versions VALUES(?,?,?)`, rev, b, stamp())
 	return b, rev, e
 }
-func publicRun(r Run) Run { r.Internal = nil; return r }
+func publicRun(r Run) Run {
+	if r.Destination == "" {
+		if data, err := runData(r); err == nil && (r.Private || data.Settings.ObsidianFolder != "") {
+			r.Destination = destination(r, data.Settings)
+		}
+	}
+	r.Internal = nil
+	return r
+}
 func respond(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	if e := json.NewEncoder(w).Encode(v); e != nil {
@@ -454,12 +466,23 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/models", a.getModels)
 	mux.HandleFunc("PUT /api/models", a.putModels)
 	mux.HandleFunc("POST /api/import", a.importRun)
+	mux.HandleFunc("GET /api/campaigns", a.getCampaigns)
+	mux.HandleFunc("POST /api/campaigns", a.saveCampaign)
 	mux.HandleFunc("POST /api/scan", a.scanHTTP)
 	mux.HandleFunc("POST /api/runs/{id}/action", a.actionHTTP)
 	mux.HandleFunc("GET /api/runs/{id}/documents/{kind}/pdf", a.pdfHTTP)
 	sub, _ := fs.Sub(assets, "web/dist")
 	mux.Handle("GET /", http.FileServerFS(sub))
 	return a.guard(mux)
+}
+func (a *App) scanConfigured() bool {
+	c := a.cfg
+	for _, v := range []string{c.SchedulerURL, c.SchedulerTokenFile, c.FirstManagedDate, c.DriveFolder, c.DriveClientFile, c.DriveTokenFile} {
+		if strings.TrimSpace(v) == "" {
+			return false
+		}
+	}
+	return true
 }
 func (a *App) snapshot(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
@@ -487,7 +510,7 @@ func (a *App) snapshot(w http.ResponseWriter, r *http.Request) {
 		problem(w, 500, "Model revision unavailable")
 		return
 	}
-	respond(w, map[string]any{"runs": runs, "events": ev, "sequence": seq, "nextScan": a.nextScan(time.Now()).Format(time.RFC3339), "csrf": a.csrf, "modelsRevision": rev, "testMode": a.cfg.TestMode, "automation": a.cfg.Automation, "scanning": a.scanning})
+	respond(w, map[string]any{"runs": runs, "events": ev, "sequence": seq, "nextScan": a.nextScan(time.Now()).Format(time.RFC3339), "csrf": a.csrf, "modelsRevision": rev, "testMode": a.cfg.TestMode, "automation": a.cfg.Automation, "scanning": a.scanning, "scanConfigured": a.scanConfigured()})
 }
 func (a *App) stream(w http.ResponseWriter, r *http.Request) {
 	if _, ok := w.(http.Flusher); !ok {
@@ -611,6 +634,10 @@ func (a *App) nightly(ctx context.Context) {
 	}
 }
 func (a *App) scanHTTP(w http.ResponseWriter, r *http.Request) {
+	if !a.scanConfigured() {
+		problem(w, http.StatusConflict, "Manual scan requires Scheduler URL and token file, first managed date, and Drive folder, client and token files to be configured")
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	already := a.scanning

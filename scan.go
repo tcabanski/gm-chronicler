@@ -88,7 +88,7 @@ func (a *App) scan() error {
 		archive = append(archive, found{source, p, f, digest})
 	}
 	for _, c := range campaigns {
-		if c.Status != "active" {
+		if c.Status != "active" || !integrationID(c.ID) || localNamespace(c.ID) {
 			continue
 		}
 		wf, e := sc.Workflow(ctx, c.ID)
@@ -178,6 +178,7 @@ func (a *App) scan() error {
 				r = Run{ID: randomID(), Campaign: c.Name, CampaignID: campaignKey, Slot: s.ID, Date: start.In(a.loc).Format("2006-01-02"), Number: *s.Number, Private: a.cfg.TestMode, Mapping: map[string]string{}, Documents: []Document{}, Receipts: []Receipt{}, ModelRevision: rev}
 			}
 			r.Private = r.Private || a.cfg.TestMode
+			r.Destination = destination(r, settings)
 			r.Status = "waiting"
 			r.Reason = "Waiting for a unique stable recording"
 			if len(matches) > 1 {

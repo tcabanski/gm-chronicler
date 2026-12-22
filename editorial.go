@@ -69,8 +69,14 @@ func (a *App) cues(r Run) ([]SourceCue, error) {
 	if e != nil {
 		return nil, e
 	}
-	if !r.Private {
-		if _, e = validateSourceMapping(r, s, r.Mapping); e != nil {
+	if r.Standalone && len(s.Info.Tracks) == 0 {
+		for _, v := range r.Source.Tracks {
+			s.Info.Tracks = append(s.Info.Tracks, Identity{Name: v.Name, ID: v.ID})
+		}
+	}
+	var resolved map[string]Identity
+	if !r.Private || r.Standalone {
+		if resolved, e = validateSourceMapping(r, s, r.Mapping); e != nil {
 			return nil, e
 		}
 	}
@@ -78,6 +84,9 @@ func (a *App) cues(r Run) ([]SourceCue, error) {
 	for i, c := range s.Cues {
 		speaker := c.Speaker
 		id := r.Mapping[speaker]
+		if r.Standalone {
+			speaker = resolved[speaker].Name
+		}
 		for _, m := range data.Cast {
 			if !m.Retired && m.DiscordID == id {
 				speaker = m.CharacterName
@@ -104,8 +113,10 @@ func (a *App) generate(r *Run) error {
 	if e != nil {
 		return e
 	}
-	if e = a.claim(r); e != nil {
-		return e
+	if !r.Private && !r.Standalone && !r.OperatorAssisted {
+		if e = a.claim(r); e != nil {
+			return e
+		}
 	}
 	data, e := runData(*r)
 	if e != nil {
@@ -339,8 +350,10 @@ func (a *App) documentWork(r *Run, work string, action Action) error {
 	if e != nil {
 		return e
 	}
-	if e = a.claim(r); e != nil {
-		return e
+	if !r.Private && !r.Standalone && !r.OperatorAssisted {
+		if e = a.claim(r); e != nil {
+			return e
+		}
 	}
 	data, e := runData(*r)
 	if e != nil {

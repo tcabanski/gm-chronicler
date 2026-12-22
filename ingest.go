@@ -41,6 +41,8 @@ type CastMember struct {
 	Retired       bool            `json:"retired"`
 }
 type RunData struct {
+	LocalNext        string           `json:"localNext"`
+	LocalRevision    int              `json:"localRevision"`
 	Format           string           `json:"format,omitempty"`
 	Dramatic         bool             `json:"dramatic,omitempty"`
 	Settings         CampaignSettings `json:"settings"`
@@ -144,7 +146,8 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	number, e := strconv.Atoi(fields["number"])
-	if e != nil || number < 0 || fields["campaign"] == "" || len(fields["campaign"]) > 200 {
+	_, standalone := fields["standaloneId"]
+	if e != nil || number < 0 || !standalone && (fields["campaign"] == "" || len(fields["campaign"]) > 200) {
 		problem(w, 400, "Campaign and nonnegative session number required")
 		return
 	}
@@ -190,7 +193,16 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 		problem(w, 500, "Source hash unavailable")
 		return
 	}
-	setData(&r, RunData{Format: format, Dramatic: fields["dramatic"] == "on", SourceHash: digest})
+	data := RunData{Format: format, Dramatic: fields["dramatic"] == "on", SourceHash: digest}
+	if standalone {
+		if e = a.freezeLocal(&r, &data, fields); e != nil {
+			problem(w, 409, e.Error())
+			return
+		}
+	} else {
+		r.Destination = destination(r, data.Settings)
+	}
+	setData(&r, data)
 	if format != ".zip" {
 		for i, v := range r.Source.Voices {
 			r.Source.Tracks = append(r.Source.Tracks, TrackView{v, strconv.Itoa(i + 1)})
@@ -208,8 +220,12 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 	if r.Slot == "" {
 		r.Slot = r.Date + "/" + strconv.Itoa(number)
 	}
-	if e = a.save(&r, "import", "Private source stored"); e != nil {
-		problem(w, 409, "This private campaign and slot already exists or could not be saved")
+	detail := "Private source stored"
+	if r.Standalone && !r.Private {
+		detail = "Standalone source stored"
+	}
+	if e = a.save(&r, "import", detail); e != nil {
+		problem(w, 409, "This campaign session already exists or could not be saved")
 		return
 	}
 	keep = true
@@ -249,7 +265,7 @@ func (a *App) validateMapping(r *Run, mapping map[string]string) (map[string]Ide
 	if e != nil {
 		return nil, errors.New("Frozen source unavailable")
 	}
-	if r.Private && len(s.Info.Tracks) == 0 {
+	if (r.Private || r.Standalone) && len(s.Info.Tracks) == 0 {
 		for _, v := range r.Source.Tracks {
 			s.Info.Tracks = append(s.Info.Tracks, Identity{Name: v.Name, ID: v.ID})
 		}
@@ -284,7 +300,7 @@ func validateSourceMapping(r Run, s Source, mapping map[string]string) (map[stri
 		}
 		used[v.ID] = true
 	}
-	if r.Private {
+	if r.Private || r.Standalone {
 		return resolved, nil
 	}
 	data, e := runData(r)

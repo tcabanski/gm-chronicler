@@ -15,6 +15,9 @@ import (
 
 func (a *App) authority(r Run) (*SchedulerClient, SchedulerSession, *SchedulerSession, error) {
 	var current SchedulerSession
+	if r.Standalone {
+		return nil, current, nil, errors.New("Standalone runs have no Scheduler authority")
+	}
 	data, e := runData(r)
 	if e != nil {
 		return nil, current, nil, e
@@ -76,7 +79,7 @@ func (a *App) authority(r Run) (*SchedulerClient, SchedulerSession, *SchedulerSe
 	return sc, current, next, nil
 }
 func (a *App) claim(r *Run) error {
-	if r.Private || a.cfg.TestMode || r.Attempt > 0 {
+	if r.Private || r.Standalone || a.cfg.TestMode || r.Attempt > 0 {
 		return nil
 	}
 	if receiptState(*r, "Scheduler claim") != "" {
@@ -99,22 +102,48 @@ func (a *App) claim(r *Run) error {
 	r.Attempt = response.Attempts
 	return a.receipt(r, "Scheduler claim", "claimed", fmt.Sprintf("Attempt %d", r.Attempt))
 }
+
+// The caller reserves the run against concurrent decisions without holding a.mu:
+// a first Scheduler claim persists intent and receipt, advancing r.Version.
 func (a *App) prepareRelease(r *Run) error {
+	if r.Standalone {
+		if e := a.validateLocalRelease(*r); e != nil {
+			return e
+		}
+	}
 	if r.Private || a.cfg.TestMode {
 		return nil
+	}
+	if !allAccepted(*r) || hasEffects(*r) {
+		return errors.New("An accepted, unreleased edition is required")
+	}
+	if !r.Standalone {
+		if e := a.verifySource(*r); e != nil {
+			return e
+		}
 	}
 	data, e := runData(*r)
 	if e != nil {
 		return e
 	}
-	_, _, next, e := a.authority(*r)
-	if e != nil {
-		return e
+	if !r.Standalone {
+		if r.Attempt == 0 {
+			if data.SourceHash == "" || data.DriveID == "" || data.DriveRevision == "" {
+				return errors.New("No managed recording authorized for Scheduler claim")
+			}
+			if e = a.claim(r); e != nil {
+				return e
+			}
+		}
+		if r.Attempt < 1 {
+			return errors.New("No Scheduler attempt owned")
+		}
+		_, _, next, e := a.authority(*r)
+		if e != nil {
+			return e
+		}
+		data.Next, _ = json.Marshal(next)
 	}
-	if r.Attempt == 0 {
-		return errors.New("No Scheduler attempt owned")
-	}
-	data.Next, _ = json.Marshal(next)
 	base, e := campaignPath(data.Settings.ObsidianFolder)
 	if e != nil {
 		return e
@@ -202,6 +231,9 @@ func (a *App) confirmResult(ctx context.Context, sc *SchedulerClient, r *Run) er
 }
 
 func (a *App) finishRelease(r *Run) error {
+	if r.Standalone {
+		return errors.New("Standalone releases have no managed source cleanup")
+	}
 	if receiptState(*r, schedulerResultDestination) != "verified" {
 		return errors.New("Scheduler result must be verified before cleanup")
 	}
@@ -214,8 +246,11 @@ func (a *App) finishRelease(r *Run) error {
 }
 
 func (a *App) publish(r *Run) error {
-	if r.Private || a.cfg.TestMode || !r.Approved || !allAccepted(*r) || r.Attempt < 1 {
+	if r.Private || a.cfg.TestMode || !r.Approved || !allAccepted(*r) || !r.Standalone && r.Attempt < 1 {
 		return errors.New("Approved edition and active delivery authorization required")
+	}
+	if r.Standalone {
+		return a.publishLocal(r)
 	}
 	if state := receiptState(*r, "Discord"); state != "" && state != "skipped" {
 		return errors.New("Legacy Discord delivery requires manual reconciliation; no resend or cleanup")
@@ -270,38 +305,13 @@ func (a *App) publish(r *Run) error {
 	settings := data.Settings
 	var attachments []SchedulerAttachment
 	if settings.NotesDelivery && receiptState(*r, schedulerNotesDestination) == "" {
-		for _, d := range r.Documents {
-			if d.Kind == "teaser" || d.State == "omitted" {
-				continue
-			}
-			pdf, e := RenderPDF(d.Kind, d.Text)
-			if e != nil {
-				return errors.New("PDF rendering failed")
-			}
-			attachments = append(attachments, SchedulerAttachment{Filename: strings.ReplaceAll(d.Kind, " ", "-") + ".pdf", Bytes: pdf})
-		}
-		if _, e = notesDigests(attachments); e != nil {
+		attachments, e = releaseAttachments(*r)
+		if e != nil {
 			return e
 		}
 	}
-	if receiptState(*r, "Vault") != "verified" {
-		if e = a.receipt(r, "Vault", "local journal", "Canonical writes reserved"); e != nil {
-			return e
-		}
-		if e = a.checkpoint(r, "publication", "Writing canonical notes"); e != nil {
-			return e
-		}
-		if e = PublishRelease(a.cfg.State, plan); e != nil {
-			return errors.New("Vault write conflict or incomplete journal; inspect before resuming")
-		}
-		if e = VerifyRelease(plan); e != nil {
-			return errors.New("Vault readback failed")
-		}
-		if e = a.receipt(r, "Vault", "verified", "Canonical notes and aggregate verified"); e != nil {
-			return e
-		}
-	} else if e = VerifyRelease(plan); e != nil {
-		return errors.New("Canonical files changed after release")
+	if e = a.publishVault(r, plan); e != nil {
+		return e
 	}
 	if settings.NotesDelivery {
 		if _, _, latest, err := a.authority(*r); err != nil {
@@ -368,29 +378,7 @@ func (a *App) publish(r *Run) error {
 		} else if b, _ := json.Marshal(latest); string(b) != string(data.Next) {
 			return errors.New("Next slot changed before Foundry handoff")
 		}
-		if next.Content.Title == "" || next.Content.Teaser == "" || a.cfg.FoundryTimezone == "" {
-			return errors.New("Foundry needs verified title, teaser and GM client timezone")
-		}
-		loc, e := time.LoadLocation(a.cfg.FoundryTimezone)
-		if e != nil {
-			return errors.New("Invalid Foundry timezone")
-		}
-		when, e := time.Parse(time.RFC3339, next.StartsAt)
-		if e != nil {
-			return errors.New("Invalid next session time")
-		}
-		fc, e := NewFoundryClient(a.cfg.FoundryURL, "")
-		if e != nil {
-			return e
-		}
-		if e = a.receipt(r, "Foundry", "intent", "Bridge queue request reserved"); e != nil {
-			return e
-		}
-		v, e := fc.QueueUpdate(ctx, FoundryUpdate{World: settings.FoundryWorld, Title: fmt.Sprintf("#%d: %s", *next.Number, strings.TrimPrefix(next.Content.Title, settings.TitlePrefix)), Teaser: next.Content.Teaser, Date: when.In(loc).Format("2006-01-02"), Time: when.In(loc).Format("15:04")})
-		if e != nil || !v.Queued {
-			return errors.New("Foundry queue status uncertain")
-		}
-		if e = a.receipt(r, "Foundry", "queued", "Bridge accepted; application not verified"); e != nil {
+		if e = a.queueFoundry(ctx, r, settings, *next.Number, next.StartsAt, next.Content.Title, next.Content.Teaser); e != nil {
 			return e
 		}
 	} else if receiptState(*r, "Foundry") == "" {

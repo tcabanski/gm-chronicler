@@ -51,6 +51,10 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 		problem(w, 409, "Released editions cannot be changed here")
 		return
 	}
+	if r.Attempt == 0 && receiptState(r, "Scheduler claim") != "" {
+		problem(w, 409, "Previous Scheduler claim requires reconciliation")
+		return
+	}
 	d := findDoc(&r, in.Kind)
 	if in.Kind != "" && (d == nil || d.Revision != in.Revision) {
 		problem(w, 409, "Document revision changed")
@@ -62,7 +66,7 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 	switch in.Action {
 	case "map":
 		data, err := runData(r)
-		if err != nil || len(r.Documents) > 0 || len(data.Evidence) > 0 && string(data.Evidence) != "null" || r.Attempt > 0 || len(r.Receipts) > 0 || r.Private && r.Status == "interrupted" {
+		if err != nil || len(r.Documents) > 0 || len(data.Evidence) > 0 && string(data.Evidence) != "null" || r.Attempt > 0 || len(r.Receipts) > 0 || r.Status == "interrupted" {
 			e = errors.New("Mapping is frozen after editorial work starts")
 			break
 		}
@@ -157,7 +161,15 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 			e = errors.New("All required documents must be accepted first")
 			break
 		}
-		if e = a.prepareRelease(&r); e != nil {
+		// Linked approval may reserve and checkpoint a Scheduler claim. Keep
+		// this run reserved while allowing checkpoints and unrelated requests.
+		r.OperatorAssisted = true
+		a.active[id] = true
+		a.mu.Unlock()
+		e = a.prepareRelease(&r)
+		a.mu.Lock()
+		delete(a.active, id)
+		if e != nil {
 			break
 		}
 		r.Approved = true
@@ -205,7 +217,7 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 	if _, e = tx.Exec(`INSERT INTO actions VALUES(?,?,?)`, in.ActionID, id, digest); e == nil {
 		e = a.saveTx(tx, &r, in.Action, detail)
 	}
-	if e == nil && in.Action == "map" && !r.Private && !a.cfg.TestMode {
+	if e == nil && in.Action == "map" && !r.Private && !r.Standalone && !a.cfg.TestMode {
 		e = rememberMapping(tx, r.CampaignID, confirmed)
 	}
 	if e == nil {

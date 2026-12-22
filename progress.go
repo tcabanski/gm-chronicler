@@ -8,7 +8,7 @@ import (
 
 func progressFor(r Run, event string) (SchedulerProgress, bool) {
 	p := SchedulerProgress{Attempt: r.Attempt, Sequence: r.Version, Stage: "intake", State: "running"}
-	if r.Private || r.Attempt < 1 || receiptState(r, "Scheduler claim") != "claimed" || receiptState(r, "Scheduler result") != "" || r.Status == "completed" {
+	if r.Private || r.Standalone || r.Attempt < 1 || receiptState(r, "Scheduler claim") != "claimed" || receiptState(r, "Scheduler result") != "" || r.Status == "completed" {
 		return p, false
 	}
 	switch event {
@@ -71,7 +71,7 @@ func (a *App) sendProgress(id string) {
 		p := a.progressPending[id]
 		a.progressMu.Unlock()
 		r, err := a.load(id)
-		if err == nil && r.Attempt == p.Attempt && !r.Private && receiptState(r, "Scheduler claim") == "claimed" {
+		if err == nil && r.Attempt == p.Attempt && !r.Private && !r.Standalone && receiptState(r, "Scheduler claim") == "claimed" {
 			if receiptState(r, "Scheduler result") != "verified" {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				if sc, err := a.scheduler(true); err == nil {

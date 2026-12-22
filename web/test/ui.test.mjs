@@ -11,6 +11,7 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
   const snapshot = {runs:[run, ...['waiting','running','releasing','approved'].map(status=>({...run,id:status,campaign:`Fixture ${status}`,status,approved:status==='approved'}))],automation:false,testMode:true,events:[{sequence:1,run:run.id,at:'2026-12-18T14:00:00Z',stage:'review',detail:'Draft ready for editing'}],sequence:1,nextScan:'2026-12-22T01:00:00Z',csrf:'fixture-token',modelsRevision:'a'.repeat(64)}
   let models = {text:'[writer]\nmodel = "fixture"\n',revision:snapshot.modelsRevision}
   const streams = new Set(), writes=[]
+  let campaigns = null // Legacy fixture initially has no campaign directory.
   const server = createServer(async (req,res) => {
     const url = new URL(req.url,'http://localhost')
     if (url.pathname === '/api/events') {
@@ -18,11 +19,25 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     }
     if (url.pathname.startsWith('/api/')) {
       res.setHeader('Content-Type','application/json')
-      if (req.method === 'GET') return res.end(JSON.stringify(url.pathname === '/api/models' ? models : snapshot))
+      if (req.method === 'GET') {
+        if(url.pathname === '/api/campaigns' && campaigns) return res.end(JSON.stringify(campaigns))
+        return res.end(JSON.stringify(url.pathname === '/api/models' ? models : snapshot))
+      }
       assert.equal(req.headers['x-csrf-token'],snapshot.csrf)
       const raw = await Array.fromAsync(req);const body = Buffer.concat(raw).toString();writes.push({path:url.pathname,body})
+      if (url.pathname === '/api/campaigns') {
+        const update = JSON.parse(body)
+        const current = campaigns.local.find(c=>c.id===update.id)
+        if(current && current.revision!==update.revision){res.statusCode=409;return res.end(JSON.stringify({error:'Campaign revision changed'}))}
+        if(!current){assert.ok(!('id' in update));assert.ok(!('revision' in update))}
+        const saved = {...update,id:current?.id ?? 'standalone-fixture',revision:(current?.revision ?? 0)+1}
+        campaigns.local = [saved,...campaigns.local.filter(c=>c.id!==saved.id)];return res.end(JSON.stringify(saved))
+      }
+      if (url.pathname === '/api/import' && body.includes('name="standaloneId"') && !body.includes(`name="standaloneRevision"\r\n\r\n${campaigns.local[0].revision}\r\n`)) {
+        res.statusCode=409;return res.end(JSON.stringify({error:'Campaign revision changed'}))
+      }
       if (url.pathname === '/api/models') {const update = JSON.parse(body);assert.equal(update.revision,models.revision);assert.equal(update.confirm,true);models={text:update.text,revision:'b'.repeat(64)};snapshot.modelsRevision=models.revision}
-      else if (url.pathname.endsWith('/action')) {const action=JSON.parse(body);assert.equal(action.version,run.version);assert.ok(action.actionId.length>12);if(action.action==='accept'){run.documents[0].state='accepted with warnings'}else if(action.action==='approve'){run.approved=true;run.status='approved'};run.version++}
+      else if (url.pathname.endsWith('/action')) {const target=snapshot.runs.find(r=>r.id===url.pathname.split('/')[3]);const action=JSON.parse(body);assert.equal(action.version,target.version);assert.ok(action.actionId.length>12);if(action.action==='accept'){target.documents[0].state='accepted with warnings'}else if(action.action==='approve'){assert.ok(!target.standalone || (!target.private && !snapshot.testMode));target.approved=true;target.status='approved'};target.version++}
       return res.end('{}')
     }
     const path = resolve(process.env.UI_DIST || 'dist',`.${url.pathname === '/' ? '/index.html' : url.pathname}`)
@@ -52,7 +67,7 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     async function widths() {
       for(const width of [320,390,768,1280,1440,1920,2560]) {
         await page.setViewportSize({width,height:900})
-        const result=await page.evaluate(()=>({viewport:innerWidth,scroll:document.documentElement.scrollWidth,main:document.querySelector('main').getBoundingClientRect().width,short:[...document.querySelectorAll('button,input,select,textarea,summary,a.button')].filter(e=>e.getClientRects().length && e.getBoundingClientRect().height<43).map(e=>e.textContent),editor:document.querySelector('.document-editor')?.getBoundingClientRect().toJSON(),review:document.querySelector('.review-pane')?.getBoundingClientRect().toJSON(),steps:[...document.querySelectorAll('.model-step')].map(e=>e.getBoundingClientRect().toJSON())}))
+        const result=await page.evaluate(()=>({viewport:innerWidth,scroll:document.documentElement.scrollWidth,main:document.querySelector('main').getBoundingClientRect().width,short:[...document.querySelectorAll('button,input,select,textarea,summary,a.button')].filter(e=>e.getClientRects().length && e.getBoundingClientRect().height<44).map(e=>e.textContent),editor:document.querySelector('.document-editor')?.getBoundingClientRect().toJSON(),review:document.querySelector('.review-pane')?.getBoundingClientRect().toJSON(),steps:[...document.querySelectorAll('.model-step')].map(e=>e.getBoundingClientRect().toJSON())}))
         assert.equal(result.scroll,result.viewport,`horizontal overflow at ${width}`);assert.deepEqual(result.short,[],`short target at ${width}`)
         if (width >= 1440) {
           assert.equal(result.main,width,`fluid main at ${width}`)
@@ -62,7 +77,7 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
       }
     }
     await widths()
-    snapshot.automation=true; snapshot.testMode=false
+    snapshot.automation=true; snapshot.testMode=false; snapshot.scanConfigured=true
     for(const stream of streams)stream.write('data: {"sequence":2}\n\n')
     await page.getByText('Disabled',{exact:true}).waitFor()
     await page.getByText('2026-12-22 · 01:00 UTC',{exact:true}).waitFor()
@@ -154,13 +169,116 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByRole('button',{name:'Confirm and save revision'}).click()
     await page.getByText('Model configuration saved.').waitFor()
     assert.equal(models.text,original.replace('model = "proposed"','model = "saved-guided-model"'))
-    await page.getByRole('button',{name:'Private import'}).click()
+    await page.getByRole('navigation').getByRole('button',{name:'Import recording'}).click()
     await widths()
-    await page.getByLabel('Recording ZIP or subtitles').setInputFiles({name:'fixture.zip',mimeType:'application/zip',buffer:Buffer.from('fixture')})
+    await page.getByText('SRT or VTT contains subtitles only',{exact:false}).waitFor()
+    await page.getByLabel('Recording ZIP or subtitles').setInputFiles({name:'fixture.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:00,000 --> 00:00:01,000\nGM: Hello\n')})
     await page.getByLabel('Campaign').fill('Fixture campaign');await page.getByLabel('Slot reference (optional)').fill('Friday');await page.getByLabel('Session date').fill('2026-12-18');await page.getByLabel('Session number').fill('12')
     await page.getByRole('button',{name:'Import privately'}).click()
     await page.getByText('Recording imported.',{exact:false}).waitFor()
-    assert.ok(writes.find(w=>w.path==='/api/import').body.includes('fixture.zip'))
+    const privateUpload = writes.find(w=>w.path==='/api/import').body
+    assert.ok(privateUpload.includes('fixture.srt'))
+    assert.ok(!privateUpload.includes('standaloneId'))
+
+    campaigns = {local:[],linked:[],scheduler:'disconnected'}
+    const priorRuns = snapshot.runs; snapshot.runs=[]
+    for(const stream of streams)stream.write('data: {"sequence":4}\n\n')
+    await page.getByRole('button',{name:'Morning report',exact:true}).click()
+    await page.getByRole('button',{name:'Scan for recordings'}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Scan now'}).isEnabled(),true)
+    snapshot.scanConfigured=false
+    for(const stream of streams)stream.write('data: {"sequence":5}\n\n')
+    await page.getByRole('button',{name:'Open campaigns'}).waitFor()
+    assert.equal(await page.getByRole('button',{name:/Scan now|Scan for recordings/}).count(),0)
+    await page.getByText('Not configured',{exact:true}).waitFor()
+    await widths()
+    await page.getByRole('button',{name:'Open campaigns'}).click()
+    snapshot.runs=priorRuns
+    await page.getByText('Scheduler disconnected — not required for standalone campaigns.').waitFor()
+    await page.getByRole('button',{name:'New standalone campaign'}).focus(); await page.keyboard.press('Enter')
+    await page.waitForFunction(()=>document.activeElement === document.querySelector('.campaign-editor input'))
+    await page.getByLabel('Campaign name').fill('Synthetic Expedition')
+    await page.getByLabel('Obsidian folder').fill('Expedition')
+    await page.getByLabel('Roster').fill('GM: Example\nPlayer: Example; character: Ranger')
+    await page.getByLabel('Deliver notes to Discord').check()
+    await page.getByLabel('Discord server ID').fill('123')
+    await page.getByLabel('Discord notes channel ID').fill('456')
+    await page.getByLabel('Post to Foundry').check()
+    await page.getByLabel('Foundry world').fill('example-world')
+    await page.getByText('RPG/Campaigns/Expedition',{exact:true}).waitFor()
+    await widths()
+    await page.getByRole('button',{name:'Save campaign'}).click()
+    await page.getByText('Saved Synthetic Expedition.',{exact:false}).waitFor()
+    assert.equal(campaigns.local[0].roster,'GM: Example\nPlayer: Example; character: Ranger')
+    campaigns.scheduler='connected';campaigns.linked=[{id:'linked-fixture',name:'Linked Expedition'}]
+    campaigns.local.push(...Array.from({length:12},(_,i)=>({...campaigns.local[0],id:`extra-${i}`,name:`Fixture campaign ${i}`,obsidianFolder:`Fixture ${i}`})))
+    await page.getByRole('button',{name:'Refresh campaigns'}).click()
+    await page.getByRole('heading',{name:'Linked Expedition'}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Edit Linked Expedition'}).count(),0)
+    await page.getByRole('button',{name:'Edit Synthetic Expedition'}).click()
+    await page.waitForFunction(()=>{const field=document.querySelector('.campaign-editor input');const rect=field?.getBoundingClientRect();return document.activeElement===field && rect.top>=0 && rect.bottom<=innerHeight})
+    await page.getByLabel('Roster').fill('Unsaved roster')
+    campaigns.local[0].revision++
+    campaigns.scheduler='unavailable'
+    await page.getByRole('button',{name:'Refresh campaigns'}).click()
+    await page.getByText('Campaign settings changed since you opened them.',{exact:false}).waitFor()
+    assert.equal(await page.getByLabel('Roster').inputValue(),'Unsaved roster')
+    assert.equal(await page.getByRole('button',{name:'Save campaign'}).isDisabled(),true)
+    await page.getByRole('button',{name:'Load latest settings'}).click()
+    await page.getByLabel('Roster').fill('Updated roster')
+    await page.getByRole('button',{name:'Save campaign'}).click()
+    await page.getByText('Saved Synthetic Expedition.',{exact:false}).waitFor()
+    assert.equal(campaigns.local[0].revision,3)
+    await page.getByRole('button',{name:'Import recording for Synthetic Expedition'}).click()
+    await page.getByRole('button',{name:'Import standalone session'}).waitFor()
+    await page.getByLabel('Recording ZIP or subtitles').setInputFiles({name:'standalone.zip',mimeType:'application/zip',buffer:Buffer.from('synthetic')})
+    await page.getByLabel('Session date').fill('2026-12-18')
+    await page.getByLabel('Session number').fill('12')
+    await page.getByLabel('Next session (local time)').fill('2026-12-25T19:30')
+    campaigns.local[0].revision++;campaigns.local[0].notesChannelId='789'
+    // A concurrent update after the directory was read must not silently retarget the upload.
+    await page.getByRole('button',{name:'Import standalone session'}).click()
+    await page.getByText('Campaign revision changed Your unsaved work is unchanged; refresh and retry if needed.',{exact:false}).waitFor()
+    await page.getByText('Campaign settings changed. Your upload details are kept.',{exact:false}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Import standalone session'}).isDisabled(),true)
+    await page.getByRole('button',{name:'Review latest targets'}).click()
+    await page.getByText('Channel 789',{exact:false}).waitFor()
+    assert.equal(await page.getByLabel('Session number').inputValue(),'12')
+    assert.equal(await page.getByLabel('Recording ZIP or subtitles').evaluate(e=>e.files[0]?.name),'standalone.zip')
+    assert.equal(await page.getByLabel('Next session (local time)').inputValue(),'2026-12-25T19:30')
+    await widths()
+    await page.getByRole('button',{name:'Import standalone session'}).click()
+    await page.getByText('Recording imported.',{exact:false}).waitFor()
+    const localUpload=writes.filter(w=>w.path==='/api/import').at(-1).body
+    for(const [name,value] of Object.entries({standaloneId:'standalone-fixture',standaloneRevision:'4',nextAt:await page.evaluate(()=>new Date('2026-12-25T19:30').toISOString())})) assert.ok(localUpload.includes(`name="${name}"\r\n\r\n${value}\r\n`))
+    assert.ok(localUpload.includes('standalone.zip'))
+    assert.ok(!localUpload.includes('name="campaign"'))
+    assert.ok(!localUpload.includes('name="notesChannelId"'))
+    snapshot.runs.push({...run,id:'standalone-run',campaign:'Synthetic Expedition',standalone:true,private:false,destination:'Vault: Expedition; Standalone Discord; Foundry: example-world',approved:false,status:'review'})
+    for(const stream of streams)stream.write('data: {"sequence":4}\n\n')
+    await page.getByRole('button',{name:'Open Sessions to continue'}).click()
+    await page.getByRole('button',{name:'Open Synthetic Expedition session 12'}).click()
+    await page.getByText('Vault: Expedition; Standalone Discord; Foundry: example-world',{exact:true}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Release approved session'}).isDisabled(),true)
+    await page.getByRole('button',{name:'Approve publication'}).click()
+    await page.getByText('Publication has been approved for this session.').waitFor()
+    assert.equal(await page.getByRole('button',{name:'Release approved session'}).isEnabled(),true)
+    await widths()
+    snapshot.testMode=true
+    for(const stream of streams)stream.write('data: {"sequence":5}\n\n')
+    await page.getByText('Test mode: this standalone session cannot be published.').waitFor()
+    assert.equal(await page.getByRole('button',{name:'Release approved session'}).isDisabled(),true)
+    assert.equal(await page.getByRole('button',{name:'Approve publication'}).count(),0)
+    snapshot.runs.push({...run,id:'standalone-test',campaign:'Test Expedition',standalone:true,private:true,approved:false,status:'review',source:{...run.source,format:'srt'}})
+    snapshot.testMode=false // A frozen test run stays private when the installation returns to live mode.
+    for(const stream of streams)stream.write('data: {"sequence":6}\n\n')
+    await page.getByRole('button',{name:'Sessions',exact:true}).click()
+    await page.getByRole('button',{name:'Open Test Expedition session 12'}).click()
+    await page.getByText('Approval is unavailable in test mode',{exact:false}).waitFor()
+    await page.getByText('SRT subtitles',{exact:true}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Approve publication'}).count(),0)
+    assert.equal(await page.getByRole('button',{name:'Release approved session'}).isDisabled(),true)
+    await widths()
     await page.getByRole('button',{name:'Models',exact:true}).click()
     await page.getByText('Advanced TOML (all settings)').click()
     const modelText = page.getByRole('textbox',{name:'Model configuration (TOML)'})

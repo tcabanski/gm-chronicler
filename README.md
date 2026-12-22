@@ -1,62 +1,114 @@
 # GM Chronicler
 
-Single-operator, local-first editorial service for tabletop session recaps. Go, SQLite, TOML and an embedded React UI. GPL-3.0-or-later; see LICENSE.
+Turn tabletop session transcripts into reviewed recaps for your Obsidian vault, with optional Discord and Foundry delivery. Chronicler is a single-GM, local-first editorial service (Go, SQLite, TOML and an embedded React UI), licensed GPL-3.0-or-later; see [LICENSE](LICENSE).
 
-## Docker-only operation
+## Chronicler and Scheduler
 
-1. Create project-local `config`, `vault` and `secrets` directories. Copy `config.example.toml` to `config/config.toml` and `models.example.toml` to `config/models.toml`. Mount your Obsidian vault at `/vault` by adjusting Compose. Never commit the vault or secrets.
-2. Create `secrets/operator_password` with a unique random password of at least 16 characters. The container runs as UID/GID 10001: arrange private secret read access, config write access for model revisions, and vault write access for managed releases. State is a separate persistent Docker volume; back it up consistently with SQLite stopped or via a database backup mechanism.
-3. Configure an OpenAI-compatible chat-completions endpoint and distinct writer/reviewer models. Put provider keys in protected files beneath `secrets/`. Set the exact endpoint/credential references in the installation allowlist in `config.toml`; never put plaintext keys in model TOML.
-4. `docker compose up --build -d` then open `http://127.0.0.1:8080`. Authenticate with the installation operator name and password. The HTTP port is published on loopback only. No host service, ASR, Node runtime or database server is needed.
+Chronicler owns transcripts, editorial work, approvals and its release journal. [GM Scheduler](https://github.com/tcabanski/gm-scheduler) is a separate product and repository that owns campaign scheduling, recording routes and managed session workflow. You can run Chronicler without Scheduler or Google Drive.
 
-Start with `test_mode = true`, `automation = false`, `auto_publish = false`. Import a private Craig ZIP or standalone SRT/VTT, confirm voices, draft, correct and review documents before approving the edition. Private imports and test-mode scanned runs cannot claim Scheduler attempts, publish, or trash Drive sources even if test mode is later disabled. Model requests are real, may cost money and contain private material even in test mode. Get informed consent for Craig and the model provider before uploading or drafting.
+Install and secure each service separately. They communicate through outbound, scoped API requests from Chronicler, not a shared database, filesystem or inbound Scheduler callbacks. Scheduler can run on another host; Chronicler's browser UI need not be exposed to it. A disconnected or unavailable Scheduler does not prevent local campaign work. Linked publication still requires live Scheduler authority, and automatic linked work remains gated by Scheduler policy.
 
-## Google Drive authorization
+## Docker setup
 
-1. In Google Cloud configure the OAuth consent screen, enable the Drive API, create a **Desktop app** OAuth client and download its installed-client JSON to `secrets/drive-client.json`. Authorize only a dedicated account with the recordings it should manage. The OAuth grant is full Drive scope (access to all Drive files for the authorized account); Chronicler uses it for reading and conditional trashing, never permanent deletion. Google OAuth apps with an External audience and Testing publishing status issue refresh tokens that expire after seven days for this Drive scope, even with regular use. Move the consent screen to Production, complete any required verification and reauthorize for unattended use.
-2. Set `drive_folder` to the exact Craig recording folder ID, `drive_client_file` to `/run/secrets/drive-client.json`, and `drive_token_file` to `/state/drive-token.json` (the default). The client is a read-only secret; the refresh token is written atomically as a mode-0600 JSON file in the writable persistent state volume. Do not place the token in the config or read-only secrets directory.
-3. On the Docker host where the browser will run, stop the service before authorizing (or reauthorizing):
+1. Create project-local `config`, `vault` and `secrets` directories. Copy `config.example.toml` to `config/config.toml` and `models.example.toml` to `config/models.toml`. Adjust Compose to mount your Obsidian vault at `/vault`. Never commit secrets, vault content or state.
+2. Create `secrets/operator_password` with a unique random password of at least 16 characters. The container runs as UID/GID 10001: grant it private secret read access, config write access for model revisions, and vault write access for releases. Back up the persistent SQLite state volume consistently, with the service stopped or using a SQLite backup mechanism.
+3. Configure OpenAI-compatible chat-completions routes with distinct writer and reviewer models. Compatibility depends on the actual endpoint and model, not just the API label. Store provider keys in protected files under `secrets/`, and set exact endpoint and credential references in the installation allowlist in `config.toml`. Never put plaintext keys in model TOML.
+4. Run `docker compose up --build -d`, open `http://127.0.0.1:8080` and sign in with the configured operator name and password. The default HTTP port is published on loopback only. No host ASR, Node runtime or database server is needed.
 
-   ```sh
-   docker compose stop chronicler
-   docker compose build chronicler
-   docker run --rm -it --network host \
-     --mount type=bind,source="$PWD/config",target=/config \
-     --mount type=bind,source="$PWD/secrets",target=/run/secrets,readonly \
-     --mount type=volume,source=gm-chronicler_chronicler-state,target=/state \
-     gm-chronicler:local authorize-drive
-   docker compose up -d
-   ```
+Start with `test_mode = true`, `automation = false`, `auto_publish = false`. Test mode does **not** mock model calls: transcripts and campaign context may be sent to your configured model provider and incur costs. Obtain informed consent for recording and model processing. Treat Chronicler, its vault, state, backups and credentials as trusted access to private campaign material. This is not a public or multi-GM hosting setup; remote access and TLS configuration are not provided.
 
-   Use the actual Compose state volume name (usually `<project>_chronicler-state`); the CLI and service must share that same volume and configuration. The command prints a browser authorization URL; open it, consent, and let Google return to the temporary `127.0.0.1` callback. It uses PKCE and a random state value; never paste credentials or the callback into logs. Host networking is for this temporary Linux authorization command only, not normal service operation. After authorization, subsequent Drive requests refresh expiring access tokens and persist any rotated refresh token automatically. Stop the service before repeating authorization if Google revokes the grant. Treat state backups as secrets.
+## Choose how to work
 
-## Managed workflow
+| Mode | Source and destination |
+| --- | --- |
+| **Test** | Rehearse the editorial workflow without live publication, Scheduler claims or Drive cleanup. Test runs cannot become live later by turning off test mode. |
+| **Private** | Manually upload a Craig ZIP, SRT or VTT for private editing. This is the default for uploads without an explicit standalone campaign. No publication, Scheduler claims or Drive cleanup, even outside test mode. |
+| **Standalone** | Create a local campaign, manually upload a transcript to it and explicitly approve publication to its vault folder, optionally with Discord and Foundry delivery. Live standalone runs are not private. No Scheduler attempt (attempt stays 0), progress reporting, automation or Drive access. |
+| **Linked (managed)** | Discover Scheduler campaigns and admit recordings through the existing managed Drive scan. Scheduler owns campaign settings, workflow policy and publication authority. Human-initiated drafting/editing from already frozen input can proceed offline before a claim; automatic work and live publication cannot bypass the managed gates. |
 
-- Set `scheduler_url` to the Scheduler API base including `/api/v1`, and `scheduler_token_file` to its scoped API key file. Grant only `workflow:read` (all campaign, workflow and session reads), `processing:write` (claims, progress and results), `notes:write` (PDF delivery and receipt readback), and `content:write` (next-session title and teaser). Keys are installation-wide, not campaign-restricted; `auto_campaigns` is a local Chronicler automation control only. Set `first_managed_date` and reconcile prior processed sessions before enabling automation. Chronicler never accesses Scheduler storage directly.
-- A scan admits the oldest eligible numbered, ended full-mode slot per active campaign. It verifies the recording route, metadata and slot timing, waits for a stable upload and holds ambiguous recordings. Drive ZIPs are streamed into private storage (4 GiB and 15 minutes per download); the provider SHA-256 and exact size must match the downloaded archive. Immutable revision media is preferred; if Google refuses access to that revision, current media is accepted only if it matches the same frozen size and SHA-256. No revision-retention changes, missing-checksum fallback or whole archive buffering. Ensure sufficient state volume space. Manual/nightly scans use the same admission gate; neither authorizes administrative retry.
-- Confirm recorded identity mappings against Craig tracks and the frozen Scheduler roster. Live operator confirmations persist per campaign; unattended reuse requires the same exact subtitle labels, unique Craig track names and user IDs, and complete one-to-one roster mapping. Changes or collisions hold for manual confirmation. Test/private confirmations are never reused. Scoped vault context: `RPG/Campaigns/{obsidianFolder}/Cast.md`, `Glossary.md`, `Corrections.md`, `Campaign Corrections.md`, `Boundaries.md`, `Player Boundaries.md`, `Campaign Corrections and Player Boundaries.md` and `Session Notes.md` when present. No prep traversal or arbitrary path selection. Standalone subtitles have locally assigned labels, not authenticated identities.
-- All cues, including the last, enter bounded extraction windows with coverage and source citations; frozen windows are revalidated against the source when generation resumes. Opening recaps are not new events. The full recap is reviewed first, then variants, campaign-so-far and teaser use the accepted full recap as their backbone. Review results, revision history, rewrite reservations and usage decisions persist in SQLite. Operators may omit optional documents, edit/recheck, authorize rewrite or accept verified nonmaterial exceptions; full correction conservatively reopens dependent candidates.
-- Managed live mode claims a Scheduler attempt before drafting. Explicit release approval is the default. Unattended clean-reviewed publication requires `automation = true`, exact campaign IDs in `auto_campaigns`, **and** `auto_publish = true` (default false), with test mode disabled. Holds, uncertain delivery, manual intervention and non-clean review require operator attention. Unknown or changed Scheduler workflow settings/rules fail closed for unattended work. A stopped worker holds interrupted work rather than automatically replaying calls. A review/model verdict is not a guarantee of factual truth.
-- Release revalidates Scheduler policy, roster, slot and attempt; journals and verifies canonical Markdown/aggregate; sends approved PDF notes through Scheduler (no direct Discord credentials or API) and reads back matching attachment digests. Only unlocked next-content fields may be updated, and readback is required. Foundry bridge delivery uses an explicitly configured GM client timezone; a queue receipt is **not** proof of application. Scheduler result is read back for the owned attempt after required delivery work. Uncertain mutations are not blindly repeated.
-- `trash_after_delivery = false` by default. With it explicitly enabled, a managed run can move its original Drive archive to trash only after all required deliveries and final Scheduler result are verified. Disabled destinations may be skipped; an enabled Foundry queue-only handoff leaves the source retained. The frozen Drive folder, file and SHA-256 must still match, and the retained local archive must verify. Only an owned, unshared ZIP with exactly the expected parent can be conditionally trashed; mutation requires a strong ETag and fresh confirmation. Errors or missing identity prevent cleanup. No permanent deletion, and the private frozen local archive is retained.
+### Standalone: publish without Scheduler
 
-## Editorial settings
+1. In the ledger, open **Campaigns → New standalone campaign**. Enter a name, Obsidian folder (relative to `RPG/Campaigns/`) and roster. Use separate vault folders for standalone and Scheduler campaigns. The roster is required multiline free text: include player, character and GM details for editorial context. Configure optional delivery destinations on the campaign, not per upload.
+2. For Discord, set `discord_token_file` in `config.toml` to a protected bot token file (for example `/run/secrets/discord-token`), and configure the campaign's guild, notes channel and notes delivery setting. Use a bot with access to the intended channel and only the permissions needed for delivery. Linked Discord notes still go through Scheduler, not this token.
+3. For Foundry, configure the installation's `foundry_url` and `foundry_timezone`, and the campaign's Foundry world and posting setting. A bridge queue acknowledgment is **not** proof that a change was applied in Foundry.
+4. From Campaigns, choose **Import recording** for the standalone campaign (or select it in the Import recording navigation). Upload a Craig ZIP, SRT or VTT (manual upload limit 512 MiB). A private import instead never publishes, even after approval. Supply the session date, number, optional dramatic variant and next-session date/time if Foundry posting is enabled. Confirm who is speaking; labels on standalone subtitles are not authenticated identities.
+5. Draft, review and correct the recaps. Check the destination preview, player boundaries, session details and approved documents before releasing. Once ready for live use, disable test mode and create a new live standalone run. Keep automation off if you only use standalone campaigns.
+6. In a live standalone session, choose **Approve publication** after accepting the documents, then separately choose **Release approved session** to write the vault and perform enabled deliveries. Chronicler checks the campaign revision and settings against the run and journals delivery. Open live standalone runs lock campaign settings until completed to protect their frozen destinations. If settings changed, resolve the mismatch before publishing; do not assume an old approval permits a new destination. Check outcomes, including `Standalone Discord` receipts and any Foundry queue handoff. Reconcile uncertain delivery before retrying; a failure at one destination does not imply that earlier writes were undone.
 
-`models.example.toml` documents the configuration pinned to each run. Evidence, writer and independent reviewer routes have their own `prompt` preferences; document-level `prompt` adds writer style preferences only. These cannot override grounding, privacy, player boundaries or required output formats. Full recaps cover actual played events; snarky variants use affectionate humor, dramatic variants use observed tension, and limericks require five-line stanzas with AABBA rhyme and appropriate meter. The cumulative writer uses only the played aggregate and accepted full recap; the teaser writer uses only the accepted full recap, with a plain title (at most 150 characters), blank line and player-safe hook. Empty documents, invalid stanza line counts and invalid teaser structure fail mechanical checks independently of the reviewer.
+### Linked: use GM Scheduler
 
-- `[documents.<kind>]` supports `max_rewrites`, `acceptance_policy`, `prompt` and complete `writer`/`reviewer` route overrides. Exact kinds inherit category settings (`variant` for snarky, limerick and dramatic; `cumulative` for `campaign so far`). Rewrite caps default to 3 for full and variants, 2 for cumulative and teaser; a global `max_rewrites` supplies an optional fallback. Caps range from 0 to 5, excluding the initial draft.
-- `acceptance_policy = "hold"` (default) holds unresolved candidates at the cap. `accept_minor` permits automatic acceptance with warnings only for independently verified nonmaterial spelling, punctuation, grammar or formatting findings without evidence citations. `accept_eligible` additionally permits harmless style polish. Neither policy permits factual, privacy, boundary, spoiler, mechanical, unverified or major findings. Warnings are persisted and still require explicit release approval.
-- `[[documents.<kind>.writer_escalation]]` selects a complete writer route starting at `from_rewrite` (initial draft is 0); the route remains active until the next threshold. Thresholds must increase within the rewrite cap; an exact-kind schedule replaces the category schedule. Escalated routes must keep the original writer endpoint and credential reference and remain distinct from the reviewer. Routes support optional `reasoning_effort` (`low`, `medium`, `high`, or omitted for provider defaults); use models that support it.
+Set `scheduler_url` to the Scheduler API base including `/api/v1` and `scheduler_token_file` to a protected API key file. Grant only the scopes needed for the managed workflow:
 
-## Safety and current limitations
+| Scheduler API scope | Purpose |
+| --- | --- |
+| `workflow:read` | Campaign, workflow and session discovery/reads |
+| `processing:write` | Claims, progress and results |
+| `notes:write` | PDF delivery and receipt readback |
+| `content:write` | Next-session title and teaser |
 
-This is a functional pilot, not unattended-production certification. Real automatic Craig ZIPs and actual delivered PDFs have not been supplied or validated; synthetic fixtures do not establish the live contract. Historical roster dating, multipart reconciliation and visitor exclusions require external operator resolution. Archive parsing verifies selected metadata/subtitles, not every ignored audio payload. Manual uploads have a 512 MiB limit. Missing recordings wait for later scans. Reconcile uncertain requests using readback where supported; no general operator receipt adoption/remote owner takeover UI. Never delete the database to force delivery. Progress writes are advisory and asynchronous, using durable run-version sequences for active owned claims. Intermediate updates may be coalesced or lost on connection failure; the local ledger stays authoritative. Uncertain claims are not automatically replayed.
+Keys are installation-wide, not campaign-restricted. `auto_campaigns` is a local automation control, not an API permission. Linked campaign settings are read-only in Chronicler; edit them in Scheduler rather than creating duplicate local settings. Campaign discovery is a bounded, read-only live request; discovery alone does not admit recordings or claim an attempt.
 
-Supports full, snarky, limerick, campaign-so-far and teaser recaps, with optional player variant omission. Managed dramatic selection (private imports can opt in), cost pricing, historical model rollback UI, book/PDF extraction, granular factual dependencies, automatic local retention and a durable applied-state Foundry bridge are not implemented. No multi-GM tenancy, public hosting or remote TLS setup. All browser pages require authentication and mutations require CSRF protection and same-origin checks. Provider context limits and font glyph coverage may prevent generation/rendering unusually large or multilingual inputs.
+Set `first_managed_date` and reconcile previously processed sessions before activating automation. Configure Drive authorization as described below.
+
+- A manual or nightly scan admits the oldest eligible numbered, ended full-mode slot per active campaign. It verifies the recording route, slot timing, stable upload and metadata, holding ambiguous recordings. Drive downloads are streamed into private storage (4 GiB and 15 minutes per download), with exact size and provider SHA-256 verification. Immutable revision media is preferred; current media is accepted only when it matches the frozen size and hash. Allow sufficient state volume space. Neither scan authorizes administrative retry.
+- Confirm Craig track identity against the frozen Scheduler roster. Unattended reuse requires exact subtitle labels, unique Craig track names and user IDs, and complete one-to-one roster mapping. Changes or collisions require manual confirmation. Test/private confirmations are never reused.
+- Manual drafting from frozen input does not require claiming a live attempt first. Live managed publication must still obtain or validate the owned attempt and revalidate Scheduler policy, roster and slot. Explicit approval is the default. Unattended clean-reviewed publication requires `automation = true`, an exact campaign ID in `auto_campaigns`, `auto_publish = true` and test mode off. Unknown/changed workflow rules, holds, uncertain delivery, manual intervention or non-clean review require operator attention.
+- Release journals and verifies canonical Markdown and the aggregate recap, sends enabled PDF notes through Scheduler and checks matching attachment digests. Only unlocked next-content fields may be updated, with readback. Foundry bridge delivery uses the configured GM client timezone and acknowledges queueing, not application. The final Scheduler result is read back for the owned attempt after required delivery work. Uncertain mutations or claims are not blindly replayed.
+- `trash_after_delivery = false` by default. Enable it only with informed consent: a managed run can move the original Drive ZIP to trash only after required deliveries and the final Scheduler result are verified. A Foundry queue-only handoff leaves the source retained. The frozen Drive folder, file and SHA-256 and the retained local archive must still verify. Only an owned, unshared ZIP with exactly the expected parent can be trashed, subject to a strong ETag and fresh confirmation. Errors or missing identity prevent cleanup. Never permanent deletion; the private frozen local archive remains.
+
+## Google Drive authorization (linked only)
+
+1. In Google Cloud, configure the OAuth consent screen, enable the Drive API and create a **Desktop app** OAuth client. Download its installed-client JSON to `secrets/drive-client.json`. The grant is full Drive scope (access to all files of the authorized account); use a dedicated account containing only the recordings to manage. Chronicler reads and conditionally trashes, never permanently deletes. External-audience apps in Testing issue refresh tokens that expire after seven days with Drive scope. Move the app to Production, complete any required verification and reauthorize for unattended use.
+2. Set `drive_folder` to the exact Craig recording folder ID, `drive_client_file` to `/run/secrets/drive-client.json`, and `drive_token_file` to `/state/drive-token.json` (the default). The client file is a read-only secret; the refresh token is written atomically as mode-0600 JSON in the writable persistent state volume.
+3. On the Docker host where the browser runs, stop the service before authorizing (or reauthorizing):
+
+```sh
+docker compose stop chronicler
+docker compose build chronicler
+docker run --rm -it --network host \
+  --mount type=bind,source="$PWD/config",target=/config \
+  --mount type=bind,source="$PWD/secrets",target=/run/secrets,readonly \
+  --mount type=volume,source=gm-chronicler_chronicler-state,target=/state \
+  gm-chronicler:local authorize-drive
+docker compose up -d
+```
+
+Use the actual Compose state volume name (usually `<project>_chronicler-state`); the CLI and service must share it. Open the printed browser authorization URL, consent, and let Google return to the temporary `127.0.0.1` callback (PKCE and random state). Never paste credentials or callback URLs into logs. Host networking is for this temporary Linux authorization command only. Subsequent Drive requests refresh expiring access tokens and save rotated refresh tokens automatically. Stop the service before repeating authorization if the grant is revoked.
+
+## Editing and review
+
+The campaign roster and scoped vault context help ground drafts. Under `RPG/Campaigns/{obsidianFolder}/`, Chronicler reads `Cast.md`, `Glossary.md`, `Corrections.md`, `Campaign Corrections.md`, `Boundaries.md`, `Player Boundaries.md`, `Campaign Corrections and Player Boundaries.md` and `Session Notes.md` when present. No arbitrary path selection or prep traversal.
+
+All cues, including the last, enter bounded extraction windows with source citations; frozen windows are checked again on resume. Opening recaps are not new events. The full recap is reviewed first, then the snarky, limerick, optional dramatic, campaign-so-far and teaser documents use accepted material as their backbone. Omit optional documents, edit and recheck, authorize rewrites or accept verified nonmaterial exceptions. Correcting the full recap reopens dependent candidates. Review results, revisions, rewrite reservations and usage decisions persist in SQLite. A model review is not a guarantee of factual truth.
+
+`models.example.toml` documents the editorial configuration pinned to each run:
+
+- Evidence, writer and independent reviewer routes have their own `prompt` preferences. Document-level prompts set writer style, not grounding, privacy, boundaries or output rules. Full recaps cover played events, snarky recaps use affectionate humor, dramatic ones observed tension, and limericks five-line AABBA stanzas. The cumulative recap uses the played aggregate and accepted full recap; the teaser uses only the accepted full recap (plain title up to 150 characters, blank line, player-safe hook).
+- `[documents.<kind>]` supports `max_rewrites`, `acceptance_policy`, `prompt` and complete `writer`/`reviewer` route overrides. Exact kinds inherit category settings (`variant`: snarky, limerick, dramatic; `cumulative`: campaign so far). Rewrite caps default to 3 for full/variants and 2 for cumulative/teaser; global `max_rewrites` is an optional fallback. Caps are 0–5, excluding the initial draft.
+- `acceptance_policy = "hold"` (default) holds unresolved candidates at the cap. `accept_minor` allows only independently verified nonmaterial spelling, punctuation, grammar or formatting findings without evidence citations; `accept_eligible` also allows harmless style polish. Neither permits factual, privacy, boundary, spoiler, mechanical or unverified major findings. Warnings still require explicit release approval.
+- `[[documents.<kind>.writer_escalation]]` selects complete writer routes at increasing `from_rewrite` thresholds (initial draft 0), within the rewrite cap. Exact-kind schedules replace category schedules. Escalation keeps the original writer endpoint and credential reference and remains distinct from the reviewer. Optional `reasoning_effort` (`low`, `medium`, `high`) requires provider/model support; omit it for provider defaults.
+
+## Upgrading and local API
+
+Back up the existing state, vault and configuration before upgrading. Existing private imports remain private, and existing linked runs remain managed; neither is implicitly converted to a standalone campaign. New local campaigns are explicit, with revisioned settings. Do not duplicate Scheduler campaigns or discard old release/attempt records to get around delivery protections. Existing installations do not need a Discord token unless using standalone Discord delivery.
+
+The same authenticated local operator API serves the UI; mutations require CSRF protection and same-origin checks.
+
+- `GET /api/campaigns` returns `{local, linked, scheduler}`: local editable campaigns, read-only linked discovery (which may contain only IDs and names), and Scheduler status (`disconnected`, `unavailable` or `connected`). Local campaigns remain available even if Scheduler discovery fails.
+- `POST /api/campaigns` saves a local campaign as JSON and returns the saved campaign. Fields: `id`, `name`, `obsidianFolder`, `roster`, `guildId`, `notesChannelId`, `notesDelivery`, `foundryWorld`, `foundryPosting`, `revision`. The two delivery flags are booleans, revision is numeric, and the rest are strings. Omit ID and revision on creation; supply both on update.
+- `POST /api/import` accepts multipart `file`, `date`, `number`, `dramatic`; explicitly supply `standaloneId` and decimal `standaloneRevision` to select a local campaign, with `nextAt` in RFC3339 when Foundry posting is enabled. Without `standaloneId`, existing imports using the private `campaign` field remain private. Uploads cannot override campaign delivery destinations.
+
+## Safety and limitations
+
+This is a functional pilot, not unattended-production certification. Synthetic tests do not establish real Craig archive, model, Discord, Scheduler or Foundry compatibility or successful live delivery. Check real outcomes before relying on integrations. Historical roster dating, multipart reconciliation and visitor exclusions require operator resolution. Archive parsing verifies selected metadata/subtitles, not every ignored audio payload. Missing recordings wait for later scans.
+
+Interrupted work is held rather than automatically replaying uncertain calls. Use readback where supported; there is no general receipt adoption or remote owner takeover UI. Never delete the database to force redelivery. Managed progress is advisory and asynchronous, may be coalesced or lost on connection failure, and uses durable run-version sequences for active owned claims. The local ledger remains authoritative for Chronicler's work.
+
+Managed dramatic selection, cost pricing, historical model rollback UI, book/PDF extraction, granular factual dependencies, automatic local retention and durable applied-state Foundry receipts are not provided. Model context limits and font glyph coverage may prevent generation/rendering of unusually large or multilingual inputs.
 
 ## Local verification (development only)
 
-Go 1.26+, Node 22.12+ or 24 LTS, npm. Dependencies use `go.sum` and `web/package-lock.json`; production builds embed the UI. No live services needed:
+Go 1.26+, Node 22.12+ or 24 LTS, npm. Dependencies are pinned by `go.sum` and `web/package-lock.json`; production builds embed the UI. Tests use synthetic recordings, mock HTTP integrations, temporary SQLite/vault directories and rendered PDFs. No live services or real campaign fixtures are needed. Local tests do not exercise the Docker runtime.
 
 ```sh
 export GOCACHE="$PWD/.cache/go" GOMODCACHE="$PWD/.cache/gomod" GOPATH="$PWD/.cache/gopath"
@@ -67,5 +119,3 @@ CGO_ENABLED=0 go build -trimpath -o .cache/gm-chronicler .
 # Optional isolated UI test, with existing Chromium installation:
 (cd web && CHROME_BIN="$(command -v chromium)" npm_config_cache=../.cache/npm npm test)
 ```
-
-Tests use synthetic recordings, mock HTTP integrations, temporary SQLite/vault directories and rendered PDFs. Docker runtime is not exercised by local tests. No production credentials, user content or archive fixtures are included.
