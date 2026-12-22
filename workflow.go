@@ -31,7 +31,7 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 			problem(w, 404, "Run not found")
 			return
 		}
-		respond(w, publicRun(r))
+		respond(w, a.publicRun(r))
 		return
 	}
 	r, e := a.load(id)
@@ -60,6 +60,10 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 		problem(w, 409, "Document revision changed")
 		return
 	}
+	if r.Status == "interrupted" && strings.HasPrefix(r.Reason, "Evidence ") && in.Action != "retry evidence" {
+		problem(w, 409, "Interrupted work requires reconciliation; automatic replay is disabled")
+		return
+	}
 	var work string
 	var confirmed map[string]Identity
 	detail := "Operator " + in.Action
@@ -75,6 +79,14 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 			r.Mapping = in.Mapping
 			r.Status = "ready"
 			r.Reason = "Speaker mapping confirmed; ready for private drafting"
+		}
+	case "retry evidence":
+		if !evidenceRetryCandidate(r) {
+			e = errors.New("No eligible evidence interruption")
+			break
+		}
+		if _, _, _, _, _, _, e = a.evidenceRetryInputs(r); e == nil {
+			work = "retry evidence"
 		}
 	case "generate":
 		if r.Status != "ready" && r.Status != "held" && r.Status != "interrupted" {
@@ -232,7 +244,7 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 		a.active[id] = true
 		go a.runWork(id, work, in)
 	}
-	respond(w, publicRun(r))
+	respond(w, a.publicRun(r))
 }
 func findDoc(r *Run, kind string) *Document {
 	for i := range r.Documents {
@@ -315,6 +327,8 @@ func (a *App) runWork(id, work string, in Action) {
 		return
 	}
 	switch work {
+	case "retry evidence":
+		e = a.retryEvidence(&r)
 	case "generate":
 		e = a.generate(&r)
 	case "automatic":
@@ -335,7 +349,7 @@ func (a *App) runWork(id, work string, in Action) {
 		_ = a.checkpoint(&r, "attention", r.Reason)
 		return
 	}
-	if work != "release" && work != "automatic" {
+	if work != "release" && work != "automatic" && work != "retry evidence" {
 		refreshStatus(&r)
 	}
 	_ = a.checkpoint(&r, "checkpoint", r.Reason)

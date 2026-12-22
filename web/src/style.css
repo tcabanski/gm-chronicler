@@ -617,7 +617,7 @@ summary {
 /* Wide ledger: use columns for work, not longer lines of prose. */
 .model-fields { display: grid; gap: 24px; }
 .model-fields > fieldset + fieldset { border-top: 1px solid var(--edge); padding-top: 16px; }
-.model-fields p, .panel > p, .activity p, .run-name p, .review-pane p { max-width: 75ch; }
+.model-fields p, .panel > p, .activity p, .run-name p, .review-pane p, #retry-evidence-warning { max-width: 75ch; }
 .model-steps, .model-connection, .rewrite-grid, .document-grid, .source-panel, .morning-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
 .model-steps .model-step { display: block; border: 1px solid var(--edge); border-radius: .45rem; padding: 16px; }
 .model-step textarea { font-family: inherit; }

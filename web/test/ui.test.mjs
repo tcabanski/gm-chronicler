@@ -48,7 +48,7 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
         res.statusCode=409;return res.end(JSON.stringify({error:'Campaign revision changed'}))
       }
       if (url.pathname === '/api/models') {const update = JSON.parse(body);assert.equal(update.revision,models.revision);assert.equal(update.confirm,true);models={text:update.text,revision:'b'.repeat(64)};snapshot.modelsRevision=models.revision}
-      else if (url.pathname.endsWith('/action')) {const target=snapshot.runs.find(r=>r.id===url.pathname.split('/')[3]);const action=JSON.parse(body);assert.equal(action.version,target.version);assert.ok(action.actionId.length>12);if(action.action==='accept'){target.documents[0].state='accepted with warnings'}else if(action.action==='approve'){assert.ok(!target.standalone || (!target.private && !snapshot.testMode));target.approved=true;target.status='approved'}else if(action.action==='map'){target.mapping=action.mapping;target.status='ready'}else if(action.action==='generate'){target.status='running'};target.version++}
+      else if (url.pathname.endsWith('/action')) {const target=snapshot.runs.find(r=>r.id===url.pathname.split('/')[3]);const action=JSON.parse(body);assert.equal(action.version,target.version);assert.ok(action.actionId.length>12);if(action.action==='accept'){target.documents[0].state='accepted with warnings'}else if(action.action==='approve'){assert.ok(!target.standalone || (!target.private && !snapshot.testMode));target.approved=true;target.status='approved'}else if(action.action==='map'){target.mapping=action.mapping;target.status='ready'}else if(action.action==='generate'){target.status='running'}else if(action.action==='retry evidence'){assert.equal(target.canRetryEvidence,true);target.status='ready';target.canRetryEvidence=false;target.reason='Evidence checkpoint saved. Drafting paused.'};target.version++}
       return res.end('{}')
     }
     const path = resolve(process.env.UI_DIST || 'dist',`.${url.pathname === '/' ? '/index.html' : url.pathname}`)
@@ -59,7 +59,8 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
   try {
     browser = await chromium.launch({executablePath:process.env.CHROME_BIN || 'chromium',headless:true,args:['--no-sandbox']})
     const page = await browser.newPage()
-    page.on('dialog', dialog => dialog.accept())
+    let cancelDialog = false, confirmation = ''
+    page.on('dialog', dialog => {confirmation = dialog.message(); return cancelDialog ? dialog.dismiss() : dialog.accept()})
     const errors=[];page.on('pageerror', e => errors.push(e.message))
     await page.goto(`http://127.0.0.1:${server.address().port}/`)
     await page.getByRole('status').filter({hasText:'Live updates'}).waitFor()
@@ -69,6 +70,7 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByRole('button',{name:'Attention 1'}).click()
     assert.equal(await page.locator('.ledger-list > li').count(),1)
     const settings = page.getByRole('button',{name:'Settings',exact:true})
+    await page.waitForFunction(()=>document.activeElement === document.querySelector('main'))
     await settings.focus(); await page.keyboard.press('Enter')
     await page.getByRole('heading',{name:'Settings',exact:true}).waitFor()
     assert.equal(await settings.getAttribute('aria-current'),'page')
@@ -206,6 +208,7 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByRole('button',{name:'Open campaigns'}).click()
     snapshot.runs=priorRuns
     await page.getByText('Scheduler disconnected — not required for standalone campaigns.').waitFor()
+    await page.waitForFunction(()=>document.activeElement === document.querySelector('main'))
     await page.getByRole('button',{name:'New standalone campaign'}).focus(); await page.keyboard.press('Enter')
     await page.waitForFunction(()=>document.activeElement === document.querySelector('.campaign-editor input'))
     await page.getByLabel('Campaign name').fill('Synthetic Expedition')
@@ -322,6 +325,50 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByRole('combobox',{name:'Player',exact:true}).selectOption('2')
     await page.getByRole('button',{name:'Save speaker mapping'}).click()
     await page.getByText('Speaker mapping is saved. No confirmation needed.',{exact:false}).waitFor()
+    const evidenceRun = {...linkedRun,id:'evidence',campaign:'Evidence fixture',status:'interrupted',reason:'Evidence call interrupted',canRetryEvidence:true,attempt:1,documents:[],receipts:[],approved:false}
+    snapshot.runs.push(evidenceRun)
+    for(const stream of streams)stream.write('data: {"sequence":5}\n\n')
+    await page.getByRole('button',{name:'Sessions',exact:true}).click()
+    await page.getByRole('button',{name:'Open Evidence fixture session 12'}).click()
+    const retry = page.getByRole('button',{name:'Retry evidence window'})
+    await retry.waitFor()
+    assert.equal(await retry.isEnabled(),true)
+    assert.equal(await generate.count(),0)
+    await page.getByText('Evidence call interrupted',{exact:true}).waitFor()
+    const warning = await page.locator('#retry-evidence-warning').innerText()
+    assert.match(warning,/may already have been charged.*costs quota.*first unsaved evidence window.*checkpoint.*pauses without drafting or publishing/)
+    assert.equal(await retry.getAttribute('aria-describedby'),'retry-evidence-warning')
+    await widths()
+    await page.waitForFunction(()=>document.activeElement === document.querySelector('main'))
+    await retry.focus()
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Tab')
+    assert.equal(await retry.evaluate(e=>document.activeElement===e && getComputedStyle(e).outlineStyle==='solid'),true)
+    const beforeRetry = writes.length
+    cancelDialog = true
+    await page.keyboard.press('Enter')
+    assert.ok(confirmation.includes(warning))
+    assert.equal(writes.length,beforeRetry)
+    assert.equal(await retry.isEnabled(),true)
+    cancelDialog = false
+    const retryVersion = evidenceRun.version
+    await retry.click()
+    await page.getByText('Evidence checkpoint saved. Drafting paused.',{exact:true}).waitFor()
+    assert.equal(writes.length,beforeRetry+1)
+    assert.equal(writes.at(-1).path,'/api/runs/evidence/action')
+    const retryRequest = JSON.parse(writes.at(-1).body)
+    assert.deepEqual(retryRequest,{action:'retry evidence',version:retryVersion,actionId:retryRequest.actionId})
+    assert.ok(!writes.slice(0,-1).some(w=>w.path.endsWith('/action') && JSON.parse(w.body).actionId===retryRequest.actionId))
+    assert.equal(await retry.count(),0)
+    assert.equal(await generate.isEnabled(),true)
+    assert.equal(await page.getByRole('button',{name:'Release approved session'}).isDisabled(),true)
+    for(const unsafe of [{canRetryEvidence:false},{canRetryEvidence:undefined},{canRetryEvidence:true,receipts:[{destination:'fixture',state:'uncertain',detail:''}]},{canRetryEvidence:true,approved:true}]) {
+      Object.assign(evidenceRun,{status:'interrupted',reason:'Retry unavailable',receipts:[],approved:false,...unsafe,version:evidenceRun.version+1})
+      for(const stream of streams)stream.write('data: {"sequence":6}\n\n')
+      await page.getByText(`Run version ${evidenceRun.version}`,{exact:true}).waitFor()
+      assert.equal(await retry.count(),0)
+      assert.equal(await generate.isDisabled(),true)
+    }
     await page.getByRole('button',{name:'Campaigns',exact:true}).click()
     await page.getByRole('button',{name:'Edit Synthetic Expedition'}).click()
     await page.waitForFunction(()=>{const field=document.querySelector('.campaign-editor input');const rect=field?.getBoundingClientRect();return document.activeElement===field && rect.top>=0 && rect.bottom<=innerHeight})

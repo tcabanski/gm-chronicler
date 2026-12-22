@@ -60,6 +60,7 @@ type RunData struct {
 	Aggregate        string           `json:"aggregate"`
 	AggregateHash    string           `json:"aggregateHash"`
 	Evidence         json.RawMessage  `json:"evidence"`
+	EvidenceRetryEnd int              `json:"evidenceRetryEnd,omitempty"`
 	Plan             json.RawMessage  `json:"plan"`
 	Next             json.RawMessage  `json:"next"`
 }
@@ -265,7 +266,7 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	keep = true
-	respond(w, publicRun(r))
+	respond(w, a.publicRun(r))
 }
 func fileDigest(path string) (string, error) {
 	f, e := os.Open(path)

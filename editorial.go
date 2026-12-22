@@ -45,6 +45,9 @@ func (a *App) pinnedModels(r Run) (*Models, error) {
 	if e := a.db.QueryRow(`SELECT body FROM model_versions WHERE revision=?`, r.ModelRevision).Scan(&b); e != nil {
 		return nil, errors.New("Pinned model revision unavailable")
 	}
+	if hash(b) != r.ModelRevision {
+		return nil, errors.New("Pinned model revision changed")
+	}
 	if e := validateModelText(b, a.cfg); e != nil {
 		return nil, errors.New("Pinned model settings invalid or endpoint not approved by installation")
 	}
@@ -122,50 +125,21 @@ func (a *App) generate(r *Run) error {
 	if e != nil {
 		return e
 	}
-	var evidence []Evidence
-	if len(data.Evidence) > 0 {
-		if e = json.Unmarshal(data.Evidence, &evidence); e != nil {
-			return errors.New("Frozen evidence invalid")
-		}
+	evidence, covered, e := evidencePrefix(data, cues)
+	if e != nil {
+		return e
 	}
-	covered := 0
-	for _, window := range evidence {
-		end := covered + len(window.Coverage)
-		if end > len(cues) || end == covered || ValidateEvidence(window, cues[covered:end]) != nil {
-			return errors.New("Frozen evidence does not match source cues")
+	for start := covered; start < len(cues); {
+		end := evidenceWindowEnd(cues, start)
+		if end == start {
+			return errors.New("Individual cue exceeds model window")
 		}
-		covered = end
+		if e = a.evidenceWindow(r, m, cues, &data, &evidence, start, end, true); e != nil {
+			return e
+		}
+		start = end
 	}
 	if covered < len(cues) {
-		for start := covered; start < len(cues); {
-			end := start
-			size := 0
-			for end < len(cues) && size+len(cues[end].Text) < 48000 && end-start < 120 {
-				size += len(cues[end].Text)
-				end++
-			}
-			if end == start {
-				return errors.New("Individual cue exceeds model window")
-			}
-			if e = a.checkpoint(r, "evidence", fmt.Sprintf("Reading cues %d–%d of %d", start+1, end, len(cues))); e != nil {
-				return e
-			}
-			v, u, e := m.Extract(context.Background(), cues[start:end])
-			a.usage(*r, u)
-			if e != nil {
-				r.Status = "interrupted"
-				return errors.New("Evidence request did not complete; reconcile before retrying")
-			}
-			evidence = append(evidence, v)
-			data.Evidence, _ = json.Marshal(evidence)
-			setData(r, data)
-			if e = a.checkpoint(r, "evidence", "Evidence window saved"); e != nil {
-				return e
-			}
-			start = end
-		}
-		data.Evidence, _ = json.Marshal(evidence)
-		setData(r, data)
 		if e = a.checkpoint(r, "evidence", "All cues covered and evidence frozen"); e != nil {
 			return e
 		}

@@ -115,6 +115,7 @@ type Run struct {
 	Attempt          int               `json:"attempt"`
 	Updated          string            `json:"updated"`
 	OperatorAssisted bool              `json:"operatorAssisted"`
+	CanRetryEvidence bool              `json:"canRetryEvidence"`
 	Internal         json.RawMessage   `json:"internal,omitempty"`
 }
 type Event struct {
@@ -392,7 +393,12 @@ func (a *App) currentModels() ([]byte, string, error) {
 	_, e = a.db.Exec(`INSERT OR IGNORE INTO model_versions VALUES(?,?,?)`, rev, b, stamp())
 	return b, rev, e
 }
-func publicRun(r Run) Run {
+func (a *App) publicRun(r Run) Run {
+	r.CanRetryEvidence = false
+	if evidenceRetryCandidate(r) && !a.active[r.ID] && (!a.cfg.TestMode || r.Private) {
+		_, _, _, _, _, _, err := a.evidenceRetryInputs(r)
+		r.CanRetryEvidence = err == nil
+	}
 	if r.Destination == "" {
 		if data, err := runData(r); err == nil && (r.Private || data.Settings.ObsidianFolder != "") {
 			r.Destination = destination(r, data.Settings)
@@ -494,7 +500,7 @@ func (a *App) snapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i := range runs {
-		runs[i] = publicRun(runs[i])
+		runs[i] = a.publicRun(runs[i])
 	}
 	var seq int64
 	if e = a.db.QueryRow(`SELECT COALESCE(MAX(sequence),0) FROM events`).Scan(&seq); e != nil {
