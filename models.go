@@ -638,6 +638,19 @@ func citationMatches(c Citation, text string) bool {
 	return strings.TrimSpace(c.Quote) != "" && strings.Contains(text, c.Quote)
 }
 
+// A repaired quote comes from input, so it must not reintroduce a credential
+// that was absent from the model's response.
+func recoverModelQuote(c Citation, sources []string, fullCue bool, route ModelRoute) (string, error) {
+	quote := recoverQuote(c, sources, fullCue)
+	if quote != "" && quote != c.Quote {
+		secret, err := credential(route)
+		if err != nil || escapedSecret(quote, secret) {
+			return "", errors.New("unsafe model output")
+		}
+	}
+	return quote, nil
+}
+
 // ValidateEvidence ensures every input cue is accounted for exactly once and
 // every extracted fact points at actual verbatim non-recap transcript text.
 func ValidateEvidence(e Evidence, cues []SourceCue) error {
@@ -725,7 +738,8 @@ func (m *Models) Extract(ctx context.Context, cues []SourceCue) (Evidence, Usage
 
 func (m *Models) extract(ctx context.Context, cues []SourceCue, correction string) (Evidence, UsageReceipt, error) {
 	var e Evidence
-	if _, err := cueIndex(cues); err != nil {
+	index, err := cueIndex(cues)
+	if err != nil {
 		return e, UsageReceipt{}, err
 	}
 	prompt := evidencePrompt
@@ -738,6 +752,19 @@ func (m *Models) extract(ctx context.Context, cues []SourceCue, correction strin
 	}
 	if err := strictJSON(text, &e); err != nil {
 		return Evidence{}, receipt, &rejectedEvidence{errors.New("malformed/schema: invalid evidence JSON"), text}
+	}
+	for _, fact := range e.Facts {
+		for i, citation := range fact.Citations {
+			if cue, ok := index[citation.Cue]; ok && !cue.Recap {
+				quote, err := recoverModelQuote(citation, []string{cue.Text}, true, m.Evidence)
+				if err != nil {
+					return Evidence{}, receipt, err
+				}
+				if quote != "" {
+					fact.Citations[i].Quote = quote
+				}
+			}
+		}
 	}
 	if err := ValidateEvidence(e, cues); err != nil {
 		return Evidence{}, receipt, &rejectedEvidence{err, text}
@@ -848,20 +875,30 @@ func (m *Models) Review(ctx context.Context, input DocumentInput, document strin
 			}
 		}
 	}
+	full := map[int]bool{}
 	for _, cue := range input.SourceCues {
-		if !recap[cue.Number] && !cue.Recap {
-			known[cue.Number] = append(known[cue.Number], cue.Text)
+		if cue.Recap {
+			recap[cue.Number] = true
 		}
+		if full[cue.Number] {
+			return Review{}, receipt, errors.New("duplicate review source cue")
+		}
+		full[cue.Number] = true
+		known[cue.Number] = []string{cue.Text}
 	}
 	for _, finding := range review.Findings {
-		for _, citation := range finding.Citations {
-			valid := false
-			for _, quote := range known[citation.Cue] {
-				valid = valid || citationMatches(citation, quote)
-			}
-			if !valid {
+		for i, citation := range finding.Citations {
+			if recap[citation.Cue] {
 				return Review{}, receipt, errors.New("review citation not supported by evidence")
 			}
+			quote, err := recoverModelQuote(citation, known[citation.Cue], full[citation.Cue], reviewer)
+			if err != nil {
+				return Review{}, receipt, err
+			}
+			if quote == "" {
+				return Review{}, receipt, errors.New("review citation not supported by evidence")
+			}
+			finding.Citations[i].Quote = quote
 		}
 	}
 	return review, receipt, nil

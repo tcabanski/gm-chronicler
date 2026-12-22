@@ -42,7 +42,7 @@ func evidenceTestRun(t *testing.T, handler http.HandlerFunc, count int) (*App, R
 	}
 	var source strings.Builder
 	for i := 1; i <= count; i++ {
-		fmt.Fprintf(&source, "%d\n00:00:00,000 --> 00:00:01,000\nSpeaker: We leave.\n\n", i)
+		fmt.Fprintf(&source, "%d\n00:00:00,000 --> 00:00:01,000\nSpeaker: We leave. We’re taking the blue lantern.\n\n", i)
 	}
 	r := Run{ID: randomID(), CampaignID: "private", Slot: "one", Private: true, Mapping: map[string]string{"Speaker": "1"}, ModelRevision: revision, Status: "interrupted", Reason: legacyEvidenceInterruption, Source: SourceView{CueCount: count, Tracks: []TrackView{{Name: "Speaker", ID: "1"}}}}
 	setData(&r, RunData{Format: ".srt", SourceHash: hash([]byte(source.String()))})
@@ -135,7 +135,7 @@ func TestEvidenceRecoveryAndExplicitRetry(t *testing.T) {
 			if len(cues) != 2 || cues[0].Number != 3 {
 				t.Error("retry changed failed window")
 			}
-			modelResponse(w, validEvidenceJSON(cues))
+			modelResponse(w, `{"coverage":[{"cue":3,"status":"evidence"},{"cue":4,"status":"no_event"}],"facts":[{"fact":"They take a lantern.","citations":[{"cue":3,"quote":"we're taking the blue lantern…"}]}]}`)
 		default:
 			t.Error("unexpected extra call")
 			w.WriteHeader(500)
@@ -189,6 +189,13 @@ func TestEvidenceRecoveryAndExplicitRetry(t *testing.T) {
 	var saved []Evidence
 	if json.Unmarshal(data.Evidence, &saved) != nil || len(saved) != 2 || validEvidenceJSON([]SourceCue{{Number: 1}, {Number: 2}}) != mustEvidenceJSON(saved[0]) {
 		t.Fatal("prefix altered")
+	}
+	cues, err := a.cues(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, count, err := evidencePrefix(data, cues); err != nil || count != 4 || saved[1].Facts[0].Citations[0].Quote != "We’re taking the blue lantern" {
+		t.Fatal("repaired checkpoint did not roundtrip", err)
 	}
 	if calls.Load() != 5 || r.Status != "ready" || len(r.Documents)+len(r.Receipts) != 0 {
 		t.Fatal("retry continued work", calls.Load(), r.Status)
