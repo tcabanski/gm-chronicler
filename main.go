@@ -467,6 +467,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("PUT /api/models", a.putModels)
 	mux.HandleFunc("POST /api/import", a.importRun)
 	mux.HandleFunc("GET /api/campaigns", a.getCampaigns)
+	mux.HandleFunc("GET /api/campaigns/{id}/sessions", a.getLinkedSessions)
 	mux.HandleFunc("POST /api/campaigns", a.saveCampaign)
 	mux.HandleFunc("POST /api/scan", a.scanHTTP)
 	mux.HandleFunc("POST /api/runs/{id}/action", a.actionHTTP)

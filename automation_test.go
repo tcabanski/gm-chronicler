@@ -3,11 +3,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -69,7 +72,7 @@ func TestConfirmedMappingPersistenceAndExactReuse(t *testing.T) {
 		name   string
 		change func(*Source)
 	}{
-		{"changed label", func(s *Source) { s.Cues[1].Speaker = "Bob" }},
+		{"unknown label", func(s *Source) { s.Cues[1].Speaker = "Unknown" }},
 		{"unlabeled", func(s *Source) { s.Cues[1].Speaker = "" }},
 		{"changed track name", func(s *Source) { s.Info.Tracks[1].Name = "new#0" }},
 		{"changed user", func(s *Source) { s.Info.Tracks[1].ID = "555" }},
@@ -90,6 +93,111 @@ func TestConfirmedMappingPersistenceAndExactReuse(t *testing.T) {
 	}
 	if _, err := validateSourceMapping(r, s, map[string]string{"Alice": "333", "not Bobby": "444"}); err == nil {
 		t.Fatal("implicit name lookup accepted")
+	}
+	tx, err := a.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := rememberMapping(tx, "c", map[string]Identity{"Alice": confirmed["Alice"], "New": {Name: "new", ID: "555"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.QueryRow(`SELECT value FROM settings WHERE key=?`, mappingKey("c")).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var merged map[string]Identity
+	if err := json.Unmarshal([]byte(raw), &merged); err != nil || len(merged) != 3 || merged["Bobby"] != confirmed["Bobby"] {
+		t.Fatal("absent speaker confirmation lost", merged, err)
+	}
+}
+
+func TestResolveSchedulerMappingAttendance(t *testing.T) {
+	r := Run{Private: true}
+	data := RunData{LinkedCampaignID: "c", Cast: []CastMember{
+		{DiscordID: "1", IsGM: true}, {DiscordID: "2"}, {DiscordID: "3"}, {DiscordID: "4"}, {DiscordID: "5"}, {DiscordID: "6", Retired: true},
+	}}
+	setData(&r, data)
+	saved := map[string]Identity{"Narrator": {Name: "gm#0", ID: "1"}, "Absent": {Name: "absent", ID: "5"}}
+	base := Source{Info: CraigInfo{Tracks: []Identity{{Name: "gm#0", ID: "1"}, {Name: "player123#0", ID: "2"}, {Name: "agent7", ID: "3"}}}, Cues: []Cue{{Speaker: "Narrator"}, {Speaker: "PLAYER"}, {Speaker: "Agent7#0"}}}
+	if m, err := reuseMapping(r, base, saved); err != nil || m["Narrator"] != "1" || m["PLAYER"] != "2" || m["Agent7#0"] != "3" {
+		t.Fatal(m, err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*Source)
+	}{
+		{"digit in label", func(s *Source) { s.Cues[1].Speaker = "player1" }},
+		{"numeric stem", func(s *Source) { s.Info.Tracks[1].Name = "1234"; s.Cues[1].Speaker = "123" }},
+		{"non-ASCII numeric stem", func(s *Source) { s.Info.Tracks[1].Name = "１２34"; s.Cues[1].Speaker = "１２" }},
+		{"ambiguous stripped handles", func(s *Source) { s.Info.Tracks[2].Name = "player456" }},
+		{"unsupported second label", func(s *Source) { s.Info.Tracks[2].Name = "player" }},
+		{"saved name changed", func(s *Source) { s.Info.Tracks[0].Name = "Narrator" }},
+		{"saved ID changed", func(s *Source) { s.Info.Tracks[0].ID = "4" }},
+		{"retired", func(s *Source) { s.Info.Tracks[1].ID = "6" }},
+		{"unverified", func(s *Source) { s.Info.Tracks[1].ID = "9" }},
+		{"nonnumeric ID", func(s *Source) { s.Info.Tracks[1].ID = "player" }},
+		{"duplicate assignment", func(s *Source) { s.Cues = append(s.Cues, Cue{Speaker: "player123"}) }},
+		{"silent track cannot count toward majority", func(s *Source) { s.Cues = s.Cues[:2] }},
+		{"no majority", func(s *Source) { s.Cues = s.Cues[:2]; s.Info.Tracks = s.Info.Tracks[:2] }},
+		{"no GM", func(s *Source) { s.Cues[0].Speaker = "other"; s.Info.Tracks[0] = Identity{Name: "other", ID: "4"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := base
+			s.Cues = append([]Cue(nil), base.Cues...)
+			s.Info.Tracks = append([]Identity(nil), base.Info.Tracks...)
+			tc.change(&s)
+			if m, err := reuseMapping(r, s, saved); err == nil {
+				t.Fatal("unsafe mapping", m)
+			}
+		})
+	}
+	// Returning attendees can change the recorded set without erasing aliases.
+	base.Info.Tracks[1] = saved["Absent"]
+	base.Cues[1].Speaker = "Absent"
+	if m, err := reuseMapping(r, base, saved); err != nil || m["Absent"] != "5" {
+		t.Fatal(m, err)
+	}
+}
+
+func TestSilentRosterTrackAndMatchPriority(t *testing.T) {
+	r := Run{}
+	setData(&r, RunData{Cast: []CastMember{{DiscordID: "1", IsGM: true}, {DiscordID: "2"}, {DiscordID: "3"}, {DiscordID: "4"}, {DiscordID: "5", Retired: true}}})
+	for _, tc := range []struct {
+		name                   string
+		mira, numbered, silent Identity
+		saved                  map[string]Identity
+		want                   string
+		invalidTracks          bool
+	}{
+		{name: "exact before shortened", mira: Identity{"mira", "2"}, numbered: Identity{"mira22#0", "3"}, silent: Identity{"quiet", "4"}, want: "2"},
+		{name: "shortened after exact", mira: Identity{"mira11#0", "2"}, numbered: Identity{"mira22#0", "3"}, silent: Identity{"quiet", "4"}, want: "2"},
+		{name: "exact before silent shortened", mira: Identity{"mira", "2"}, numbered: Identity{"mira22#0", "3"}, silent: Identity{"mira33", "4"}, want: "2"},
+		{name: "saved before exact", mira: Identity{"mira", "2"}, numbered: Identity{"mira22#0", "3"}, silent: Identity{"quiet", "4"}, saved: map[string]Identity{"Mira": {"quiet", "4"}}, want: "4"},
+		{name: "ambiguous remaining", mira: Identity{"mira11", "2"}, numbered: Identity{"mira22#0", "3"}, silent: Identity{"mira33", "4"}},
+		{name: "conflicting confirmed", mira: Identity{"mira", "2"}, numbered: Identity{"mira22#0", "3"}, silent: Identity{"quiet", "4"}, saved: map[string]Identity{"Mira": {"mira22#0", "3"}}},
+		{name: "unknown silent", mira: Identity{"mira", "2"}, numbered: Identity{"mira22#0", "3"}, silent: Identity{"quiet", "9"}, invalidTracks: true},
+		{name: "retired silent", mira: Identity{"mira", "2"}, numbered: Identity{"mira22#0", "3"}, silent: Identity{"quiet", "5"}, invalidTracks: true},
+		{name: "duplicate silent ID", mira: Identity{"mira", "2"}, numbered: Identity{"mira22#0", "3"}, silent: Identity{"quiet", "2"}, invalidTracks: true},
+		{name: "duplicate silent name", mira: Identity{"mira", "2"}, numbered: Identity{"mira22#0", "3"}, silent: Identity{"MIRA#0", "4"}, invalidTracks: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := Source{Info: CraigInfo{Tracks: []Identity{{"gm", "1"}, tc.silent, tc.numbered, tc.mira}}, Cues: []Cue{{Speaker: "Mira"}, {Speaker: "Mira22"}, {Speaker: "GM"}}}
+			m, err := reuseMapping(r, s, tc.saved)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatal("unsafe inference", m)
+				}
+			} else if err != nil || m["Mira"] != tc.want || m["Mira22"] != "3" || m["GM"] != "1" {
+				t.Fatal(m, err)
+			}
+			// Manual corrections may resolve label ambiguity, but not invalid tracks.
+			if _, err := validateSourceMapping(r, s, map[string]string{"Mira": "2", "Mira22": "3", "GM": "1"}); (err != nil) != tc.invalidTracks {
+				t.Fatal("manual validation", err)
+			}
+		})
 	}
 }
 
@@ -208,7 +316,7 @@ func TestAutomaticLiveEdition(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := CampaignSettings{Mode: "full", ObsidianFolder: "Synthetic", GuildID: "111", RecordingChannelID: "222"}
-	cast := []CastMember{{DiscordID: "333", IsGM: true, CharacterName: "GM"}, {DiscordID: "444", CharacterName: "PC"}}
+	cast := []CastMember{{DiscordID: "333", IsGM: true, CharacterName: "GM"}, {DiscordID: "444", CharacterName: "PC"}, {DiscordID: "555", CharacterName: "Silent PC"}}
 	settingsRaw, _ := json.Marshal(settings)
 	castRaw, _ := json.Marshal(cast)
 	rules := json.RawMessage(`[]`)
@@ -221,6 +329,8 @@ func TestAutomaticLiveEdition(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch req.Method + " " + req.URL.Path {
+		case "GET /api/v1/campaigns":
+			json.NewEncoder(w).Encode([]SchedulerCampaign{{ID: "c", Name: "Synthetic", Status: "active"}})
 		case "GET /api/v1/campaigns/c/workflow":
 			json.NewEncoder(w).Encode(wf)
 		case "GET /api/v1/campaigns/c/sessions":
@@ -249,51 +359,52 @@ func TestAutomaticLiveEdition(t *testing.T) {
 	if err := os.Mkdir(vault, 0700); err != nil {
 		t.Fatal(err)
 	}
-	a, err := openApp(Config{State: filepath.Join(dir, "state"), Vault: vault, Models: write("models.toml", modelBytes), Operator: "operator", PasswordFile: write("pw", []byte("synthetic-password-only")), Automation: true, AutoCampaigns: []string{"c"}, AutoPublish: true, FirstManagedDate: "2026-01-01", SchedulerURL: scheduler.URL + "/api/v1", SchedulerTokenFile: write("scheduler", []byte("synthetic")), ModelEndpoints: models.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": models.Writer.Endpoint}})
+	a, err := openApp(Config{State: filepath.Join(dir, "state"), Vault: vault, Models: write("models.toml", modelBytes), Operator: "operator", PasswordFile: write("pw", []byte("synthetic-password-only")), Automation: true, AutoCampaigns: []string{"c"}, AutoPublish: true, FirstManagedDate: "2026-01-01", DriveFolder: "folder", SchedulerURL: scheduler.URL + "/api/v1", SchedulerTokenFile: write("scheduler", []byte("synthetic")), ModelEndpoints: models.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": models.Writer.Endpoint}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.close()
-	_, rev, err := a.currentModels()
-	if err != nil {
-		t.Fatal(err)
-	}
-	archive := makeSourceArchive(t, map[string]string{"info.txt": fixtureInfo, "source.srt": fixtureSRT})
-	s, err := LoadSource(archive)
-	if err != nil {
-		t.Fatal(err)
-	}
+	info := strings.NewReplacer("alice#0", "mira", "bob#0", "mira22#0").Replace(fixtureInfo) + "\tquiet (555)\n"
+	srt := strings.NewReplacer("Alice", "Mira", "Bobby", "Mira22").Replace(fixtureSRT)
+	archive := makeSourceArchive(t, map[string]string{"info.txt": info, "source.srt": srt})
 	b, err := os.ReadFile(archive)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := Run{ID: randomID(), CampaignID: "c", Slot: "slot", Number: 1, Status: "held", Source: sourceView(s), ModelRevision: rev}
-	setData(&r, RunData{Settings: settings, WorkflowSettings: settingsRaw, Rules: rules, Cast: cast, StartsAt: slot.StartsAt, Duration: slot.Duration, DriveID: "synthetic", DriveRevision: "rev", SourceHash: hash(b)})
-	if err := os.WriteFile(a.archivePath(r), b, 0600); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := a.db.Begin()
+	driveServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/files":
+			json.NewEncoder(w).Encode(map[string]any{"files": []DriveFile{{ID: "synthetic", Name: "source.zip", HeadRevisionID: "rev", Parents: []string{"folder"}, SHA256Checksum: hash(b), Size: strconv.Itoa(len(b)), ModifiedTime: "2026-06-01T22:00:00Z"}}})
+		case "/files/synthetic/revisions/rev":
+			w.Write(b)
+		default:
+			t.Error("unexpected Drive request", req.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer driveServer.Close()
+	drive, err := NewDriveClient(driveServer.URL, "synthetic")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rememberMapping(tx, "c", map[string]Identity{"Alice": s.Info.Tracks[0], "Bobby": s.Info.Tracks[1]}); err != nil {
-		tx.Rollback()
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.save(&r, "admission", "synthetic"); err != nil {
-		t.Fatal(err)
-	}
-	a.mu.Lock()
-	err = a.startAutomaticLocked(&r, s)
-	a.mu.Unlock()
+	sc, err := NewSchedulerClient(scheduler.URL+"/api/v1", "synthetic", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Status != "running" {
-		t.Fatal("automatic work was not admitted", r.Status, r.Reason)
+	if err := a.scanSources(context.Background(), sc, drive); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := a.runs()
+	if err != nil || len(runs) != 1 {
+		t.Fatal("scan failed to admit run", runs, err)
+	}
+	r := runs[0]
+	if len(r.Mapping) != 2 || r.Mapping["Mira"] != "333" || r.Mapping["Mira22"] != "444" {
+		t.Fatal("first recording not matched", r.Mapping, r.Reason)
+	}
+	var count int
+	if err := a.db.QueryRow(`SELECT count(*) FROM settings WHERE key=?`, mappingKey("c")).Scan(&count); err != nil || count != 0 {
+		t.Fatal("inferred mapping persisted", count, err)
 	}
 	deadline := time.After(5 * time.Second)
 	ticker := time.NewTicker(10 * time.Millisecond)

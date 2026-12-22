@@ -73,7 +73,7 @@ export function CampaignDirectory({csrf, stale, testMode, setDirty, upload, sess
       </form>}
     </section>
     <section className="campaign-linked"><h2>Scheduler campaigns</h2>
-      <p className="muted">Linked campaigns are read-only here. Manage their settings in Scheduler → Configure. Configured scans can find linked recordings. Scheduler and nightly automation are optional for standalone campaigns.</p>
+      <p className="muted">Linked campaigns are read-only here. Manage their settings in Scheduler → Configure. Use Import recording to upload a completed linked session privately, or use configured scans for managed intake. Scheduler and nightly automation are optional for standalone campaigns.</p>
       {query.data && <p role="status">{query.data.scheduler === 'connected' ? 'Scheduler connected' : query.data.scheduler === 'unavailable' ? 'Scheduler unavailable — standalone campaigns still work.' : 'Scheduler disconnected — not required for standalone campaigns.'}</p>}
       {query.data?.scheduler === 'connected' && <>{query.data.linked?.length ? <ul className="campaign-list">{query.data.linked.map(c=><li key={c.id}><h3>{c.name}</h3><span className="muted">Linked</span></li>)}</ul> : <p className="muted">No linked campaigns found.</p>}</>}
       <button onClick={sessions}>View session ledger →</button>

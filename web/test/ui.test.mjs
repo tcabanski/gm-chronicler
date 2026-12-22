@@ -12,6 +12,8 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
   let models = {text:'[writer]\nmodel = "fixture"\n',revision:snapshot.modelsRevision}
   const streams = new Set(), writes=[]
   let campaigns = null // Legacy fixture initially has no campaign directory.
+  let linkedSessions = [{id:'session-12',number:12,date:'2026-12-18',title:'A long journey through the northern mountains and beyond the forgotten keep'}]
+  let sessionsUnavailable = false, importUnavailable = false
   const server = createServer(async (req,res) => {
     const url = new URL(req.url,'http://localhost')
     if (url.pathname === '/api/events') {
@@ -21,6 +23,11 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
       res.setHeader('Content-Type','application/json')
       if (req.method === 'GET') {
         if(url.pathname === '/api/campaigns' && campaigns) return res.end(JSON.stringify(campaigns))
+        if(url.pathname === '/api/campaigns/linked-fixture/sessions') {
+          if(sessionsUnavailable){res.statusCode=503;return res.end(JSON.stringify({error:'Scheduler offline'}))}
+          return res.end(JSON.stringify(linkedSessions))
+        }
+        if(url.pathname === '/api/campaigns/empty-fixture/sessions') return res.end('[]')
         return res.end(JSON.stringify(url.pathname === '/api/models' ? models : snapshot))
       }
       assert.equal(req.headers['x-csrf-token'],snapshot.csrf)
@@ -33,11 +40,15 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
         const saved = {...update,id:current?.id ?? 'standalone-fixture',revision:(current?.revision ?? 0)+1}
         campaigns.local = [saved,...campaigns.local.filter(c=>c.id!==saved.id)];return res.end(JSON.stringify(saved))
       }
+      if(url.pathname === '/api/import' && body.includes('name="linkedId"')) {
+        if(importUnavailable){res.statusCode=503;return res.end(JSON.stringify({error:'Import unavailable'}))}
+        snapshot.runs.push({...run,id:'linked-run',campaign:'Linked Expedition',private:true,standalone:false,approved:false,status:'ready',reason:'',documents:[],version:1})
+      }
       if (url.pathname === '/api/import' && body.includes('name="standaloneId"') && !body.includes(`name="standaloneRevision"\r\n\r\n${campaigns.local[0].revision}\r\n`)) {
         res.statusCode=409;return res.end(JSON.stringify({error:'Campaign revision changed'}))
       }
       if (url.pathname === '/api/models') {const update = JSON.parse(body);assert.equal(update.revision,models.revision);assert.equal(update.confirm,true);models={text:update.text,revision:'b'.repeat(64)};snapshot.modelsRevision=models.revision}
-      else if (url.pathname.endsWith('/action')) {const target=snapshot.runs.find(r=>r.id===url.pathname.split('/')[3]);const action=JSON.parse(body);assert.equal(action.version,target.version);assert.ok(action.actionId.length>12);if(action.action==='accept'){target.documents[0].state='accepted with warnings'}else if(action.action==='approve'){assert.ok(!target.standalone || (!target.private && !snapshot.testMode));target.approved=true;target.status='approved'};target.version++}
+      else if (url.pathname.endsWith('/action')) {const target=snapshot.runs.find(r=>r.id===url.pathname.split('/')[3]);const action=JSON.parse(body);assert.equal(action.version,target.version);assert.ok(action.actionId.length>12);if(action.action==='accept'){target.documents[0].state='accepted with warnings'}else if(action.action==='approve'){assert.ok(!target.standalone || (!target.private && !snapshot.testMode));target.approved=true;target.status='approved'}else if(action.action==='map'){target.mapping=action.mapping;target.status='ready'}else if(action.action==='generate'){target.status='running'};target.version++}
       return res.end('{}')
     }
     const path = resolve(process.env.UI_DIST || 'dist',`.${url.pathname === '/' ? '/index.html' : url.pathname}`)
@@ -100,8 +111,8 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByRole('button',{name:'Full · Held'}).click()
     await page.getByRole('textbox',{name:'Reason or rewrite instructions',exact:false}).fill('Verified harmless warning')
     await page.getByRole('button',{name:'Accept warnings'}).click()
-    await page.getByRole('button',{name:'Approve publication'}).click()
-    await page.getByText('Publication has been approved for this session.').waitFor()
+    await page.getByRole('button',{name:'Approve private review'}).click()
+    await page.getByText('Private review approved for this session.').waitFor()
     const release = page.getByRole('button',{name:'Release approved session'})
     assert.equal(await release.isDisabled(),true)
     assert.equal(await release.evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(49, 39, 58)')
@@ -215,6 +226,103 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByRole('button',{name:'Refresh campaigns'}).click()
     await page.getByRole('heading',{name:'Linked Expedition'}).waitFor()
     assert.equal(await page.getByRole('button',{name:'Edit Linked Expedition'}).count(),0)
+    // Linked import: no stale slot or private/standalone metadata, even after outages.
+    campaigns.linked.push({id:'empty-fixture',name:'Empty Expedition'})
+    await page.getByRole('button',{name:'Import recording',exact:true}).click()
+    const importType = page.getByLabel('Import type')
+    await importType.selectOption('linked:linked-fixture')
+    const sessionSelect = page.getByLabel('Linked session')
+    const zip = page.getByLabel('Craig recording ZIP')
+    const privateImport = page.getByRole('button',{name:'Import privately'})
+    await sessionSelect.selectOption('session-12')
+    await page.getByText(`Session 12 · 2026-12-18 · ${linkedSessions[0].title}`,{exact:true}).last().waitFor()
+    assert.equal(await page.getByLabel('Session date').isVisible(),false)
+    assert.equal(await page.getByLabel('Session number').isVisible(),false)
+    await zip.setInputFiles({name:'fixture.srt',mimeType:'text/plain',buffer:Buffer.from('synthetic')})
+    await page.getByRole('alert').filter({hasText:'Choose a Craig ZIP'}).waitFor()
+    assert.equal(await privateImport.isDisabled(),true)
+    await zip.setInputFiles({name:'linked.zip',mimeType:'application/zip',buffer:Buffer.from('synthetic')})
+    await widths()
+    await sessionSelect.focus()
+    assert.equal(await sessionSelect.evaluate(e=>getComputedStyle(e).outlineWidth),'3px')
+    await importType.selectOption('linked:empty-fixture')
+    await page.getByText('No completed numbered sessions available for this campaign.').waitFor()
+    assert.equal(await privateImport.isDisabled(),true)
+    sessionsUnavailable=true
+    await importType.selectOption('linked:linked-fixture')
+    await page.getByRole('alert').filter({hasText:'Could not load completed sessions'}).waitFor()
+    assert.equal(await privateImport.isDisabled(),true)
+    assert.equal(await zip.evaluate(e=>e.files[0]?.name),'linked.zip')
+    await widths()
+    sessionsUnavailable=false
+    await page.getByRole('button',{name:'Retry sessions'}).click()
+    assert.equal(await sessionSelect.inputValue(),'')
+    assert.equal(await privateImport.isDisabled(),true)
+    await sessionSelect.selectOption('session-12')
+    const savedSessions=linkedSessions
+    linkedSessions=[]
+    await page.getByRole('button',{name:'Refresh sessions'}).click()
+    await page.getByRole('alert').filter({hasText:'Previously selected session is no longer available'}).waitFor()
+    assert.equal(await privateImport.isDisabled(),true)
+    linkedSessions=savedSessions
+    await page.getByRole('button',{name:'Refresh sessions'}).click()
+    await sessionSelect.selectOption('session-12')
+    campaigns.scheduler='unavailable'
+    await page.getByRole('button',{name:'Refresh campaigns'}).click()
+    await page.getByRole('alert').filter({hasText:'Linked campaign unavailable'}).waitFor()
+    assert.equal(await privateImport.isDisabled(),true)
+    campaigns.scheduler='connected'
+    await page.getByRole('button',{name:'Refresh campaigns'}).click()
+    await page.waitForFunction(()=>!document.querySelector('.intake-form button[type=submit]').disabled)
+    importUnavailable=true
+    await privateImport.click()
+    await page.getByRole('alert').filter({hasText:'Import unavailable'}).waitFor()
+    assert.equal(await zip.evaluate(e=>e.files[0]?.name),'linked.zip')
+    assert.equal(await sessionSelect.inputValue(),'session-12')
+    assert.deepEqual([...writes.at(-1).body.matchAll(/Content-Disposition: form-data; name="([^"]+)"/g)].map(m=>m[1]).sort(),['file','linkedId','linkedSlot'])
+    await page.getByLabel('Optional dramatic recap').selectOption('on')
+    importUnavailable=false
+    await privateImport.click()
+    await page.getByText('Recording imported.',{exact:false}).waitFor()
+    const linkedUpload=writes.filter(w=>w.path==='/api/import').at(-1).body
+    assert.deepEqual([...linkedUpload.matchAll(/Content-Disposition: form-data; name="([^"]+)"/g)].map(m=>m[1]).sort(),['dramatic','file','linkedId','linkedSlot'])
+    for(const [name,value] of Object.entries({linkedId:'linked-fixture',linkedSlot:'session-12',dramatic:'on'})) assert.ok(linkedUpload.includes(`name="${name}"\r\n\r\n${value}\r\n`))
+    await page.getByRole('button',{name:'Open Sessions to continue'}).click()
+    await page.getByRole('button',{name:'Open Linked Expedition session 12'}).click()
+    await page.getByText('Speaker mapping is saved. No confirmation needed.',{exact:false}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Save speaker mapping'}).isDisabled(),true)
+    const generate=page.getByRole('button',{name:'Generate drafts'})
+    assert.equal(await generate.isEnabled(),true)
+    assert.equal(await page.getByRole('button',{name:'Release approved session'}).isDisabled(),true)
+    await page.getByRole('combobox',{name:'GM',exact:true}).selectOption('2')
+    assert.equal(await generate.isDisabled(),true)
+    assert.equal(await page.getByRole('button',{name:'Save speaker mapping'}).isDisabled(),true)
+    await page.getByRole('combobox',{name:'Player',exact:true}).selectOption('1')
+    assert.equal(await page.getByRole('button',{name:'Save speaker mapping'}).isEnabled(),true)
+    await page.getByRole('button',{name:'Save speaker mapping'}).click()
+    await page.getByText('Speaker mapping is saved. No confirmation needed.',{exact:false}).waitFor()
+    assert.deepEqual(JSON.parse(writes.at(-1).body).mapping,{GM:'2',Player:'1'})
+    assert.equal(await generate.isEnabled(),true)
+    await widths()
+    await generate.click()
+    await page.getByRole('button',{name:'Processing…'}).waitFor()
+    assert.equal(JSON.parse(writes.at(-1).body).action,'generate')
+    const linkedRun=snapshot.runs.find(r=>r.id==='linked-run')
+    snapshot.runs.push({...linkedRun,id:'unattended',campaign:'Managed running',private:false,attempt:1,status:'running'}, {...linkedRun,id:'unresolved',campaign:'Unresolved identities',private:false,status:'held',mapping:{},reason:'Unresolved speaker identities'})
+    for(const stream of streams)stream.write('data: {"sequence":4}\n\n')
+    await page.getByRole('button',{name:'Sessions',exact:true}).click()
+    await page.getByRole('button',{name:'Open Managed running session 12'}).click()
+    assert.equal(await page.getByRole('button',{name:'Save speaker mapping'}).isDisabled(),true)
+    assert.equal(await page.getByRole('button',{name:'Processing…'}).isDisabled(),true)
+    await page.getByRole('button',{name:/^Attention/}).click()
+    assert.equal(await page.getByRole('button',{name:'Open Managed running session 12'}).count(),0)
+    await page.getByRole('button',{name:'Open Unresolved identities session 12'}).click()
+    assert.equal(await page.getByRole('button',{name:'Generate drafts'}).isDisabled(),true)
+    await page.getByRole('combobox',{name:'GM',exact:true}).selectOption('1')
+    await page.getByRole('combobox',{name:'Player',exact:true}).selectOption('2')
+    await page.getByRole('button',{name:'Save speaker mapping'}).click()
+    await page.getByText('Speaker mapping is saved. No confirmation needed.',{exact:false}).waitFor()
+    await page.getByRole('button',{name:'Campaigns',exact:true}).click()
     await page.getByRole('button',{name:'Edit Synthetic Expedition'}).click()
     await page.waitForFunction(()=>{const field=document.querySelector('.campaign-editor input');const rect=field?.getBoundingClientRect();return document.activeElement===field && rect.top>=0 && rect.bottom<=innerHeight})
     await page.getByLabel('Roster').fill('Unsaved roster')

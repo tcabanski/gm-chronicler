@@ -22,9 +22,29 @@ func (a *App) scheduler(writes bool) (*SchedulerClient, error) {
 	}
 	return NewSchedulerClient(a.cfg.SchedulerURL, token, writes && !a.cfg.TestMode)
 }
-func eligibleSlot(s SchedulerSession, now time.Time, first string) bool {
+func completedSlot(s SchedulerSession, now time.Time) bool {
 	start, e := time.Parse(time.RFC3339, s.StartsAt)
-	return e == nil && s.Number != nil && *s.Number >= 0 && !s.Skipped && s.Duration > 0 && !start.Add(time.Duration(s.Duration)*time.Minute).After(now) && start.Format("2006-01-02") >= first && s.Processing.Status == "pending"
+	return e == nil && s.Number != nil && *s.Number >= 0 && !s.Skipped && s.Duration > 0 && s.Duration <= int((1<<63-1)/time.Minute) && !start.Add(time.Duration(s.Duration)*time.Minute).After(now)
+}
+
+func eligibleSlot(s SchedulerSession, now time.Time, first string) bool {
+	start, _ := time.Parse(time.RFC3339, s.StartsAt)
+	return completedSlot(s, now) && start.Format("2006-01-02") >= first && s.Processing.Status == "pending"
+}
+
+func recordingMatches(s SchedulerSession, settings CampaignSettings, source Source) bool {
+	start, err := time.Parse(time.RFC3339, s.StartsAt)
+	m := source.Info
+	if err != nil || settings.GuildID == "" || settings.RecordingChannelID == "" || len(source.Cues) == 0 || m.Guild.ID != settings.GuildID || m.Channel.ID != settings.RecordingChannelID || m.StartTime.Before(start.Add(-30*time.Minute)) || m.StartTime.After(start.Add(30*time.Minute)) {
+		return false
+	}
+	var last time.Duration
+	for _, cue := range source.Cues {
+		last = max(last, cue.End)
+	}
+	end := m.StartTime.Add(last)
+	scheduledEnd := start.Add(time.Duration(s.Duration) * time.Minute)
+	return !end.Before(scheduledEnd.Add(-90*time.Minute)) && !end.After(scheduledEnd.Add(120*time.Minute))
 }
 func (a *App) scan() error {
 	if a.cfg.FirstManagedDate == "" {
@@ -36,11 +56,15 @@ func (a *App) scan() error {
 	if e != nil {
 		return e
 	}
-	campaigns, e := sc.Campaigns(ctx)
+	drive, e := a.drive()
 	if e != nil {
 		return e
 	}
-	drive, e := a.drive()
+	return a.scanSources(ctx, sc, drive)
+}
+
+func (a *App) scanSources(ctx context.Context, sc *SchedulerClient, drive *DriveClient) error {
+	campaigns, e := sc.Campaigns(ctx)
 	if e != nil {
 		return e
 	}
@@ -88,7 +112,7 @@ func (a *App) scan() error {
 		archive = append(archive, found{source, p, f, digest})
 	}
 	for _, c := range campaigns {
-		if c.Status != "active" || !integrationID(c.ID) || localNamespace(c.ID) {
+		if c.Status != "active" || !linkedID(c.ID) {
 			continue
 		}
 		wf, e := sc.Workflow(ctx, c.ID)
@@ -145,21 +169,9 @@ func (a *App) scan() error {
 			start, _ := time.Parse(time.RFC3339, s.StartsAt)
 			matches := []found{}
 			for _, x := range archive {
-				m := x.source.Info
-				if m.Guild.ID != settings.GuildID || m.Channel.ID != settings.RecordingChannelID || m.StartTime.Before(start.Add(-30*time.Minute)) || m.StartTime.After(start.Add(30*time.Minute)) {
-					continue
+				if recordingMatches(s, settings, x.source) {
+					matches = append(matches, x)
 				}
-				last := x.source.Cues[len(x.source.Cues)-1].End
-				for _, cue := range x.source.Cues {
-					if cue.End > last {
-						last = cue.End
-					}
-				}
-				end := m.StartTime.Add(last)
-				if end.Before(start.Add(time.Duration(s.Duration)*time.Minute-90*time.Minute)) || end.After(start.Add(time.Duration(s.Duration)*time.Minute+120*time.Minute)) {
-					continue
-				}
-				matches = append(matches, x)
 			}
 			a.mu.Lock()
 			var r Run
@@ -208,9 +220,11 @@ func (a *App) scan() error {
 					r.Reason = e.Error()
 				} else if e := os.Link(x.path, a.archivePath(r)); e == nil {
 					r.Source = sourceView(x.source)
-					r.Status = "held"
-					r.Reason = "Confirm recorded speakers against frozen Scheduler roster"
 					setData(&r, data)
+					if e := a.resolveMapping(&r, x.source, c.ID); e != nil {
+						r.Status = "held"
+						r.Reason = e.Error()
+					}
 				} else {
 					r.Status = "held"
 					r.Reason = "Could not freeze source"

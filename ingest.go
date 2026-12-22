@@ -41,6 +41,7 @@ type CastMember struct {
 	Retired       bool            `json:"retired"`
 }
 type RunData struct {
+	LinkedCampaignID string           `json:"linkedCampaignId,omitempty"`
 	LocalNext        string           `json:"localNext"`
 	LocalRevision    int              `json:"localRevision"`
 	Format           string           `json:"format,omitempty"`
@@ -138,6 +139,10 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 				problem(w, 400, "Invalid import field")
 				return
 			}
+			if _, exists := fields[p.FormName()]; exists {
+				problem(w, 400, "Duplicate import field")
+				return
+			}
 			fields[p.FormName()] = strings.TrimSpace(string(b))
 		}
 	}
@@ -145,19 +150,40 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 		problem(w, 400, "Source file required")
 		return
 	}
-	number, e := strconv.Atoi(fields["number"])
+	_, hasLinkedID := fields["linkedId"]
+	_, hasLinkedSlot := fields["linkedSlot"]
+	linked := hasLinkedID || hasLinkedSlot
 	_, standalone := fields["standaloneId"]
-	if e != nil || number < 0 || !standalone && (fields["campaign"] == "" || len(fields["campaign"]) > 200) {
-		problem(w, 400, "Campaign and nonnegative session number required")
-		return
-	}
-	if _, e = time.Parse("2006-01-02", fields["date"]); e != nil {
-		problem(w, 400, "Valid session date required")
-		return
+	var number int
+	if linked {
+		for k := range fields {
+			if k != "linkedId" && k != "linkedSlot" && k != "dramatic" {
+				problem(w, 400, "Linked imports cannot include manual or standalone settings")
+				return
+			}
+		}
+		if !linkedID(fields["linkedId"]) || !integrationID(fields["linkedSlot"]) {
+			problem(w, 400, "Scheduler campaign and session required")
+			return
+		}
+	} else {
+		number, e = strconv.Atoi(fields["number"])
+		if e != nil || number < 0 || !standalone && (fields["campaign"] == "" || len(fields["campaign"]) > 200) {
+			problem(w, 400, "Campaign and nonnegative session number required")
+			return
+		}
+		if _, e = time.Parse("2006-01-02", fields["date"]); e != nil {
+			problem(w, 400, "Valid session date required")
+			return
+		}
 	}
 	format := ".zip"
 	var s Source
 	s, e = LoadSource(f.Name())
+	if e != nil && linked {
+		problem(w, 400, "Linked imports require a verified Craig ZIP")
+		return
+	}
 	if e != nil {
 		stat, statErr := os.Stat(f.Name())
 		var b []byte
@@ -180,6 +206,16 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 		problem(w, 400, "Source rejected: "+e.Error())
 		return
 	}
+	r := Run{ID: id, Campaign: fields["campaign"], CampaignID: "private-" + hash([]byte(fields["campaign"]))[:24], Slot: fields["slot"], Date: fields["date"], Number: number, Private: true, Source: sourceView(s), Mapping: map[string]string{}, Documents: []Document{}, Receipts: []Receipt{}, Status: "held", Reason: "Confirm every transcript voice against the recording tracks"}
+	digest, e := fileDigest(f.Name())
+	if e != nil {
+		problem(w, 500, "Source hash unavailable")
+		return
+	}
+	data := RunData{Format: format, Dramatic: fields["dramatic"] == "on", SourceHash: digest}
+	if linked && !a.freezeLinked(w, req, &r, &data, s, fields["linkedId"], fields["linkedSlot"]) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	_, rev, e := a.currentModels()
@@ -187,13 +223,7 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 		problem(w, 500, "Model revision unavailable")
 		return
 	}
-	r := Run{ID: id, Campaign: fields["campaign"], CampaignID: "private-" + hash([]byte(fields["campaign"]))[:24], Slot: fields["slot"], Date: fields["date"], Number: number, Private: true, Source: sourceView(s), Mapping: map[string]string{}, Documents: []Document{}, Receipts: []Receipt{}, ModelRevision: rev, Status: "held", Reason: "Confirm every transcript voice against the recording tracks"}
-	digest, e := fileDigest(f.Name())
-	if e != nil {
-		problem(w, 500, "Source hash unavailable")
-		return
-	}
-	data := RunData{Format: format, Dramatic: fields["dramatic"] == "on", SourceHash: digest}
+	r.ModelRevision = rev
 	if standalone {
 		if e = a.freezeLocal(&r, &data, fields); e != nil {
 			problem(w, 409, e.Error())
@@ -203,6 +233,12 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 		r.Destination = destination(r, data.Settings)
 	}
 	setData(&r, data)
+	if linked {
+		if e = a.resolveMapping(&r, s, data.LinkedCampaignID); e != nil {
+			problem(w, 500, "Recorded speaker mapping unavailable")
+			return
+		}
+	}
 	if format != ".zip" {
 		for i, v := range r.Source.Voices {
 			r.Source.Tracks = append(r.Source.Tracks, TrackView{v, strconv.Itoa(i + 1)})
@@ -265,7 +301,11 @@ func (a *App) validateMapping(r *Run, mapping map[string]string) (map[string]Ide
 	if e != nil {
 		return nil, errors.New("Frozen source unavailable")
 	}
-	if (r.Private || r.Standalone) && len(s.Info.Tracks) == 0 {
+	data, e := runData(*r)
+	if e != nil {
+		return nil, e
+	}
+	if (r.Standalone || (r.Private && data.LinkedCampaignID == "" && data.WorkflowSettings == nil)) && len(s.Info.Tracks) == 0 {
 		for _, v := range r.Source.Tracks {
 			s.Info.Tracks = append(s.Info.Tracks, Identity{Name: v.Name, ID: v.ID})
 		}
@@ -300,12 +340,12 @@ func validateSourceMapping(r Run, s Source, mapping map[string]string) (map[stri
 		}
 		used[v.ID] = true
 	}
-	if r.Private || r.Standalone {
-		return resolved, nil
-	}
 	data, e := runData(r)
 	if e != nil {
 		return nil, e
+	}
+	if r.Standalone || (r.Private && data.LinkedCampaignID == "" && data.WorkflowSettings == nil) {
+		return resolved, nil
 	}
 	roster := map[string]CastMember{}
 	count := 0
@@ -315,7 +355,7 @@ func validateSourceMapping(r Run, s Source, mapping map[string]string) (map[stri
 			continue
 		}
 		count++
-		if m.DiscordID == "" {
+		if !snowflake(m.DiscordID) {
 			return nil, errors.New("Scheduler roster has an account without Discord ID")
 		}
 		if _, ok := roster[m.DiscordID]; ok {
@@ -323,12 +363,20 @@ func validateSourceMapping(r Run, s Source, mapping map[string]string) (map[stri
 		}
 		roster[m.DiscordID] = m
 	}
-	for id := range used {
-		m, ok := roster[id]
-		if !ok {
-			return nil, errors.New("Recorded voice not in Scheduler roster")
+	for i, t := range s.Info.Tracks {
+		if !snowflake(t.ID) || t.Name == "" {
+			return nil, errors.New("Missing or invalid recorded track identity")
 		}
-		gm = gm || m.IsGM
+		for _, prior := range s.Info.Tracks[:i] {
+			if strings.EqualFold(strings.TrimSuffix(t.Name, "#0"), strings.TrimSuffix(prior.Name, "#0")) {
+				return nil, errors.New("Recorded track identity collision; confirm recorded speakers")
+			}
+		}
+		m, ok := roster[t.ID]
+		if !ok {
+			return nil, errors.New("Recorded track not in Scheduler roster")
+		}
+		gm = gm || (used[t.ID] && m.IsGM)
 	}
 	if !gm || len(used)*2 <= count {
 		return nil, errors.New("GM and strict roster majority required")

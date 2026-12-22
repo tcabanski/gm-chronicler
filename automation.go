@@ -6,14 +6,29 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
+	"unicode"
 )
 
 func mappingKey(campaign string) string { return "speaker-mapping:" + campaign }
 
 // Persist only an explicit operator confirmation as part of the action transaction.
 func rememberMapping(tx *sql.Tx, campaign string, resolved map[string]Identity) error {
-	b, err := json.Marshal(resolved)
+	var raw string
+	saved := map[string]Identity{}
+	if err := tx.QueryRow(`SELECT value FROM settings WHERE key=?`, mappingKey(campaign)).Scan(&raw); err == nil {
+		if err := json.Unmarshal([]byte(raw), &saved); err != nil || saved == nil {
+			return errors.New("Saved speaker mapping invalid")
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	for label, track := range resolved {
+		saved[label] = track
+	}
+	b, err := json.Marshal(saved)
 	if err != nil {
 		return err
 	}
@@ -66,39 +81,82 @@ func frozenAutomaticPolicy(r Run, current SchedulerWorkflow) bool {
 	return true
 }
 
-// Reuse exact confirmed label + track name + user ID, never name-only matches.
-// A changed voice/track set or collision needs a new human confirmation.
+// Reserve confirmed identities, then exact handles, before considering shortened handles.
 func reuseMapping(r Run, s Source, saved map[string]Identity) (map[string]string, error) {
-	if len(saved) != len(s.Info.Tracks) {
-		return nil, errors.New("Recorded track set differs from confirmation")
-	}
 	mapping := map[string]string{}
-	ids, names := map[string]bool{}, map[string]bool{}
-	for _, t := range s.Info.Tracks {
-		if t.ID == "" || t.Name == "" || ids[t.ID] || names[t.Name] {
-			return nil, errors.New("Recorded track identity collision")
+	used := map[string]bool{}
+	labels := SpeakerLabels(s.Cues)
+	for _, label := range labels {
+		confirmed, known := saved[label]
+		if !known {
+			continue
 		}
-		ids[t.ID], names[t.Name] = true, true
+		if !slices.Contains(s.Info.Tracks, confirmed) || used[confirmed.ID] {
+			return nil, fmt.Errorf("Confirmed identity for %q changed or is ambiguous; confirm recorded speakers", label)
+		}
+		mapping[label], used[confirmed.ID] = confirmed.ID, true
 	}
-	for label, t := range saved {
-		mapping[label] = t.ID
+	for _, label := range labels {
+		if mapping[label] != "" {
+			continue
+		}
+		for _, t := range s.Info.Tracks {
+			if strings.EqualFold(strings.TrimSuffix(label, "#0"), strings.TrimSuffix(t.Name, "#0")) {
+				if used[t.ID] || mapping[label] != "" {
+					return nil, fmt.Errorf("Conflicting recorded track for %q; confirm recorded speakers", label)
+				}
+				mapping[label], used[t.ID] = t.ID, true
+			}
+		}
 	}
-	resolved, err := validateSourceMapping(r, s, mapping)
-	if err != nil {
+	for _, label := range labels {
+		if mapping[label] != "" {
+			continue
+		}
+		var candidates []Identity
+		for _, t := range s.Info.Tracks {
+			stem := strings.TrimRight(strings.TrimSuffix(t.Name, "#0"), "0123456789")
+			if !used[t.ID] && strings.ContainsFunc(stem, func(r rune) bool { return !unicode.IsNumber(r) }) && strings.EqualFold(strings.TrimSuffix(label, "#0"), stem) {
+				candidates = append(candidates, t)
+			}
+		}
+		if len(candidates) != 1 {
+			return nil, fmt.Errorf("No unique recorded track for %q; confirm recorded speakers", label)
+		}
+		mapping[label] = candidates[0].ID
+	}
+	if _, err := validateSourceMapping(r, s, mapping); err != nil {
 		return nil, err
-	}
-	for label, t := range resolved {
-		if t != saved[label] {
-			return nil, errors.New("Recorded track identity changed")
-		}
 	}
 	return mapping, nil
 }
 
+// Called under a.mu at admission only. Inferred mappings are never remembered.
+func (a *App) resolveMapping(r *Run, s Source, campaign string) error {
+	var saved map[string]Identity
+	var raw string
+	if err := a.db.QueryRow(`SELECT value FROM settings WHERE key=?`, mappingKey(campaign)).Scan(&raw); err == nil {
+		if json.Unmarshal([]byte(raw), &saved) != nil || saved == nil {
+			return errors.New("Saved speaker mapping invalid")
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	mapping, err := reuseMapping(*r, s, saved)
+	if err != nil {
+		r.Mapping = map[string]string{}
+		r.Status, r.Reason = "held", err.Error()
+		return nil
+	}
+	r.Mapping = mapping
+	r.Status, r.Reason = "ready", "Recorded speakers matched against frozen Scheduler roster; ready to draft"
+	return nil
+}
+
 // Called only at scan admission, with a.mu held and admission already durable.
-// Never starts an existing ready/held editorial run, nor resumes uncertain work.
+// Never called for existing editorial runs or to resume uncertain work.
 func (a *App) startAutomaticLocked(r *Run, s Source) error {
-	if !a.automaticEnabled(*r) || r.Status != "held" || r.Source.CueCount == 0 || len(s.Cues) == 0 || r.Attempt != 0 || r.Approved || len(r.Mapping)+len(r.Documents)+len(r.Receipts) != 0 || a.active[r.ID] {
+	if !a.automaticEnabled(*r) || r.Status != "ready" || r.Source.CueCount == 0 || len(s.Cues) == 0 || r.Attempt != 0 || r.Approved || len(r.Mapping) == 0 || len(r.Documents)+len(r.Receipts) != 0 || a.active[r.ID] {
 		return nil
 	}
 	data, err := runData(*r)
@@ -108,24 +166,8 @@ func (a *App) startAutomaticLocked(r *Run, s Source) error {
 	if data.SourceHash == "" || data.DriveID == "" || data.DriveRevision == "" || !automaticPolicy(data) {
 		return nil
 	}
-	var raw string
-	if err = a.db.QueryRow(`SELECT value FROM settings WHERE key=?`, mappingKey(r.CampaignID)).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
-		return nil // First recording requires operator confirmation.
-	} else if err != nil {
-		return err
-	}
-	var saved map[string]Identity
-	if json.Unmarshal([]byte(raw), &saved) != nil {
-		return errors.New("Saved speaker mapping invalid")
-	}
-	mapping, err := reuseMapping(*r, s, saved)
-	if err != nil {
-		r.Reason = "Saved speaker mapping does not exactly match; confirm recorded speakers"
-		return a.save(r, "mapping held", r.Reason)
-	}
-	r.Mapping = mapping
 	r.Status = "running"
-	r.Reason = "Exact confirmed speaker mapping reused; automatic editorial work started"
+	r.Reason = "Recorded speakers matched; automatic editorial work started"
 	if err = a.save(r, "automatic generation", r.Reason); err != nil {
 		return err
 	}

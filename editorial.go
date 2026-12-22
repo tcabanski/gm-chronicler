@@ -75,7 +75,7 @@ func (a *App) cues(r Run) ([]SourceCue, error) {
 		}
 	}
 	var resolved map[string]Identity
-	if !r.Private || r.Standalone {
+	if !r.Private || r.Standalone || data.LinkedCampaignID != "" || data.WorkflowSettings != nil {
 		if resolved, e = validateSourceMapping(r, s, r.Mapping); e != nil {
 			return nil, e
 		}

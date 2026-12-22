@@ -97,7 +97,7 @@ func (a *App) getCampaigns(w http.ResponseWriter, r *http.Request) {
 			if campaigns, err := sc.Campaigns(ctx); err == nil {
 				state = "connected"
 				for _, c := range campaigns {
-					if integrationID(c.ID) && !localNamespace(c.ID) {
+					if linkedID(c.ID) {
 						linked = append(linked, Campaign{ID: c.ID, Name: c.Name})
 					}
 				}
