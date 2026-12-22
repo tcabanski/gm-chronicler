@@ -31,9 +31,15 @@ func modelResponse(w http.ResponseWriter, content string) {
 }
 
 func TestModelWorkflow(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testModelWorkflow(t, false) })
+	t.Run("9Router bypass", func(t *testing.T) { testModelWorkflow(t, true) })
+}
+
+func testModelWorkflow(t *testing.T, bypass bool) {
 	var calls []string
+	cues := []SourceCue{{Number: 1, Text: "Last week we travelled", Opening: true}, {Number: 2, Text: "I open the door"}, {Number: 3, Text: "Now we leave\n" + strings.Repeat(`{"detail":"雪 <&> \"quoted\""}`, 4096)}}
 	m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer synthetic-secret" || r.URL.Path != "/v1/chat/completions" || r.Method != http.MethodPost {
+		if r.Header.Get("Authorization") != "Bearer synthetic-secret" || r.Method != http.MethodPost {
 			t.Error("wrong HTTP request")
 		}
 		var req struct {
@@ -47,13 +53,35 @@ func TestModelWorkflow(t *testing.T) {
 			return
 		}
 		calls = append(calls, req.Model)
+		path := "/v1/chat/completions"
+		if req.Model == "teaser-writer" {
+			path = "/V1/chat/completions"
+		}
+		if r.URL.Path != path {
+			t.Error("wrong endpoint", r.URL.Path)
+		}
+		values := r.Header.Values("X-9Router-Token-Saver")
+		if bypass && req.Model != "teaser-writer" {
+			if len(values) != 1 || values[0] != "off" {
+				t.Error("missing bypass header", values)
+			}
+		} else if len(values) != 0 {
+			t.Error("unexpected bypass header", values)
+		}
 		switch req.Model {
 		case "evidence":
 			if req.Effort != "low" {
 				t.Error("missing evidence effort")
 			}
+			want, err := json.Marshal(cues)
+			if err != nil || req.Messages[1]["content"] != string(want) {
+				t.Error("evidence JSON input changed", err)
+			}
 			modelResponse(w, `{"coverage":[{"cue":1,"status":"recap"},{"cue":2,"status":"evidence"},{"cue":3,"status":"evidence"}],"facts":[{"fact":"Door opened.","citations":[{"cue":2,"quote":"open the door"}]},{"fact":"Party left.","citations":[{"cue":3,"quote":"we leave"}]}]}`)
-		case "writer", "teaser-writer":
+		case "combo/writer", "combo/escalated", "teaser-writer":
+			if req.Model == "combo/escalated" && req.Effort != "medium" {
+				t.Error("missing escalated effort")
+			}
 			modelResponse(w, "Door opened and the party left.")
 		case "reviewer":
 			if req.Effort != "high" {
@@ -67,8 +95,14 @@ func TestModelWorkflow(t *testing.T) {
 			t.Error("unexpected model")
 		}
 	})
+	if bypass {
+		// Exercise the public TOML key, not just the Go field.
+		if err := toml.Unmarshal([]byte(fmt.Sprintf("nine_router_bypass_endpoints = [%q]", m.Writer.Endpoint)), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Writer.Model = "combo/writer"
 	m.Evidence.ReasoningEffort, m.Reviewer.ReasoningEffort = "low", "high"
-	cues := []SourceCue{{Number: 1, Text: "Last week we travelled", Opening: true}, {Number: 2, Text: "I open the door"}, {Number: 3, Text: "Now we leave"}}
 	e, u, err := m.Extract(context.Background(), cues)
 	if err != nil || len(e.Facts) != 2 || u.TotalTokens == nil || *u.TotalTokens != 80 || u.PromptVersion != EvidencePromptVersion || u.ReasoningEffort != "low" {
 		t.Fatalf("evidence / usage: %+v %+v %v", e, u, err)
@@ -85,6 +119,13 @@ func TestModelWorkflow(t *testing.T) {
 	if decision, err := EvaluateReview(review); decision != ReviewAccept || err != nil {
 		t.Fatalf("review %s %v", decision, err)
 	}
+	stronger := m.Writer
+	stronger.Model, stronger.ReasoningEffort = "combo/escalated", "medium"
+	m.Documents = map[string]DocumentModels{"variant": {WriterEscalation: []WriterEscalation{{1, stronger}}}}
+	variant := DocumentInput{Kind: "variant", Style: "snarky", Title: input.Title, Evidence: input.Evidence, Backbone: text, Rewrite: 1}
+	if _, u, err := m.Write(context.Background(), variant); err != nil || u.Model != stronger.Model || u.ReasoningEffort != "medium" {
+		t.Fatalf("variant rewrite: %+v %v", u, err)
+	}
 	input.Kind = "teaser"
 	if _, _, err := m.Write(context.Background(), input); err == nil {
 		t.Fatal("derived doc allowed before backbone")
@@ -93,6 +134,9 @@ func TestModelWorkflow(t *testing.T) {
 	limit := 0
 	route := m.Writer
 	route.Model, route.Prompt = "teaser-writer", "Keep it brief."
+	// A different exact endpoint on the same host must not inherit the bypass.
+	route.Endpoint = strings.Replace(route.Endpoint, "/v1/", "/V1/", 1)
+	m.AllowedEndpoints = append(m.AllowedEndpoints, route.Endpoint)
 	m.Documents = map[string]DocumentModels{"teaser": {MaxRewrites: &limit, Writer: &route}}
 	if m.RewriteLimit("teaser") != 0 || m.RewriteLimit("full") != 1 {
 		t.Fatal("rewrite cap")
@@ -100,8 +144,40 @@ func TestModelWorkflow(t *testing.T) {
 	if _, u, err := m.Write(context.Background(), input); err != nil || u.Model != route.Model || u.PromptVersion == WriterPromptVersion {
 		t.Fatalf("override: %+v %v", u, err)
 	}
-	if fmt.Sprint(calls) != "[evidence writer reviewer teaser-writer]" {
+	if fmt.Sprint(calls) != "[evidence combo/writer reviewer combo/escalated teaser-writer]" {
 		t.Fatalf("calls %v", calls)
+	}
+}
+
+func TestNineRouterBypassConfig(t *testing.T) {
+	m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("invalid bypass config reached HTTP transport")
+	})
+	for _, endpoint := range []string{strings.Replace(m.Writer.Endpoint, "/v1/", "/V1/", 1), m.Writer.Endpoint + " ", "https://other.invalid/v1/chat/completions", ""} {
+		m.NineRouterBypassEndpoints = []string{endpoint}
+		if m.Validate() == nil {
+			t.Errorf("accepted unlisted bypass endpoint %q", endpoint)
+		}
+		if _, _, err := m.Write(context.Background(), DocumentInput{Kind: "full", Title: "Session", Evidence: []Evidence{{}}}); err == nil {
+			t.Errorf("requested model with unlisted bypass endpoint %q", endpoint)
+		}
+	}
+	m.NineRouterBypassEndpoints = []string{m.Writer.Endpoint}
+	b, err := toml.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Config{ModelCredentials: map[string]string{m.Writer.CredentialEnv: m.Writer.Endpoint}}
+	if validateModelText(b, c) == nil {
+		t.Fatal("bypass circumvented installation endpoint allowlist")
+	}
+	c.ModelEndpoints = m.AllowedEndpoints
+	if err := validateModelText(b, c); err != nil {
+		t.Fatal(err)
+	}
+	c.ModelCredentials = nil
+	if validateModelText(b, c) == nil {
+		t.Fatal("bypass circumvented installation credential allowlist")
 	}
 }
 
@@ -120,6 +196,7 @@ func TestModelTransportBoundaries(t *testing.T) {
 			modelResponse(w, "synthetic-secret")
 		}
 	})
+	m.NineRouterBypassEndpoints = []string{m.Writer.Endpoint}
 	input := DocumentInput{Kind: "full", Title: "test", Evidence: []Evidence{{}}}
 	for _, test := range []string{"redirect", "big", "secret"} {
 		mode = test

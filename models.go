@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -156,14 +157,15 @@ type DocumentModels struct {
 }
 
 type Models struct {
-	AllowedEndpoints []string                  `toml:"allowed_endpoints"`
-	TimeoutSeconds   int                       `toml:"timeout_seconds"`
-	MaxResponseBytes int64                     `toml:"max_response_bytes"`
-	MaxRewrites      *int                      `toml:"max_rewrites,omitempty"`
-	Evidence         ModelRoute                `toml:"evidence"`
-	Writer           ModelRoute                `toml:"writer"`
-	Reviewer         ModelRoute                `toml:"reviewer"`
-	Documents        map[string]DocumentModels `toml:"documents"`
+	AllowedEndpoints          []string                  `toml:"allowed_endpoints"`
+	NineRouterBypassEndpoints []string                  `toml:"nine_router_bypass_endpoints,omitempty"`
+	TimeoutSeconds            int                       `toml:"timeout_seconds"`
+	MaxResponseBytes          int64                     `toml:"max_response_bytes"`
+	MaxRewrites               *int                      `toml:"max_rewrites,omitempty"`
+	Evidence                  ModelRoute                `toml:"evidence"`
+	Writer                    ModelRoute                `toml:"writer"`
+	Reviewer                  ModelRoute                `toml:"reviewer"`
+	Documents                 map[string]DocumentModels `toml:"documents"`
 }
 
 func LoadModels(path string) (*Models, error) {
@@ -212,6 +214,11 @@ func (m *Models) Validate() error {
 			return errors.New("invalid allowlisted endpoint (use exact HTTPS chat/completions URL or loopback HTTP)")
 		}
 		allowed[endpoint] = true
+	}
+	for _, endpoint := range m.NineRouterBypassEndpoints {
+		if !allowed[endpoint] {
+			return errors.New("9Router bypass endpoint not in allowed_endpoints")
+		}
 	}
 	for kind, overrides := range m.Documents {
 		if !validKind(kind) || (overrides.MaxRewrites != nil && (*overrides.MaxRewrites < 0 || *overrides.MaxRewrites > 5)) {
@@ -460,6 +467,9 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+secret)
+	if slices.Contains(m.NineRouterBypassEndpoints, route.Endpoint) {
+		req.Header.Set("X-9Router-Token-Saver", "off")
+	}
 	// Do not use environment proxy settings, follow redirects, or retry requests.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil

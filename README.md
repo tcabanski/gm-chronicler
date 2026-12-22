@@ -88,6 +88,19 @@ All cues, including the last, enter bounded extraction windows with source citat
 - `acceptance_policy = "hold"` (default) holds unresolved candidates at the cap. `accept_minor` allows only independently verified nonmaterial spelling, punctuation, grammar or formatting findings without evidence citations; `accept_eligible` also allows harmless style polish. Neither permits factual, privacy, boundary, spoiler, mechanical or unverified major findings. Warnings still require explicit release approval.
 - `[[documents.<kind>.writer_escalation]]` selects complete writer routes at increasing `from_rewrite` thresholds (initial draft 0), within the rewrite cap. Exact-kind schedules replace category schedules. Escalation keeps the original writer endpoint and credential reference and remains distinct from the reviewer. Optional `reasoning_effort` (`low`, `medium`, `high`) requires provider/model support; omit it for provider defaults.
 
+### Optional 9Router token-saver bypass
+
+For 9Router upstream v0.5.35, opt in per endpoint in your private installation's `config/models.toml` (or the Models Advanced editor). For example, add these top-level settings before any `[evidence]`, `[writer]` or other table, using your own endpoint:
+
+```toml
+allowed_endpoints = ["https://router.example.invalid/v1/chat/completions"]
+nine_router_bypass_endpoints = ["https://router.example.invalid/v1/chat/completions"]
+```
+
+Keep all other needed allowed endpoints and routes. Each bypass endpoint must exactly match an entry in `allowed_endpoints`; the private installation's `config/config.toml` endpoint and credential allowlists still apply. Omission or an empty list leaves requests unchanged. The option is part of the pinned model revision: saving a new revision does not change existing runs' pinned settings.
+
+For listed endpoints only, Chronicler sends `X-9Router-Token-Saver: off` on every model request (including reviews and rewrites), asking 9Router to disable RTK, Headroom, Ponytail and Caveman. This is a request to the proxy, not a guarantee of proxy behavior, the actual upstream model or billing.
+
 ## Upgrading and local API
 
 Back up the existing state, vault and configuration before upgrading. Existing private imports remain private, and existing linked runs remain managed; neither is implicitly converted to a standalone campaign. New local campaigns are explicit, with revisioned settings. Do not duplicate Scheduler campaigns or discard old release/attempt records to get around delivery protections. Existing installations do not need a Discord token unless using standalone Discord delivery.
