@@ -216,8 +216,48 @@ func TestModelTransportBoundaries(t *testing.T) {
 			t.Errorf("accepted endpoint %s", endpoint)
 		}
 	}
-	if m, err := LoadModels("models.example.toml"); err != nil || m.RewriteLimit("variant") != 2 {
+	m, err := LoadModels("models.example.toml")
+	if err != nil || m.RewriteLimit("variant") != 2 || m.Verifier == nil || m.Planner == nil || m.Correction == nil {
 		t.Fatalf("example config: %v", err)
+	}
+	for _, kind := range []string{"full", "snarky", "dramatic", "limerick", "campaign so far", "teaser"} {
+		want := "medium"
+		if kind == "full" || kind == "snarky" || kind == "dramatic" {
+			want = "high"
+		}
+		if m.writerRoute(kind, 0).ReasoningEffort != want || m.writerRoute(kind, 1).ReasoningEffort != want || m.writerRoute(kind, 2).ReasoningEffort != "high" {
+			t.Fatalf("wrong example writer effort: %s", kind)
+		}
+	}
+	for _, route := range []ModelRoute{m.Evidence, *m.Verifier, *m.Planner, *m.Correction, m.Reviewer} {
+		if route.ReasoningEffort != "high" {
+			t.Fatal("wrong example control effort", route.Model)
+		}
+	}
+}
+
+func TestOperatorCorrectionRoute(t *testing.T) {
+	m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model  string
+			Effort string `json:"reasoning_effort"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model != "correction" || req.Effort != "high" {
+			t.Error("incorrect correction assignment", req, err)
+		}
+		modelResponse(w, `{"edits":[{"before":"Old.","after":"New."}]}`)
+	})
+	route := m.Writer
+	route.Model, route.ReasoningEffort = "correction", "high"
+	m.Correction = &route
+	input := DocumentInput{Kind: "full", Title: "Synthetic", Previous: "Old.", Rewrite: 1, Evidence: []Evidence{{Facts: []EvidenceFact{{Fact: "New."}}}}, Context: []ContextNote{{Path: "Operator correction directions", Text: "Correct old wording."}}}
+	text, usage, err := m.Write(context.Background(), input)
+	if err != nil || text != "New." || usage.Role != "correction" || usage.Model != route.Model || usage.ReasoningEffort != "high" {
+		t.Fatal(text, usage, err)
+	}
+	route.Model = m.Reviewer.Model
+	if m.Validate() == nil {
+		t.Fatal("correction route can review itself")
 	}
 }
 

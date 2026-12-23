@@ -89,9 +89,12 @@ func parseOutline(text string, facts []outlineFact) *scenePlan {
 
 func (m *Models) outline(ctx context.Context, facts []outlineFact, protected ...string) (*scenePlan, UsageReceipt, error) {
 	route := m.writerRoute("full", 0)
+	if m.Planner != nil {
+		route = *m.Planner
+	}
 	// Prose preferences are for the draft, not the integer control protocol.
 	route.Prompt = ""
-	text, receipt, err := m.complete(ctx, "writer", outlineVersion, route, outlinePrompt, facts, true)
+	text, receipt, err := m.complete(ctx, "planner", outlineVersion, route, outlinePrompt, facts, true)
 	if err != nil {
 		return nil, receipt, err
 	}

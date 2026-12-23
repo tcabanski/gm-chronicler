@@ -41,6 +41,12 @@ func escapedSecret(text, secret string) bool {
 }
 
 func evidencePrefix(data RunData, cues []SourceCue) ([]Evidence, int, error) {
+	if data.Analysis != nil && data.Analysis.Complete {
+		b, _ := json.Marshal(cues)
+		if hash(b) != data.Analysis.CueHash {
+			return nil, 0, errors.New("Frozen analysis does not match source cues")
+		}
+	}
 	var evidence []Evidence
 	if len(data.Evidence) > 0 && string(data.Evidence) != "null" && strictJSON(string(data.Evidence), &evidence) != nil {
 		return nil, 0, errors.New("Frozen evidence invalid")
@@ -182,7 +188,7 @@ func (a *App) evidenceRetryInputs(r Run) (*Models, []SourceCue, RunData, []Evide
 		return nil, nil, data, nil, 0, 0, fail
 	}
 	m, err := a.pinnedModels(r)
-	if err != nil {
+	if err != nil || m.Verifier != nil || data.Analysis != nil {
 		return nil, nil, data, nil, 0, 0, fail
 	}
 	return m, cues, data, evidence, start, end, nil

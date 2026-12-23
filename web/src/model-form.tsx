@@ -63,6 +63,7 @@ export function ModelForm({ast, text, onChange, invalid, setInvalid, disabled}: 
       {input(path,'prompt','Additional prompt','prompt','Built-in prompt only')}
     </fieldset>
   }
+  const wholeMode = ast.body[0].body.some(n => n.type === 'TOMLTable' ? n.resolvedKey[0] === 'verifier' : n.type === 'TOMLKeyValue' && keys(n.key)[0] === 'verifier')
   const overrides = documents.flatMap(d => steps.filter(s => ast.body[0].body.some(n => n.type === 'TOMLTable' && same(n.resolvedKey,['documents',d,s]))).map(s => route(['documents',d,s],`${d} · ${s}`)))
   return <div className="model-fields">
     <fieldset><legend>Connection & limits</legend><div className="model-connection">{input([],'allowed_endpoints','Allowed endpoints (one per line)','endpoints')}
@@ -70,6 +71,10 @@ export function ModelForm({ast, text, onChange, invalid, setInvalid, disabled}: 
       <p className="muted">Use install-allowlisted HTTPS chat/completions URLs without query strings, credentials or redirects. Existing credential file/environment references are kept; never enter API tokens here or in TOML.</p>
     </fieldset>
     <fieldset><legend>Processing steps</legend><p className="muted">Additional prompts supplement the built-in prompts, including their safety instructions. Reasoning effort is provider-dependent; leave unset for the provider default.</p><div className="model-steps">{route(['evidence'],'1 / Evidence extraction')}{route(['writer'],'2 / Draft writing')}{route(['reviewer'],'3 / Independent review')}</div></fieldset>
+    <fieldset><legend>Whole-session analysis (optional)</legend><p className="muted">{wholeMode ? 'Whole-session mode selected because a verifier route is configured. Remove the verifier table in Advanced TOML to return to legacy evidence mode.' : 'Legacy evidence mode selected. Configure a verifier to enable whole-session analysis.'} The planner route is optional.</p>
+      {input([],'whole_input_bytes','Whole-session input limit (bytes)','integer','Default')}
+      <p className="muted">Configure credential references for new routes in Advanced TOML. To disable an optional route, remove its entire table (or equivalent keys) there.</p><div className="model-steps">{route(['verifier'],'Evidence verifier (optional)')}{route(['planner'],'Planner (optional)')}</div>
+    </fieldset>
     <fieldset><legend>Document rewrite limits</legend><p className="muted">By default, review up to 3 drafts: the initial draft plus 2 targeted edits. Explicit rewrite caps and the hold policy still apply. Accept with warnings can accept remaining review issues after the allowed edits; hard safety and format checks still apply, and session approval is separate. Leave blank to inherit the configured default. Variant types inherit variant settings unless overridden. Per-round escalation routes can be set in Advanced TOML.</p><div className="rewrite-grid">{documents.map(d=><fieldset key={d}><legend>{d[0].toUpperCase()+d.slice(1)}</legend>{input(['documents',d],'max_rewrites',`${d[0].toUpperCase()+d.slice(1)} max rewrites`,'integer','Inherit')}{input(['documents',d],'acceptance_policy','Acceptance policy','policy')}{input(['documents',d],'prompt','Document prompt','prompt','Inherit')}</fieldset>)}</div></fieldset>
     {!!overrides.length && <fieldset><legend>Existing document route overrides</legend><div className="model-steps">{overrides}</div></fieldset>}
   </div>

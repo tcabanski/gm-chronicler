@@ -305,6 +305,7 @@ func (a *App) freezeLocal(r *Run, data *RunData, fields map[string]string) error
 		return err
 	}
 	data.Context = "--- Local player, character and GM roster ---\n" + c.Roster + "\n" + data.Context
+	data.CastContext = append(data.CastContext, ContextNote{Path: "Frozen local roster", Text: c.Roster})
 	r.Destination = destination(*r, data.Settings)
 	if !r.Private && data.LocalNext != "" {
 		r.Destination += " at " + data.LocalNext

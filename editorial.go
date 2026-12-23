@@ -114,6 +114,15 @@ func (a *App) cues(r Run) ([]SourceCue, error) {
 	return out, nil
 }
 func (a *App) usage(r Run, u UsageReceipt) {
+	if escapedSecret(u.Model, a.password) || escapedSecret(u.Endpoint, a.password) {
+		u.Model, u.Endpoint = "", ""
+	}
+	if escapedSecret(u.RequestID, a.password) {
+		u.RequestID = ""
+	}
+	if escapedSecret(u.EffectiveModel, a.password) {
+		u.EffectiveModel = ""
+	}
 	b, _ := json.Marshal(u)
 	a.event(r.ID, "model usage", string(b))
 }
@@ -137,7 +146,7 @@ func (a *App) generate(r *Run) error {
 	if e != nil {
 		return e
 	}
-	if len(r.Documents) != 0 && covered != len(cues) {
+	if len(r.Documents) != 0 && (covered != len(cues) || m.Verifier != nil && (data.Analysis == nil || !data.Analysis.Complete)) {
 		return errors.New("Frozen evidence does not cover all source cues")
 	}
 	if !r.Private && !r.Standalone && !r.OperatorAssisted {
@@ -145,20 +154,29 @@ func (a *App) generate(r *Run) error {
 			return e
 		}
 	}
-	for start := covered; start < len(cues); {
-		end := evidenceWindowEnd(cues, start)
-		if end == start {
-			return errors.New("Individual cue exceeds model window")
-		}
-		if e = a.evidenceWindow(r, m, cues, &data, &evidence, start, end, true); e != nil {
+	if m.Verifier != nil {
+		if e = a.wholeSession(r, m, &data, cues); e != nil {
 			return e
 		}
-		start = end
-	}
-	if covered < len(cues) {
-		if e = a.checkpoint(r, "evidence", "All cues covered and evidence frozen"); e != nil {
-			r.Status = "interrupted"
-			return errors.New("Frozen evidence checkpoint could not be saved")
+		if evidence, covered, e = evidencePrefix(data, cues); e != nil || covered != len(cues) {
+			return errors.New("Frozen verified evidence does not cover all source cues")
+		}
+	} else {
+		for start := covered; start < len(cues); {
+			end := evidenceWindowEnd(cues, start)
+			if end == start {
+				return errors.New("Individual cue exceeds model window")
+			}
+			if e = a.evidenceWindow(r, m, cues, &data, &evidence, start, end, true); e != nil {
+				return e
+			}
+			start = end
+		}
+		if covered < len(cues) {
+			if e = a.checkpoint(r, "evidence", "All cues covered and evidence frozen"); e != nil {
+				r.Status = "interrupted"
+				return errors.New("Frozen evidence checkpoint could not be saved")
+			}
 		}
 	}
 	kinds := []string{"full", "snarky", "limerick"}
@@ -200,8 +218,19 @@ func (a *App) generate(r *Run) error {
 			return nil
 		}
 	}
+	return a.rememberVerified(*r, m)
+}
+
+func (a *App) rememberVerified(r Run, m *Models) error {
+	if m.Verifier != nil && allAccepted(r) {
+		data, err := runData(r)
+		if err != nil || data.Analysis == nil || !data.Analysis.Complete || a.rememberSession(r, data) != nil {
+			return errors.New("Verified session memory could not be saved")
+		}
+	}
 	return nil
 }
+
 func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, models ...*Models) DocumentInput {
 	data, _ := runData(r)
 	// vaultContext appends Session Notes.md last, with this exact delimiter.
@@ -212,6 +241,16 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 		contextText = strings.TrimSuffix(contextText, "\n--- Session Notes.md ---\n"+data.Aggregate)
 	}
 	in := DocumentInput{Kind: d.Kind, Title: fmt.Sprintf("Session %d", r.Number), Evidence: evidence, SourceCues: cues, Previous: d.Text, Context: []ContextNote{{Path: "Played context and boundaries", Text: contextText}}, Rewrite: d.Used}
+	if data.Analysis != nil && data.Analysis.Complete {
+		in.whole = true
+		// Use only controlling notes and bounded played history, never the private research audit.
+		m := &Models{}
+		if len(models) != 0 {
+			m = models[0]
+		}
+		base := analysisContext(data, m, r.Number)
+		in.Context, in.Prior = base.Context, base.Prior
+	}
 	switch d.Kind {
 	case "teaser":
 		in.Title = "Next session (number unavailable); write an evocative subtitle only, with no session number. Delivery formats the number."
@@ -223,13 +262,15 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 		in.Style = d.Kind
 	case "campaign so far":
 		in.Kind = "cumulative"
-		in.Prior = data.Aggregate
+		if !in.whole {
+			in.Prior = data.Aggregate
+		}
 	}
 	if f := findDoc(&r, "full"); f != nil && d.Kind != "full" && accepted(*f) {
 		in.Backbone = f.Text
 	}
 	if in.Kind == "cumulative" && data.Chronicle != nil {
-		if len(data.Cast) > 0 {
+		if !in.whole && len(data.Cast) > 0 {
 			var cast strings.Builder
 			for _, member := range data.Cast {
 				if !member.Retired {
@@ -247,8 +288,15 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 		switch in.ChronicleMode {
 		case "bootstrap":
 			in.Prior = visibleHistory(data.Aggregate)
+			if in.whole {
+				in.Prior = priorPlayed(data.Aggregate, r.Number)
+			}
 		case "continuation":
-			in.Prior, in.PriorRelevant = chronicleWindow(data.Chronicle.Text, in.Backbone, m.chronicleContextWords())
+			history := data.Chronicle.Text
+			if in.whole {
+				history = priorPlayed(data.Aggregate, r.Number)
+			}
+			in.Prior, in.PriorRelevant = chronicleWindow(history, in.Backbone, m.chronicleContextWords())
 		}
 	}
 	if len(d.Review) > 0 {
@@ -269,6 +317,22 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 		if direction != "" {
 			in.Context = append(in.Context, ContextNote{Path: "Operator correction directions", Text: direction})
 		}
+		if in.whole && d.Kind == "full" {
+			// ponytail: full prose and independent review require all dialogue;
+			// use larger context routes rather than silently segmenting either.
+			// complete checks the exact final payload.
+			probe := in
+			probe.Dialogue, probe.SourceCues = documentDialogue(in), nil
+			probe.Evidence, probe.Feedback = compactEvidence(in.Evidence), nil
+			writerBytes, _ := json.Marshal(probe)
+			probe.Previous = ""
+			reviewBytes, _ := json.Marshal(probe)
+			_, reviewer := m.documentRoutes("full")
+			writer, _ := m.assignedWriter(in)
+			if !m.fits(writer, WriterPromptVersion, writerPrompt, len(writerBytes)) || !m.fits(reviewer, ReviewPromptVersion, reviewPrompt, len(reviewBytes)) {
+				return errors.New("Full dialogue exceeds writer or reviewer input budget; use larger pinned model routes for a new run")
+			}
+		}
 		var plan *scenePlan
 		if d.Kind == "full" && d.State == "drafting" && d.Revision == 0 && d.Used == 0 && d.Text == "" && direction == "" {
 			var err error
@@ -285,6 +349,12 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 			if !ok {
 				return editorialFailure("Writer", u, e)
 			}
+			if in.whole {
+				// An unchanged candidate must not acquire a more favorable verdict
+				// merely by repeating the same review after a rejected edit.
+				d.State = "held"
+				return a.reviewVerdict(r, d, d.Kind+": edit rejected; prior verdict retained", nil)
+			}
 			if direction != "" {
 				d.State = "held"
 				return fmt.Errorf("Writer edit rejected: %s; prior text unchanged; revise correction or edit manually", rejected)
@@ -292,13 +362,17 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 			stage = "edit rejected"
 			detail = fmt.Sprintf("%s revision %d attempt %d: %s; unchanged candidate, review reserved", d.Kind, d.Revision, d.Used, rejected)
 		} else {
+			if in.whole && d.Text != "" && txt == d.Text && len(d.Review) != 0 {
+				d.State = "held"
+				return a.reviewVerdict(r, d, d.Kind+": unchanged candidate; prior verdict retained", nil)
+			}
 			newCandidate(d, txt)
 		}
 		d.State = "in review"
 		if e = a.checkpoint(r, stage, detail); e != nil {
 			return errors.New("Review reservation could not be saved")
 		}
-		if e = a.reviewCandidate(r, d, m, cues, ev); e != nil {
+		if e = a.reviewCandidate(r, d, m, cues, ev, direction); e != nil {
 			return e
 		}
 		// A locally rejected review is not feedback authorizing a rewrite.
@@ -312,9 +386,20 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 		}
 	}
 }
-func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence) error {
+func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, directions ...string) error {
 	d.Review, d.Findings = nil, nil
 	in := documentInput(*r, *d, cues, ev, m)
+	for _, direction := range directions {
+		if in.whole && direction != "" {
+			in.Context = append(in.Context, ContextNote{Path: "Operator correction directions", Text: direction})
+		}
+	}
+	if in.whole {
+		encoded, _ := json.Marshal([]any{in, d.Text})
+		if !a.analysisSafe(m, string(encoded)) {
+			return errors.New("unsafe review input")
+		}
+	}
 	v, u, e := m.Review(context.Background(), in, d.Text)
 	a.usage(*r, u)
 	for attempt := 1; e != nil; attempt++ {
@@ -346,6 +431,25 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 			return editorialFailure("Independent review", u, errors.New("unsafe model output"))
 		}
 	}
+	if in.whole {
+		for i := range v.Findings {
+			f := &v.Findings[i]
+			if protectedFinding(f.Code) {
+				switch f.Code {
+				case "mechanical", "mechanics":
+					f.Code = "mechanical"
+					f.Description = "Correct the required format or mechanical failure."
+				case "privacy", "spoiler", "boundary", "safety", "personal_info", "secret":
+					f.Description = "Remove private or unsafe material; retain only player-visible facts."
+				default:
+					f.Code = "boundary"
+					f.Description = "Correct the protected safety or format failure."
+				}
+				f.Citations = []Citation{}
+			}
+		}
+		encoded, _ = json.Marshal(v)
+	}
 	d.Review = encoded
 	d.Findings = []string{}
 	for _, f := range v.Findings {
@@ -369,8 +473,15 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 func (a *App) reviewVerdict(r *Run, d *Document, detail string, v *Review) error {
 	if v != nil {
 		review := EventReview{Kind: d.Kind, Revision: d.Revision, State: d.State, Highest: v.Verdict, Findings: []EventFinding{}}
+		data, _ := runData(*r)
 		for _, f := range v.Findings {
-			review.Findings = append(review.Findings, EventFinding{Severity: f.Severity, Code: f.Code, Description: f.Description})
+			if data.Analysis != nil {
+				// External progress/event feeds must not copy reviewer prose that
+				// may accidentally mention private research or dialogue.
+				review.Findings = append(review.Findings, EventFinding{Severity: f.Severity, Code: "editorial", Description: "See saved candidate review"})
+			} else {
+				review.Findings = append(review.Findings, EventFinding{Severity: f.Severity, Code: f.Code, Description: f.Description})
+			}
 		}
 		if finding := mechanicalFinding(*d, *r); finding != "" {
 			review.Highest = "major"
@@ -576,8 +687,16 @@ func (a *App) documentWork(r *Run, work string, action Action) error {
 			return e
 		}
 	}
-	if work == "review" {
-		return a.reviewCandidate(r, d, m, cues, ev)
+	if m.Verifier != nil && (data.Analysis == nil || !data.Analysis.Complete) {
+		return errors.New("Frozen verified evidence is required")
 	}
-	return a.writeAndReview(r, d, m, cues, ev, action.Reason)
+	if work == "review" {
+		e = a.reviewCandidate(r, d, m, cues, ev, action.Reason)
+	} else {
+		e = a.writeAndReview(r, d, m, cues, ev, action.Reason)
+	}
+	if e != nil {
+		return e
+	}
+	return a.rememberVerified(*r, m)
 }

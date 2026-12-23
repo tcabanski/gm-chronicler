@@ -246,7 +246,7 @@ func TestOutlineWorkflow(t *testing.T) {
 				var u UsageReceipt
 				if event.Stage == "model usage" && json.Unmarshal([]byte(event.Detail), &u) == nil && u.PromptVersion == outlineVersion {
 					count++
-					if u.Role != "writer" || u.PromptTokens == nil || *u.PromptTokens != 50 {
+					if u.Role != "planner" || u.PromptTokens == nil || *u.PromptTokens != 50 {
 						t.Error("wrong outline receipt")
 					}
 				}

@@ -289,7 +289,7 @@ func openApp(c Config) (*App, error) {
  CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY,run TEXT NOT NULL,body_hash TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS local_campaigns(id TEXT PRIMARY KEY,name TEXT NOT NULL COLLATE NOCASE UNIQUE,folder TEXT NOT NULL COLLATE NOCASE UNIQUE,body BLOB NOT NULL);
- CREATE TABLE IF NOT EXISTS model_versions(revision TEXT PRIMARY KEY,body BLOB NOT NULL,created TEXT NOT NULL);`)
+ CREATE TABLE IF NOT EXISTS model_versions(revision TEXT PRIMARY KEY,body BLOB NOT NULL,created TEXT NOT NULL);` + librarySchema)
 	if e != nil {
 		db.Close()
 		return nil, e
@@ -307,6 +307,22 @@ func openApp(c Config) (*App, error) {
 	for i := range runs {
 		r := &runs[i]
 		if r.Status == "running" || r.Status == "releasing" {
+			// Only the final verified-analysis checkpoint precedes every writer
+			// reservation. An interrupted call or any reserved document is not replayable.
+			if r.Status == "running" && len(r.Documents) == 0 && !unknownReceipt(*r) && !hasEffects(*r) && !r.Approved {
+				data, err := runData(*r)
+				if err == nil && data.Analysis != nil && data.Analysis.Complete {
+					models, modelErr := a.pinnedModelSettings(*r)
+					if cues, err := a.cues(*r); err == nil && modelErr == nil && models.Verifier != nil && finishedAnalysis(data, cues) {
+						r.Status, r.Reason = "ready", "Verified analysis saved; explicitly generate to continue with drafting"
+						if e = a.save(r, "checkpoint", r.Reason); e != nil {
+							db.Close()
+							return nil, e
+						}
+						continue
+					}
+				}
+			}
 			r.Status = "interrupted"
 			r.Reason = "Service stopped during work. Review checkpoint before continuing; uncertain requests are not repeated."
 			if e = a.save(r, "interrupted", r.Reason); e != nil {
@@ -508,6 +524,14 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/scan", a.scanHTTP)
 	mux.HandleFunc("POST /api/runs/{id}/action", a.actionHTTP)
 	mux.HandleFunc("GET /api/runs/{id}/documents/{kind}/pdf", a.pdfHTTP)
+	mux.HandleFunc("GET /api/library", a.libraryList)
+	mux.HandleFunc("POST /api/library", a.libraryUpload)
+	mux.HandleFunc("PUT /api/library", a.libraryUpdate)
+	mux.HandleFunc("GET /api/library/file", a.libraryFile)
+	mux.HandleFunc("GET /api/library/import", a.libraryImportPreview)
+	mux.HandleFunc("POST /api/library/import", a.libraryImport)
+	mux.HandleFunc("POST /api/library/share", a.libraryShare)
+	mux.HandleFunc("GET /api/runs/{id}/research", a.libraryRunResearch)
 	sub, _ := fs.Sub(assets, "web/dist")
 	mux.Handle("GET /", http.FileServerFS(sub))
 	return a.guard(mux)

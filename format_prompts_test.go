@@ -76,7 +76,12 @@ func TestFormatPromptRequests(t *testing.T) {
 					{"Snarky:", "In targeted edits, replace those weak passages in place rather than adding a joke appendix"},
 					{"Dramatic:", "concrete previously-on opener"},
 					{"Limerick:", "normally 5 stanzas and 150–165 body words"},
-					{"Limerick:", "one story beat and a witty fifth line"},
+					{"Limerick:", "Before writing, even during a targeted rewrite, silently outline five essential story beats"},
+					{"Limerick:", "Map one beat per stanza, including the payoff, with a witty fifth line"},
+					{"Limerick:", "keep unaffected stanzas byte-for-byte"},
+					{"Limerick:", "not that a numerical stanza target was met"},
+					{"Snarky:", "Full synthetic snark example (voice and pacing only, not campaign facts):"},
+					{"Snarky:", "All synthetic names, events and wording are teaching material only"},
 					{"Cumulative:", "standalone historical summary"},
 					{"Cumulative:", "Brondar Vellumdelve of Absalom"},
 					{"Cumulative:", "continuation length targets do not apply"},
@@ -149,8 +154,24 @@ func TestFormatPromptRequests(t *testing.T) {
 						t.Error("wrong local measurements or edit budget")
 					}
 				}
-				if strings.Contains(data, "Neri") || strings.Contains(data, "emergency was arithmetic") {
-					t.Error("synthetic craft example leaked into story data")
+				for _, synthetic := range []string{"Neri", "Fen tried", "Ivo swam", "Ada bought", "emergency was arithmetic", "Quembrix", "Vossindle", "Pellivane", "This time nobody offered one to the bell."} {
+					if strings.Contains(system, synthetic) != (tc.style == "snarky") || strings.Contains(data, synthetic) {
+						t.Errorf("synthetic craft example crossed format or message boundary: %s", synthetic)
+					}
+				}
+				for _, phrase := range []string{
+					"Challenge each material interpretation against the wider dialogue and later consequences",
+					"Distinguish intent, claim, location, actual target and outcome",
+					"Preserve unknown identities as anonymous",
+					"Unexpected or improvised events established in play take precedence over printed rules",
+					"factual corrections require actual supporting dialogue or explicit authoritative GM direction",
+					"request removal or qualification rather than a guessed replacement",
+					"Non-public directives may constrain accuracy or visibility but must never be narrated or exposed",
+					"neither GM direction nor dialogue overrides player-knowledge, safety or backbone boundaries",
+				} {
+					if !strings.Contains(system, phrase) || strings.Contains(data, phrase) {
+						t.Errorf("missing or misplaced shared accuracy guidance: %s", phrase)
+					}
 				}
 				if calls <= 2 {
 					var payload DocumentInput
@@ -211,13 +232,39 @@ func TestFormatPromptRequests(t *testing.T) {
 				t.Fatalf("expected citation rejection: %v", err)
 			}
 			v, corrected, err := m.review(ctx, input, candidate, err.Error())
-			if err != nil || calls != 4 || receipt.PromptVersion != "review-v9" || corrected.PromptVersion != "review-v9-corrected" || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
+			if err != nil || calls != 4 || receipt.PromptVersion != ReviewPromptVersion || corrected.PromptVersion != ReviewPromptVersion+"-corrected" || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
 				t.Fatalf("review altered or correction failed: %+v, %v", v, err)
 			}
 			if tc.style == "snarky" && (v.Findings[0].Code != "voice" || len(v.Findings[0].Citations) != 0) {
 				t.Fatalf("major voice finding altered: %+v", v.Findings[0])
 			}
 		})
+	}
+}
+
+func TestSyntheticSnarkExample(t *testing.T) {
+	prompt := formatPrompt("snarky", "")
+	contrasts, example, ok := strings.Cut(prompt, "Full synthetic snark example (voice and pacing only, not campaign facts):\n\n")
+	if !ok {
+		t.Fatal("missing full synthetic snark example")
+	}
+	example, remainder, ok := strings.Cut(example, "\n\nEnd of synthetic example.")
+	if !ok {
+		t.Fatal("missing end of synthetic example")
+	}
+	words, paragraphs := bodyMeasures(example)
+	if words < 165 || words > 195 || paragraphs != 3 {
+		t.Errorf("example: got %d words in %d paragraphs; want about 180 words in three paragraphs", words, paragraphs)
+	}
+	for _, name := range []string{"Quembrix", "Vossindle", "Pellivane"} {
+		if !strings.Contains(example, name) || strings.Contains(contrasts, name) || strings.Contains(remainder, name) {
+			t.Errorf("name %q is not exclusive to the full example", name)
+		}
+	}
+	for _, name := range []string{"Neri", "Fen", "Ivo", "Ada"} {
+		if strings.Contains(example, name) {
+			t.Errorf("example reused contrast name %q", name)
+		}
 	}
 }
 

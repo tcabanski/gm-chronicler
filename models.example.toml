@@ -1,81 +1,137 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Example only: replace placeholders with installation-allowlisted URLs and models.
-# Exact HTTPS chat/completions endpoints; no query strings or redirects.
+# Example only: replace placeholder models and URL with installation-allowlisted routes.
 allowed_endpoints = ["https://example.invalid/v1/chat/completions"]
-# Optional 9Router token-saver bypass (exact subset of allowed_endpoints; default empty).
-# nine_router_bypass_endpoints = ["https://router.example.invalid/v1/chat/completions"]
+# For 9Router, list the exact endpoint here to disable provider transcript reduction.
+# nine_router_bypass_endpoints = ["https://example.invalid/v1/chat/completions"]
 timeout_seconds = 240
 max_response_bytes = 2097152
-# Optional global fallback max_rewrites (0–5); default 2 (three reviewed drafts).
 # max_rewrites = 2
-# Maximum prior accepted chronicle context words (default 2000).
 # chronicle_context_words = 2000
-# Explicit initial chronicle bootstrap from played history (default false).
 # initialize_chronicle = false
-# All routes optionally support reasoning_effort = "low", "medium", "high".
-# Omit or set "" for the provider default. Set only for compatible models.
+# Whole-session mode is enabled by [verifier]. Remove it for legacy evidence mode.
+# Conservative byte budget; actual model contexts must support the configured limits.
+whole_input_bytes = 400000
 
 [evidence]
 endpoint = "https://example.invalid/v1/chat/completions"
-model = "evidence-model"
+model = "highest-analysis-model"
 credential_file = "/run/secrets/model_api_key"
 max_tokens = 16000
+context_tokens = 512000
+reasoning_effort = "high"
+
+[verifier]
+endpoint = "https://example.invalid/v1/chat/completions"
+model = "paidnew-verifier-model"
+credential_file = "/run/secrets/model_api_key"
+max_tokens = 16000
+context_tokens = 512000
+reasoning_effort = "high"
+
+[planner]
+endpoint = "https://example.invalid/v1/chat/completions"
+model = "highest-outline-model"
+credential_file = "/run/secrets/model_api_key"
+max_tokens = 4000
+context_tokens = 512000
+reasoning_effort = "high"
+
+# Explicit operator-directed corrections use this independent writer route;
+# ordinary automatic rewrites use the document's configured writer/escalation.
+[correction]
+endpoint = "https://example.invalid/v1/chat/completions"
+model = "highest-correction-model"
+credential_file = "/run/secrets/model_api_key"
+max_tokens = 16000
+context_tokens = 512000
+reasoning_effort = "high"
 
 [writer]
 endpoint = "https://example.invalid/v1/chat/completions"
-model = "writer-model"
+model = "paidnew-writer-model"
 # Alternatively use credential_env = "MODEL_API_KEY_FILE" (path in /run/secrets).
 credential_file = "/run/secrets/model_api_key"
 max_tokens = 16000
+context_tokens = 512000
+reasoning_effort = "high"
 
 [reviewer]
 endpoint = "https://example.invalid/v1/chat/completions"
-model = "independent-review-model"
+model = "highest-review-model"
 credential_file = "/run/secrets/model_api_key"
 max_tokens = 8000
+context_tokens = 512000
+reasoning_effort = "high"
 
-# Compiled prose rubrics are the defaults. Optional document prompts add writer
-# preferences only; they cannot override the format, evidence or safety rules.
-# Policies apply at the rewrite cap: accept_with_warnings (default; valid
-# editorial findings, including major ones, but never safety or mechanical failures),
-# hold, accept_minor (verified nonmaterial copy edits), accept_eligible (also
-# verified harmless style polish).
+# Full writers and reviewers must fit every turn; oversized requests fail closed.
+# Compiled prose rubrics are the defaults. Optional prompts cannot override
+# evidence, privacy, safety or format rules. Policies apply at the rewrite cap.
 [documents.full]
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
-
-# Optional escalation schedule, sticky from the specified rewrite (initial draft is 0).
-# Entries must be ordered, unique, inside the cap, and complete routes using the
-# same endpoint and credential reference as the original writer, distinct from reviewer.
-# [[documents.full.writer_escalation]]
-# from_rewrite = 2
-# [documents.full.writer_escalation.route]
-# endpoint = "https://example.invalid/v1/chat/completions"
-# model = "stronger-writer-model"
-# credential_file = "/run/secrets/model_api_key"
-# max_tokens = 16000
-# reasoning_effort = "high"
 
 [documents.variant]
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
 
-# Optional additional preferences for a specific variant:
-# [documents.snarky]
-# prompt = "Prefer British spelling."
+# Specific overrides inherit category settings. Escalation is sticky, uses the
+# same endpoint and credential reference, and starts at the numbered rewrite.
+[documents.limerick.writer]
+endpoint = "https://example.invalid/v1/chat/completions"
+model = "paidnew-writer-model"
+credential_file = "/run/secrets/model_api_key"
+max_tokens = 16000
+context_tokens = 512000
+reasoning_effort = "medium"
+
+[[documents.limerick.writer_escalation]]
+from_rewrite = 2
+[documents.limerick.writer_escalation.route]
+endpoint = "https://example.invalid/v1/chat/completions"
+model = "paidnew-writer-model"
+credential_file = "/run/secrets/model_api_key"
+max_tokens = 16000
+context_tokens = 512000
+reasoning_effort = "high"
 
 [documents.cumulative]
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
+[documents.cumulative.writer]
+endpoint = "https://example.invalid/v1/chat/completions"
+model = "paidnew-writer-model"
+credential_file = "/run/secrets/model_api_key"
+max_tokens = 16000
+context_tokens = 512000
+reasoning_effort = "medium"
+
+[[documents.cumulative.writer_escalation]]
+from_rewrite = 2
+[documents.cumulative.writer_escalation.route]
+endpoint = "https://example.invalid/v1/chat/completions"
+model = "paidnew-writer-model"
+credential_file = "/run/secrets/model_api_key"
+max_tokens = 16000
+context_tokens = 512000
+reasoning_effort = "high"
 
 [documents.teaser]
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
+[documents.teaser.writer]
+endpoint = "https://example.invalid/v1/chat/completions"
+model = "paidnew-writer-model"
+credential_file = "/run/secrets/model_api_key"
+max_tokens = 4000
+context_tokens = 512000
+reasoning_effort = "medium"
 
-# Category settings are inherited; exact kinds can override them. A specific
-# escalation list replaces the category list. Full writer/reviewer route overrides:
-# [documents.teaser.writer]
-# endpoint = "https://example.invalid/v1/chat/completions"
-# model = "writer-model"
-# credential_file = "/run/secrets/model_api_key"
-# max_tokens = 1000
+[[documents.teaser.writer_escalation]]
+from_rewrite = 2
+[documents.teaser.writer_escalation.route]
+endpoint = "https://example.invalid/v1/chat/completions"
+model = "paidnew-writer-model"
+credential_file = "/run/secrets/model_api_key"
+max_tokens = 4000
+context_tokens = 512000
+reasoning_effort = "high"

@@ -4,6 +4,7 @@ import {QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient}
 import {actionId, json, label, request, stamp, type Action, type Campaign, type Document, type Finding, type Highest, type LinkedSession, type Models, type Run, type Snapshot} from './api'
 import {ModelForm, modelForm} from './model-form'
 import {CampaignDirectory, Targets, useCampaigns} from './campaigns'
+import {ResearchTrace, SourceLibrary} from './library'
 import './style.css'
 
 const client = new QueryClient({defaultOptions: {queries: {retry: false, staleTime: 0}}})
@@ -65,8 +66,8 @@ function Activity({snapshot, open}: {snapshot: Snapshot; open: (id: string) => v
   })}</ol> : <Empty>No activity has been recorded.</Empty>
 }
 
-type View = 'morning' | 'sessions' | 'attention' | 'activity' | 'campaigns' | 'import' | 'models' | 'settings' | 'workbench'
-const navigation: {id: View; name: string}[] = [{id:'morning',name:'Morning report'},{id:'sessions',name:'Sessions'},{id:'attention',name:'Attention'},{id:'activity',name:'Activity'},{id:'campaigns',name:'Campaigns'},{id:'import',name:'Import recording'},{id:'models',name:'Models'},{id:'settings',name:'Settings'}]
+type View = 'morning' | 'sessions' | 'attention' | 'activity' | 'campaigns' | 'library' | 'import' | 'models' | 'settings' | 'workbench'
+const navigation: {id: View; name: string}[] = [{id:'morning',name:'Morning report'},{id:'sessions',name:'Sessions'},{id:'attention',name:'Attention'},{id:'activity',name:'Activity'},{id:'campaigns',name:'Campaigns'},{id:'library',name:'Source library'},{id:'import',name:'Import recording'},{id:'models',name:'Models'},{id:'settings',name:'Settings'}]
 function App() {
   const query = useQuery({queryKey: snapshotKey, queryFn: () => request<Snapshot>('/snapshot')})
   const qc = useQueryClient()
@@ -75,6 +76,7 @@ function App() {
   const [importCampaign, setImportCampaign] = useState<Campaign|null>(null)
   const [connection, setConnection] = useState<'connecting'|'live'|'stale'>('connecting')
   const [dirty, setDirty] = useState(false)
+  const [libraryBusy, setLibraryBusy] = useState(false)
   const heading = useRef<HTMLElement>(null)
   useEffect(() => {
     const sequence = qc.getQueryData<Snapshot>(snapshotKey)?.sequence ?? 0
@@ -95,6 +97,7 @@ function App() {
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
   const navigate = (next: View, id = '', campaign:Campaign|null = null) => {
+    if (libraryBusy) return
     if (next === view && (next !== 'workbench' || id === runId) && (next !== 'import' || campaign?.id === importCampaign?.id)) return
     if (dirty && !window.confirm('Discard unsaved changes and leave this page?')) return
     setDirty(false); setView(next); setRunId(id); setImportCampaign(campaign); requestAnimationFrame(() => heading.current?.focus())
@@ -108,7 +111,7 @@ function App() {
   const stale = query.isError || connection !== 'live'
   return <><a className="skip" href="#main">Skip to content</a><div className="shell">
     <aside><div className="masthead"><p className="eyebrow">Campaign operations</p><div className="brand">GM Chronicler</div><p className="muted">The session ledger</p></div>
-      <nav aria-label="Main navigation">{navigation.map(n => <button key={n.id} className={view === n.id ? 'active' : ''} aria-current={view === n.id ? 'page' : undefined} onClick={() => navigate(n.id)}>{n.name}{n.id === 'attention' && issues.length > 0 && <span className="count">{issues.length}</span>}</button>)}</nav>
+      <nav aria-label="Main navigation">{navigation.map(n => <button key={n.id} disabled={libraryBusy} className={view === n.id ? 'active' : ''} aria-current={view === n.id ? 'page' : undefined} onClick={() => navigate(n.id)}>{n.name}{n.id === 'attention' && issues.length > 0 && <span className="count">{issues.length}</span>}</button>)}</nav>
       <div className="sidebar-foot"><span className="eyebrow">Publication policy</span><p>Private imports never publish. Standalone campaigns release manually; managed scans follow Scheduler policy.</p></div>
     </aside>
     <main id="main" ref={heading} tabIndex={-1}>
@@ -127,7 +130,8 @@ function App() {
         {view === 'import' && <ImportForm key={importCampaign?.id ?? 'private'} initialCampaign={importCampaign} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} campaigns={()=>navigate('campaigns')} sessions={()=>navigate('sessions')}/>}
         {view === 'models' && <ModelsEditor csrf={snapshot.csrf} stale={stale} currentRevision={snapshot.modelsRevision} setDirty={setDirty}/>}
         {view === 'settings' && <><Heading eyebrow="Installation" title="Settings">Read-only installation status. Change installation settings on the server; model settings are edited in Models.</Heading><section className="panel"><h2>Installed configuration</h2><dl className="settings-grid"><div><dt>Nightly automation</dt><dd>{snapshot.scanConfigured === false ? 'Scan not configured (optional)' : snapshot.automation === undefined ? 'Not reported' : snapshot.automation ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Test mode</dt><dd>{snapshot.testMode === undefined ? 'Not reported' : snapshot.testMode ? 'Enabled — no external publication' : 'Disabled'}</dd></div><div><dt>Next scan</dt><dd>{nextScan(snapshot)}</dd></div><div><dt>Config location</dt><dd><code>/config/config.toml</code> <span className="muted">(default; active path not reported)</span></dd></div></dl></section></>}
-        {view === 'workbench' && (() => {const run = runs.find(r => r.id === runId); return run ? <Workbench key={run.id} run={run} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty}/> : <><Heading eyebrow="Workbench" title="Session not found"/><button onClick={() => navigate('sessions')}>Return to sessions</button></>})()}
+        {view === 'library' && <SourceLibrary csrf={snapshot.csrf} stale={stale} setDirty={setDirty} setNavigationBusy={setLibraryBusy}/>}
+      {view === 'workbench' && (() => {const run = runs.find(r => r.id === runId); return run ? <Workbench key={run.id} run={run} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty}/> : <><Heading eyebrow="Workbench" title="Session not found"/><button onClick={() => navigate('sessions')}>Return to sessions</button></>})()}
       </>}
     </main></div></>
 }
@@ -303,6 +307,7 @@ function Workbench({run, csrf, stale, testMode, setDirty}: {run: Run; csrf:strin
     {run.reason && <p className="notice">{run.reason}</p>}{conflict && <p className="notice" role="alert">This session changed while you were editing. Your text and mapping are preserved; copy anything you need before discarding to reload the latest version.</p>}
     {dirty && <div className="notice"><span>Unsaved changes</span><button disabled={mutation.isPending} onClick={discard}>Discard changes</button></div>}
     <ErrorNotice error={mutation.error}/>{mutation.isSuccess && <p role="status" className="muted">Action recorded. Check the updated session below.</p>}
+    <ResearchTrace runId={run.id} version={run.version}/>
     <section className="panel source-panel"><div className="source-intro"><div className="section-heading"><div><p className="eyebrow">01 / Source</p><h2>Recording & speaker mapping</h2></div></div><p className="muted">{subtitleSource ? `${run.source.format?.toUpperCase()} subtitles` : run.source?.recording || 'No recording name available'}{run.source?.cueCount != null && ` · ${run.source.cueCount} cues`}</p></div><div className="source-controls">
       <p className="muted">{run.standalone ? 'Speaker mapping uses the frozen campaign context.' : run.private ? 'Private imports never publish.' : 'Validated speaker identities can be mapped automatically for linked recordings. Only unresolved identities need manual mapping.'}</p>
       {voices.length ? <><p>{mappingLocked ? 'Speaker mapping is fixed for this edition.' : mappingSaved ? 'Speaker mapping is saved. No confirmation needed. You can correct it before drafting.' : mappingChanged ? allMapped ? 'Save your corrected mapping before drafting.' : 'Choose a distinct recorded track for each voice before saving.' : subtitleSource ? 'Confirm each subtitle speaker label. These are not verified recording identities.' : 'Confirm every transcript voice against a distinct Craig recording track before drafting.'}</p><div className="mapping">{voices.map(voice => <label key={voice}>{voice}<select aria-label={voice} value={values[voice] || ''} disabled={locked || mappingLocked} onChange={e => {const next = {...values}; if(e.target.value) next[voice] = e.target.value; else delete next[voice]; setMapping(voices.every(v => (next[v] || '') === (run.mapping?.[v] || '')) ? null : {version:mapping?.version ?? run.version,values:next})}}><option value="">{subtitleSource ? 'Choose subtitle speaker' : 'Choose recorded track'}</option>{tracks.map(t => <option key={t.id} value={t.id}>{t.name} ({t.id})</option>)}</select></label>)}</div><button disabled={locked || changed || mappingLocked || !allMapped || mappingSaved} onClick={() => act('map',{mapping:values})}>Save speaker mapping</button></> : <Empty>No transcript voices available.</Empty>}

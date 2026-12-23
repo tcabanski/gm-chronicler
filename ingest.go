@@ -57,10 +57,15 @@ type RunData struct {
 	DriveRevision    string           `json:"driveRevision"`
 	SourceHash       string           `json:"sourceHash"`
 	Context          string           `json:"context"`
+	CastContext      []ContextNote    `json:"castContext,omitempty"`
 	Aggregate        string           `json:"aggregate"`
 	AggregateHash    string           `json:"aggregateHash"`
 	Chronicle        *ChronicleBase   `json:"chronicle,omitempty"`
 	Evidence         json.RawMessage  `json:"evidence"`
+	Research         json.RawMessage  `json:"research,omitempty"`
+	Memory           json.RawMessage  `json:"memory,omitempty"`
+	Consulted        []ContextNote    `json:"consulted,omitempty"`
+	Analysis         *wholeAnalysis   `json:"analysis,omitempty"`
 	EvidenceRetryEnd int              `json:"evidenceRetryEnd,omitempty"`
 	Plan             json.RawMessage  `json:"plan"`
 	Next             json.RawMessage  `json:"next"`
@@ -423,7 +428,12 @@ func (a *App) vaultContext(data *RunData) error {
 		return e
 	}
 	var b strings.Builder
+	data.CastContext = nil
 	for _, n := range notes {
+		// All notes except history came from the explicit control allowlist above.
+		if filepath.Base(n.Path) != "Session Notes.md" {
+			data.CastContext = append(data.CastContext, n)
+		}
 		if filepath.Base(n.Path) == "Session Notes.md" {
 			// Preserve the exact aggregate base, including CRLF and BOM, for release.
 			raw, digest, err := snapshotReleaseFile(root, n.Path)
