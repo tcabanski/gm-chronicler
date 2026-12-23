@@ -155,6 +155,29 @@ func (a *App) prepareRelease(r *Run) error {
 		if d.Kind == "full" || d.Kind == "teaser" || d.State == "omitted" {
 			continue
 		}
+		if d.Kind == "campaign so far" && data.Chronicle != nil {
+			if _, err := chronicleMode(data, nil); err != nil {
+				m, err := a.pinnedModelSettings(*r)
+				if err != nil {
+					return err
+				}
+				if _, err := chronicleMode(data, m); err != nil {
+					return err
+				}
+			}
+			if data.Chronicle.Hash == "" && data.Chronicle.Text != "" || data.Chronicle.Hash != "" && data.Chronicle.Hash != hash([]byte(data.Chronicle.Text)) {
+				return errors.New("Frozen campaign chronicle hash mismatch")
+			}
+			text, err := assembleChronicle(data.Chronicle.Text, d.Text)
+			if err != nil {
+				return err
+			}
+			if !releasePath(data.Chronicle.Path) || filepath.Dir(data.Chronicle.Path) != base || !chronicleFilename(filepath.Base(data.Chronicle.Path)) {
+				return errors.New("Invalid frozen chronicle path")
+			}
+			extra[data.Chronicle.Path] = []byte(text)
+			continue
+		}
 		extra[filepath.Join(folder, d.Kind+".md")] = []byte(d.Text)
 	}
 	plan, e := PrepareRelease(a.cfg.Vault, r.ID, filepath.Join(folder, "Full.md"), filepath.Join(base, "Session Notes.md"), []byte(full.Text), extra)
@@ -166,8 +189,24 @@ func (a *App) prepareRelease(r *Run) error {
 			if f.BaseHash != data.AggregateHash {
 				return errors.New("Played aggregate changed during drafting; release held")
 			}
+		} else if data.Chronicle != nil && f.Path == data.Chronicle.Path {
+			if f.BaseHash != data.Chronicle.Hash {
+				return errors.New("Campaign chronicle changed during drafting; release held")
+			}
+			plan.ChroniclePath = f.Path
 		} else if f.BaseHash != "" {
 			return errors.New("A canonical target already exists; refusing overwrite")
+		}
+	}
+	if plan.ChroniclePath != "" {
+		root, err := openReleaseVault(plan.Vault)
+		if err != nil {
+			return err
+		}
+		err = checkRelease(root, plan, true, false)
+		root.Close()
+		if err != nil {
+			return errors.New("Campaign chronicle or canonical targets changed during drafting; release held")
 		}
 	}
 	data.Plan, _ = json.Marshal(plan)
@@ -414,7 +453,12 @@ func (a *App) pdfHTTP(w http.ResponseWriter, req *http.Request) {
 		problem(w, 404, "Document not found")
 		return
 	}
-	b, e := RenderPDF(d.Kind, d.Text)
+	text, e := publicationText(r, *d)
+	if e != nil {
+		problem(w, 422, "Document cannot be assembled for PDF")
+		return
+	}
+	b, e := RenderPDF(d.Kind, text)
 	if e != nil {
 		problem(w, 422, "Document cannot be rendered as PDF")
 		return

@@ -26,9 +26,10 @@ import (
 // ReleasePlan is the immutable, serializable snapshot to persist before asking
 // for approval. An empty BaseHash denotes a destination that did not exist.
 type ReleasePlan struct {
-	ID    string        `json:"id"`
-	Vault string        `json:"vault"`
-	Files []ReleaseFile `json:"files"`
+	ID            string        `json:"id"`
+	Vault         string        `json:"vault"`
+	Files         []ReleaseFile `json:"files"`
+	ChroniclePath string        `json:"chroniclePath,omitempty"`
 }
 
 type ReleaseFile struct {
@@ -166,6 +167,9 @@ func validateReleasePlan(plan ReleasePlan) error {
 		}
 		paths[f.Path] = true
 	}
+	if plan.ChroniclePath != "" && (!paths[plan.ChroniclePath] || !chronicleFilename(filepath.Base(plan.ChroniclePath))) {
+		return errors.New("invalid chronicle release path")
+	}
 	for path := range paths {
 		for parent := filepath.Dir(path); parent != "."; parent = filepath.Dir(parent) {
 			if paths[parent] {
@@ -184,10 +188,6 @@ func PrepareRelease(vault, id, fullPath, aggregatePath string, markdown []byte, 
 		return ReleasePlan{}, errors.New("invalid canonical release")
 	}
 	vault, err := filepath.Abs(vault)
-	if err != nil {
-		return ReleasePlan{}, err
-	}
-	vault, err = filepath.EvalSymlinks(vault)
 	if err != nil {
 		return ReleasePlan{}, err
 	}
@@ -293,6 +293,9 @@ func writeReleaseFile(root *os.Root, name, baseHash string, data []byte, mode os
 // Check the base snapshot before creating a journal, then allow exact desired
 // bytes only while rolling that journal forward or verifying completion.
 func checkRelease(root *os.Root, plan ReleasePlan, allowBase, allowDesired bool) error {
+	if err := checkChroniclePath(root, plan); err != nil {
+		return err
+	}
 	for _, f := range plan.Files {
 		_, current, err := snapshotReleaseFile(root, f.Path)
 		if err != nil {
@@ -413,6 +416,11 @@ func executeRelease(state *os.Root, name, journalHash string, journal releaseJou
 		return err
 	}
 	for _, f := range plan.Files {
+		if f.Path == plan.ChroniclePath {
+			if err := checkChroniclePath(root, plan); err != nil {
+				return err
+			}
+		}
 		parent, name, err := releaseParent(root, f.Path, true)
 		if err != nil {
 			return err

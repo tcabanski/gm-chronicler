@@ -59,6 +59,7 @@ type RunData struct {
 	Context          string           `json:"context"`
 	Aggregate        string           `json:"aggregate"`
 	AggregateHash    string           `json:"aggregateHash"`
+	Chronicle        *ChronicleBase   `json:"chronicle,omitempty"`
 	Evidence         json.RawMessage  `json:"evidence"`
 	EvidenceRetryEnd int              `json:"evidenceRetryEnd,omitempty"`
 	Plan             json.RawMessage  `json:"plan"`
@@ -395,11 +396,19 @@ func (a *App) vaultContext(data *RunData) error {
 	if e != nil {
 		return e
 	}
-	root, e := os.OpenRoot(a.cfg.Vault)
+	vault, e := filepath.Abs(a.cfg.Vault)
 	if e != nil {
-		return errors.New("Vault unavailable")
+		return e
+	}
+	root, e := openReleaseVault(vault)
+	if e != nil {
+		return errors.New("Vault unavailable or contains a symlink")
 	}
 	defer root.Close()
+	data.Chronicle, e = freezeChronicle(root, base)
+	if e != nil {
+		return e
+	}
 	var names []string
 	for _, n := range []string{"Cast.md", "Glossary.md", "Corrections.md", "Campaign Corrections.md", "Boundaries.md", "Player Boundaries.md", "Campaign Corrections and Player Boundaries.md", "Session Notes.md"} {
 		p := filepath.Join(base, n)
@@ -416,8 +425,14 @@ func (a *App) vaultContext(data *RunData) error {
 	var b strings.Builder
 	for _, n := range notes {
 		if filepath.Base(n.Path) == "Session Notes.md" {
-			data.Aggregate = n.Text
-			data.AggregateHash = hash([]byte(n.Text))
+			// Preserve the exact aggregate base, including CRLF and BOM, for release.
+			raw, digest, err := snapshotReleaseFile(root, n.Path)
+			normalized, textErr := sourceText(raw)
+			if err != nil || digest == "" || textErr != nil || normalized != n.Text || len(raw) > MaxContextBytes {
+				return errors.New("Session Notes.md changed while freezing context")
+			}
+			data.Aggregate, data.AggregateHash = string(raw), digest
+			n.Text = data.Aggregate
 		}
 		b.WriteString("\n--- " + filepath.Base(n.Path) + " ---\n")
 		b.WriteString(n.Text)

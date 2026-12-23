@@ -57,7 +57,7 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 					_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
 					if d.Input.Kind == "full" {
 						fullReviews++
-						modelResponse(w, fmt.Sprintf(`{"verdict":"major","findings":[{"severity":"major","code":%q,"description":"Finding %d","verified":false,"citations":[{"cue":1,"quote":"We leave."}]},{"severity":"minor","code":"grammar","description":"Copy edit","verified":true,"citations":[]}]}`, tc.code, fullReviews))
+						modelResponse(w, fmt.Sprintf(`{"verdict":"major","findings":[{"severity":"major","code":%q,"description":"Finding %d","verified":false,"citations":[{"cue":1,"quote":"We leave."}]},{"severity":"minor","code":"grammar","description":"Copy edit","verified":true,"citations":[]},{"severity":"suggestion","code":"style","description":"Optional wording","verified":true,"citations":[]}]}`, tc.code, fullReviews))
 					} else {
 						modelResponse(w, `{"verdict":"clean","findings":[]}`)
 					}
@@ -86,7 +86,7 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			d := findDoc(&r, "full")
-			if d.State != tc.state || d.Revision != tc.drafts || d.Used != tc.drafts-1 || fullReviews != tc.drafts || len(d.Findings) != 2 || eligibleException(*d) {
+			if d.State != tc.state || d.Revision != tc.drafts || d.Used != tc.drafts-1 || fullReviews != tc.drafts || len(d.Findings) != 3 || eligibleException(*d) {
 				t.Fatalf("unexpected cap result: %+v, reviews %d", d, fullReviews)
 			}
 			if allAccepted(r) != (tc.state == "accepted with warnings") || r.Approved || len(r.Receipts) != 0 || cleanEdition(r) {
@@ -128,7 +128,7 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 					if count == tc.drafts {
 						wantState = tc.state
 					}
-					if v.Revision != count || v.State != wantState || v.Highest != "major" || len(v.Findings) != 2 || v.Findings[0].Description != fmt.Sprintf("Finding %d", count) || v.Findings[1].Description != "Copy edit" || !strings.Contains(e.Detail, wantState) {
+					if v.Revision != count || v.State != wantState || v.Highest != "major" || len(v.Findings) != 3 || v.Findings[0].Severity != "major" || v.Findings[0].Description != fmt.Sprintf("Finding %d", count) || v.Findings[1].Severity != "minor" || v.Findings[1].Description != "Copy edit" || v.Findings[2].Severity != "suggestion" || v.Findings[2].Description != "Optional wording" || !strings.Contains(e.Detail, wantState) {
 						t.Fatalf("bad historical verdict: %+v", e)
 					}
 					encoded, _ := json.Marshal(e)
@@ -160,6 +160,100 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSuggestionEdition(t *testing.T) {
+	const suggestion = `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"Optional wording","verified":true,"citations":[]}]}`
+	writers, reviews := 0, 0
+	a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
+		var in struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			t.Error(err)
+			return
+		}
+		switch in.Model {
+		case "evidence":
+			var cues []SourceCue
+			_ = json.Unmarshal([]byte(in.Messages[1].Content), &cues)
+			modelResponse(w, validEvidenceJSON(cues))
+		case "writer":
+			writers++
+			var d DocumentInput
+			_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
+			switch {
+			case d.Style == "limerick":
+				modelResponse(w, "A\nB\nC\nD\nE")
+			case d.Kind == "teaser":
+				modelResponse(w, "Title\n\nBody")
+			default:
+				modelResponse(w, "Candidate")
+			}
+		case "reviewer":
+			reviews++
+			modelResponse(w, suggestion)
+		}
+	}, 1)
+	m, err := a.pinnedModels(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Documents = map[string]DocumentModels{"full": {AcceptancePolicy: "hold"}}
+	b, err := toml.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ModelRevision = hash(b)
+	if _, err := a.db.Exec(`INSERT INTO model_versions VALUES(?,?,?)`, r.ModelRevision, b, stamp()); err != nil {
+		t.Fatal(err)
+	}
+	r.Status = "ready"
+	if err := a.generate(&r); err != nil {
+		t.Fatal(err)
+	}
+	if !allAccepted(r) || !cleanEdition(r) || writers != 5 || reviews != 5 || r.Approved || len(r.Receipts) != 0 {
+		t.Fatal("suggestions blocked or changed edition workflow", writers, reviews, r.Documents)
+	}
+	for _, d := range r.Documents {
+		if d.State != "accepted" || d.Used != 0 || d.Revision != 1 || string(d.Review) != suggestion || len(d.Findings) != 1 || d.Findings[0] != "suggestion / style: Optional wording" {
+			t.Fatal("suggestions not preserved or consumed a rewrite", d)
+		}
+	}
+	events, err := a.events(0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdicts := 0
+	for _, e := range events {
+		if v := e.Review; v != nil {
+			verdicts++
+			if v.Highest != "suggestion" || v.State != "accepted" || len(v.Findings) != 1 || v.Findings[0] != (EventFinding{Severity: "suggestion", Code: "style", Description: "Optional wording"}) {
+				t.Fatal("advisory activity lost", v)
+			}
+		}
+	}
+	if verdicts != 5 {
+		t.Fatal("missing verdicts", verdicts)
+	}
+	limerick := findDoc(&r, "limerick")
+	newCandidate(limerick, "Invalid stanza")
+	limerick.State = "in review"
+	if err := a.documentWork(&r, "review", Action{Kind: "limerick", Revision: limerick.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if limerick.State != "held" || len(limerick.Findings) != 2 || cleanEdition(r) {
+		t.Fatal("suggestion bypassed mechanical finding", limerick)
+	}
+	events, err = a.events(0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := events[len(events)-1].Review
+	if v == nil || v.Highest != "major" || len(v.Findings) != 2 || v.Findings[0].Severity != "suggestion" || v.Findings[1].Code != "mechanical" {
+		t.Fatal("missing mixed mechanical activity", v)
 	}
 }
 
@@ -352,7 +446,12 @@ func TestWarningHardGates(t *testing.T) {
 			t.Error("accepted mechanical failure", code)
 		}
 		d.Kind = "full"
-		for _, invalid := range []string{"", `{}`, `{"verdict":"clean","findings":[]}`} {
+		for _, invalid := range []string{
+			"", `{}`, `{"verdict":"clean","findings":[]}`,
+			`{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"Optional wording","verified":true,"citations":[]}]}`,
+			`{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"Unverified","verified":false,"citations":[]}]}`,
+			`{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"factual","description":"Actual defect","verified":true,"citations":[]}]}`,
+		} {
 			d.Review = json.RawMessage(invalid)
 			if autoAccept(d, "accept_with_warnings") {
 				t.Error("accepted missing or malformed review", invalid)

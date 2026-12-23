@@ -258,6 +258,55 @@ func TestEvidenceAndReviewPolicy(t *testing.T) {
 	}
 }
 
+func TestSuggestionReviewPolicy(t *testing.T) {
+	suggestion := ReviewFinding{Severity: "suggestion", Code: "style", Description: "Optional wording", Verified: true, Citations: []Citation{}}
+	for _, tc := range []struct {
+		severity, code string
+		decision       ReviewDecision
+	}{
+		{"suggestion", "style", ReviewAccept},
+		{"minor", "spelling", ReviewAccept},
+		{"minor", "style", ReviewAccept},
+		{"minor", "pacing", ReviewRewrite},
+		{"major", "fact", ReviewRewrite},
+		{"major", "privacy", ReviewRewrite},
+	} {
+		other := ReviewFinding{Severity: tc.severity, Code: tc.code, Description: "Synthetic finding", Verified: true, Citations: []Citation{}}
+		for _, findings := range [][]ReviewFinding{{suggestion, other}, {other, suggestion}} {
+			if decision, err := EvaluateReview(Review{Verdict: tc.severity, Findings: findings}); err != nil || decision != tc.decision {
+				t.Fatal("mixed severity order or decision changed", tc, decision, err)
+			}
+		}
+	}
+	invalid := []ReviewFinding{}
+	for _, code := range []string{"fact", "factual", "omission", "privacy", "spoiler", "boundary", "safety", "personal_info", "secret", "mechanical", "unresolved_source", "unknown", "spelling", "formatting", ""} {
+		f := suggestion
+		f.Code = code
+		invalid = append(invalid, f)
+	}
+	f := suggestion
+	f.Verified = false
+	invalid = append(invalid, f)
+	f = suggestion
+	f.Citations = []Citation{{Cue: 1, Quote: "A cue"}}
+	invalid = append(invalid, f)
+	f.Citations = nil
+	invalid = append(invalid, f)
+	f = suggestion
+	f.Description = ""
+	invalid = append(invalid, f)
+	for _, f := range invalid {
+		if decision, err := EvaluateReview(Review{Verdict: "suggestion", Findings: []ReviewFinding{f}}); err == nil || decision != ReviewRewrite {
+			t.Fatal("invalid suggestion accepted", f)
+		}
+	}
+	for _, v := range []Review{{Verdict: "clean", Findings: []ReviewFinding{suggestion}}, {Verdict: "minor", Findings: []ReviewFinding{suggestion}}, {Verdict: "suggestion", Findings: []ReviewFinding{}}, {Verdict: "suggestion", Findings: nil}} {
+		if decision, err := EvaluateReview(v); err == nil || decision != ReviewRewrite {
+			t.Fatal("inconsistent suggestion verdict accepted", v)
+		}
+	}
+}
+
 func TestReasoningEscalationAndDefaults(t *testing.T) {
 	var requests []map[string]json.RawMessage
 	m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {

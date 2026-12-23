@@ -8,6 +8,10 @@ timeout_seconds = 240
 max_response_bytes = 2097152
 # Optional global fallback max_rewrites (0–5); default 2 (three reviewed drafts).
 # max_rewrites = 2
+# Maximum prior accepted chronicle context words (default 2000).
+# chronicle_context_words = 2000
+# Explicit initial chronicle bootstrap from played history (default false).
+# initialize_chronicle = false
 # All routes optionally support reasoning_effort = "low", "medium", "high".
 # Omit or set "" for the provider default. Set only for compatible models.
 
@@ -16,7 +20,6 @@ endpoint = "https://example.invalid/v1/chat/completions"
 model = "evidence-model"
 credential_file = "/run/secrets/model_api_key"
 max_tokens = 16000
-prompt = "Preserve meaningful gameplay outcomes and explicitly unresolved events."
 
 [writer]
 endpoint = "https://example.invalid/v1/chat/completions"
@@ -24,16 +27,15 @@ model = "writer-model"
 # Alternatively use credential_env = "MODEL_API_KEY_FILE" (path in /run/secrets).
 credential_file = "/run/secrets/model_api_key"
 max_tokens = 16000
-prompt = "Favor specific, readable language over generic fantasy adjectives."
 
 [reviewer]
 endpoint = "https://example.invalid/v1/chat/completions"
 model = "independent-review-model"
 credential_file = "/run/secrets/model_api_key"
 max_tokens = 8000
-prompt = "Check the final events carefully."
 
-# Document prompts are writer style preferences, not changes to review or safety rules.
+# Compiled prose rubrics are the defaults. Optional document prompts add writer
+# preferences only; they cannot override the format, evidence or safety rules.
 # Policies apply at the rewrite cap: accept_with_warnings (default; valid
 # editorial findings, including major ones, but never safety or mechanical failures),
 # hold, accept_minor (verified nonmaterial copy edits), accept_eligible (also
@@ -41,7 +43,6 @@ prompt = "Check the final events carefully."
 [documents.full]
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
-prompt = "Use evocative scene headings and a coherent account of the party's choices and consequences."
 
 # Optional escalation schedule, sticky from the specified rewrite (initial draft is 0).
 # Entries must be ordered, unique, inside the cap, and complete routes using the
@@ -59,24 +60,17 @@ prompt = "Use evocative scene headings and a coherent account of the party's cho
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
 
-[documents.snarky]
-prompt = "Use dry, affectionate humor specific to this party's actual misadventures."
-
-[documents.limerick]
-prompt = "Aim for natural AABBA rhyme, lively rhythm and a satisfying fifth-line punchline."
-
-[documents.dramatic]
-prompt = "Build tension through the real scene transitions and consequences."
+# Optional additional preferences for a specific variant:
+# [documents.snarky]
+# prompt = "Prefer British spelling."
 
 [documents.cumulative]
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
-prompt = "Keep a coherent, navigable history of played arcs and unresolved threads."
 
 [documents.teaser]
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
-prompt = "Write one memorable title and a brief invitation grounded only in known player-facing stakes."
 
 # Category settings are inherited; exact kinds can override them. A specific
 # escalation list replaces the category list. Full writer/reviewer route overrides:
@@ -85,4 +79,3 @@ prompt = "Write one memorable title and a brief invitation grounded only in know
 # model = "writer-model"
 # credential_file = "/run/secrets/model_api_key"
 # max_tokens = 1000
-# prompt = "Keep it brief."

@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+func TestChronicleWindow(t *testing.T) {
+	history := "Arannis rescued the envoy.\r\n\r\n" + strings.Repeat("Unrelated travel. ", 60) + "\r\n\r\nRecent companions crossed the bridge.\r\n\r\nThey reached the gate."
+	prior, older := chronicleWindow(history, "The party met Arannis again.", 30)
+	if prior != "Recent companions crossed the bridge.\n\nThey reached the gate." || older != "Arannis rescued the envoy." || chronicleWords(prior+"\n\n"+older) > 30 {
+		t.Fatal(prior, older)
+	}
+	if prior, older := chronicleWindow(history, "Arannis", 200); len(chronicleParagraphs(prior)) != 4 || older != "" {
+		t.Fatal("short history not retained")
+	}
+	if prior, older := chronicleWindow("A whole paragraph.\n\n"+strings.Repeat("long ", 50), "None", 10); prior != "" || older != "" {
+		t.Fatal("oversized paragraph truncated", prior, older)
+	}
+}
+
+func TestChronicleLargeWindow(t *testing.T) {
+	const older = "# Arannis envoy\n\n# Bellara debt"
+	const tail = "# Final gate\n\nLatest paragraph."
+	history := older + "\n\n" + strings.Repeat("travel\n\n", 12000) + tail
+	prior, relevant := chronicleWindow(history, "Arannis met Bellara.", 10000)
+	if prior != strings.Repeat("travel\n\n", 9992)+tail || relevant != older || chronicleWords(prior)+chronicleWords(relevant) != 10000 {
+		t.Fatal("large window lost tail, older matches or heading budget")
+	}
+	for _, tc := range []struct{ history, prior, older string }{
+		{"Arannis returned.\n\n# " + strings.Repeat("word ", 11), "", ""},
+		{"Arannis returned.\n\n# " + strings.Repeat("word ", 10), "# " + strings.Repeat("word ", 10), ""},
+		{"Arannis rescued envoy.\n\n" + strings.Repeat("travel ", 20) + "\n\nLatest paragraph.", "Latest paragraph.", ""},
+		{"# " + strings.Repeat("heading ", 10) + "\n\nLatest paragraph.", "Latest paragraph.", ""},
+	} {
+		if prior, relevant := chronicleWindow(tc.history, "Arannis", 10); prior != tc.prior || relevant != tc.older {
+			t.Errorf("unexpected window: %q, %q", prior, relevant)
+		}
+	}
+}
+
+func TestChronicleAssembly(t *testing.T) {
+	base := "A short tale.\r\n"
+	if text, err := assembleChronicle(base, "A new chapter."); err != nil || text != base+"\r\nA new chapter." {
+		t.Fatal("CRLF prefix changed", text, err)
+	}
+	if _, err := assembleChronicle(base, "A short tale.\n\nA new chapter."); err == nil {
+		t.Fatal("accepted repeated complete history")
+	}
+	marker := "<!-- gm-chronicler:" + hash([]byte("synthetic")) + " -->"
+	if _, err := assembleChronicle(base, marker+"\nPassage"); err == nil {
+		t.Fatal("accepted internal marker in passage")
+	}
+	if text := visibleHistory(marker + "\nOld"); strings.Contains(text, "gm-chronicler") || !strings.Contains(text, "Old") {
+		t.Fatal("internal marker visible", text)
+	}
+}
+
+func TestChronicleConfigAndModes(t *testing.T) {
+	m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected model call") })
+	if m.chronicleContextWords() != 2000 || m.InitializeChronicle {
+		t.Fatal("incorrect defaults")
+	}
+	for _, n := range []int{0, -1, 99, 10001} {
+		m.ChronicleContextWords = &n
+		if m.Validate() == nil {
+			t.Fatal("accepted bad limit", n)
+		}
+	}
+	if err := toml.Unmarshal([]byte("chronicle_context_words = 500\ninitialize_chronicle = true"), m); err != nil || m.Validate() != nil || m.chronicleContextWords() != 500 || !m.InitializeChronicle {
+		t.Fatal("config not decoded", err)
+	}
+	data := RunData{Chronicle: &ChronicleBase{Path: chronicleName}}
+	if mode, err := chronicleMode(data, m); mode != "initial" || err != nil {
+		t.Fatal(mode, err)
+	}
+	data.Aggregate = "Earlier accepted session."
+	if _, err := chronicleMode(data, &Models{}); err == nil {
+		t.Fatal("silently initialized established aggregate")
+	}
+	if mode, err := chronicleMode(data, m); mode != "bootstrap" || err != nil {
+		t.Fatal(mode, err)
+	}
+	data.Chronicle.Text = "Established chronicle."
+	if mode, err := chronicleMode(data, m); mode != "continuation" || err != nil {
+		t.Fatal("bootstrap overwrote history", mode, err)
+	}
+}
+
+func TestChronicleRootDiscovery(t *testing.T) {
+	vault := t.TempDir()
+	root, err := os.OpenRoot(vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	base := "Campaign"
+	frozen, err := freezeChronicle(root, base)
+	if err != nil || frozen.Path != filepath.Join(base, chronicleName) || frozen.Hash != "" {
+		t.Fatal(frozen, err)
+	}
+	if err := root.Mkdir(base, 0755); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(base, "Synthetic "+chronicleName)
+	old := "Old tale.\r\n\r\nEarlier ending.\r\n"
+	if err := root.WriteFile(name, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	frozen, err = freezeChronicle(root, base)
+	if err != nil || frozen.Path != name || frozen.Text != old || frozen.Hash != hash([]byte(old)) {
+		t.Fatal(frozen, err)
+	}
+	if err := root.WriteFile(filepath.Join(base, chronicleName), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := freezeChronicle(root, base); err == nil {
+		t.Fatal("accepted ambiguous chronicle")
+	}
+	if err := root.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Remove(filepath.Join(base, chronicleName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink(filepath.Join(t.TempDir(), "outside.md"), name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := freezeChronicle(root, base); err == nil {
+		t.Fatal("accepted dangling symlink")
+	}
+	if err := root.Symlink(base, "alias"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"alias", "../outside"} {
+		if _, err := freezeChronicle(root, path); err == nil {
+			t.Fatal("accepted unsafe path", path)
+		}
+	}
+}
+
+func TestChronicleModelInputs(t *testing.T) {
+	const passage = "Arannis opened the gate."
+	const old = "Arannis rescued the envoy.\n\n" + "The companions travelled."
+	const aggregate = "AGGREGATE_ONLY"
+	const private = "PRIVATE_BOUNDARIES"
+	r := Run{Number: 3, Documents: []Document{{Kind: "full", Text: passage, State: "accepted"}}}
+	data := RunData{Chronicle: &ChronicleBase{Text: old}, Aggregate: aggregate, AggregateHash: hash([]byte(aggregate)), Context: private + "\n--- Session Notes.md ---\n" + aggregate, Cast: []CastMember{{CharacterName: "Synthetic Hero"}}}
+	setData(&r, data)
+	d := Document{Kind: "campaign so far", Text: "Manual passage", Review: json.RawMessage(`{"verdict":"major","findings":[{"severity":"major","code":"privacy","description":"PRIVATE_REVIEW_DESCRIPTION","verified":true,"citations":[{"cue":1,"quote":"PRIVATE_CUE"}]}]}`)}
+	cues := []SourceCue{{Number: 1, Text: "PRIVATE_CUE"}}
+	ev := []Evidence{{Facts: []EvidenceFact{{Fact: "PRIVATE_EVIDENCE"}}}}
+	calls := 0
+	m := modelFixture(t, func(w http.ResponseWriter, req *http.Request) {
+		calls++
+		var in struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			t.Error(err)
+			return
+		}
+		prompt, payload := in.Messages[0].Content, in.Messages[1].Content
+		if !strings.Contains(prompt, "ONLY the new passage") || strings.Contains(payload, aggregate) || !strings.Contains(payload, "Arannis rescued the envoy") || !strings.Contains(payload, passage) {
+			t.Error("wrong continuation input", payload)
+		}
+		if in.Model == "writer" {
+			if strings.Contains(payload, "PRIVATE_") || strings.Contains(payload, "Synthetic Hero") {
+				t.Error("writer private context", payload)
+			}
+			modelResponse(w, "New passage")
+		} else {
+			for _, want := range []string{private, "PRIVATE_CUE", "PRIVATE_EVIDENCE", "Synthetic Hero", "Manual passage"} {
+				if !strings.Contains(payload, want) {
+					t.Error("review missing", want)
+				}
+			}
+			modelResponse(w, `{"verdict":"clean","findings":[]}`)
+		}
+	})
+	input := documentInput(r, d, cues, ev, m)
+	if _, _, err := m.Write(context.Background(), input); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.Review(context.Background(), input, d.Text); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatal("extra model calls", calls)
+	}
+	data.Chronicle.Text = ""
+	setData(&r, data)
+	m.InitializeChronicle = true
+	input = documentInput(r, d, cues, ev, m)
+	if input.ChronicleMode != "bootstrap" || input.Prior != aggregate || input.PriorRelevant != "" {
+		t.Fatal("wrong bootstrap seed", input)
+	}
+}
+
+func TestChronicleEditionPromptsAndGrowth(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, marker string
+		base               *ChronicleBase
+		aggregate          string
+		bounded            bool
+	}{
+		{"bootstrap", "bootstrap", "Explicit initial chronicle bootstrap", &ChronicleBase{}, "Played history.", false},
+		{"legacy", "", "standalone historical summary", nil, "Played history.", false},
+		{"legacy without history", "", "standalone historical summary", nil, "", false},
+		{"continuation", "continuation", "ONLY the new passage", &ChronicleBase{Text: "Played history."}, "", true},
+		{"initial", "initial", "no prior played history", &ChronicleBase{}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const full = "Accepted current recap."
+			r := Run{Number: 3, Documents: []Document{{Kind: "full", Text: full, State: "accepted"}}}
+			setData(&r, RunData{Chronicle: tc.base, Aggregate: tc.aggregate})
+			d := Document{Kind: "campaign so far", Text: strings.Repeat("word ", 300) + "end.", Used: 1}
+			candidate := strings.Replace(d.Text, "end.", "new end.", 1)
+			m := modelFixture(t, func(w http.ResponseWriter, req *http.Request) {
+				var in struct {
+					Model    string
+					Messages []struct{ Content string }
+				}
+				if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+					t.Error(err)
+					return
+				}
+				prompt, payload := in.Messages[0].Content, in.Messages[1].Content
+				if !strings.Contains(prompt, tc.marker) || strings.Contains(prompt, "100–175 body words") != tc.bounded || strings.Contains(prompt, "up to 300") != tc.bounded || strings.Contains(prompt, "no prior played history") != (tc.mode == "initial") || strings.Contains(prompt, "ONLY the new passage") != (tc.mode == "continuation") {
+					t.Error("wrong edition rubric", prompt)
+				}
+				if !strings.Contains(payload, full) || (tc.aggregate != "" && !strings.Contains(payload, tc.aggregate)) {
+					t.Error("missing historical or current source", payload)
+				}
+				if in.Model == "writer" {
+					modelResponse(w, `{"edits":[{"before":"end.","after":"new end."}]}`)
+				} else {
+					modelResponse(w, `{"verdict":"clean","findings":[]}`)
+				}
+			})
+			m.InitializeChronicle = true
+			input := documentInput(r, d, nil, nil, m)
+			if input.ChronicleMode != tc.mode || (tc.mode != "continuation" && input.Prior != tc.aggregate) {
+				t.Fatal("wrong edition input", input)
+			}
+			got, _, err := m.Write(context.Background(), input)
+			if tc.bounded {
+				if _, ok := err.(rejectedEdit); !ok || got != "" {
+					t.Fatal("continuation growth not rejected", err)
+				}
+			} else if err != nil || got != candidate {
+				t.Fatal("historical edit rejected", err)
+			}
+			if _, _, err := m.Review(context.Background(), input, candidate); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestChronicleMissingHistoryHoldsOnlyOptional(t *testing.T) {
+	var cumulativeCalls int
+	a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
+		var in struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			t.Error(err)
+			return
+		}
+		switch in.Model {
+		case "evidence":
+			var cues []SourceCue
+			_ = json.Unmarshal([]byte(in.Messages[1].Content), &cues)
+			modelResponse(w, validEvidenceJSON(cues))
+		case "writer":
+			var d DocumentInput
+			_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
+			switch {
+			case d.Kind == "cumulative":
+				cumulativeCalls++
+			case d.Style == "limerick":
+				modelResponse(w, "One\nTwo\nThree\nFour\nFive")
+			case d.Kind == "teaser":
+				modelResponse(w, "Title\n\nInvitation")
+			default:
+				modelResponse(w, "Synthetic candidate")
+			}
+		case "reviewer":
+			modelResponse(w, `{"verdict":"clean","findings":[]}`)
+		}
+	}, 1)
+	data, _ := runData(r)
+	data.Chronicle = &ChronicleBase{Path: chronicleName}
+	data.Aggregate = "Established history."
+	data.AggregateHash = hash([]byte(data.Aggregate))
+	setData(&r, data)
+	r.Status = "ready"
+	if err := a.generate(&r); err != nil {
+		t.Fatal(err)
+	}
+	d := findDoc(&r, "campaign so far")
+	if d == nil || d.State != "held" || len(d.Findings) != 1 || !strings.Contains(d.Findings[0], "initialize_chronicle") || cumulativeCalls != 0 || !accepted(*findDoc(&r, "teaser")) {
+		t.Fatal("missing chronicle prevented sibling work or called writer", d, cumulativeCalls)
+	}
+}
+
+func TestChronicleInitialAndLegacyRelease(t *testing.T) {
+	for _, mode := range []string{"initial", "bootstrap", "hold", "omitted", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			a, r := standalonePublicationFixture(t, "")
+			data, _ := runData(r)
+			base, _ := campaignPath(data.Settings.ObsidianFolder)
+			dir := filepath.Join(a.cfg.Vault, base)
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			rootPath := filepath.Join(dir, chronicleName)
+			if mode != "initial" {
+				if err := os.WriteFile(filepath.Join(dir, "Session Notes.md"), []byte("Earlier aggregate.\r\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "legacy" {
+				if err := os.WriteFile(rootPath, []byte("Legacy root history."), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := a.vaultContext(&data); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "legacy" {
+				data.Chronicle = nil
+			}
+			if mode == "bootstrap" {
+				m, err := a.pinnedModelSettings(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.InitializeChronicle = true
+				b, err := toml.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.ModelRevision = hash(b)
+				if _, err := a.db.Exec(`INSERT INTO model_versions VALUES(?,?,?)`, r.ModelRevision, b, stamp()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setData(&r, data)
+			d := Document{Kind: "campaign so far", State: "accepted", Text: "New edition."}
+			if mode == "omitted" {
+				d.State = "omitted"
+			}
+			r.Documents = append(r.Documents, d)
+			err := a.prepareRelease(&r)
+			if mode == "hold" {
+				if err == nil || !strings.Contains(err.Error(), "initialize_chronicle") {
+					t.Fatal("bootstrap not held", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, _ = runData(r)
+			var plan ReleasePlan
+			if err := json.Unmarshal(data.Plan, &plan); err != nil {
+				t.Fatal(err)
+			}
+			if err := PublishRelease(a.cfg.State, plan); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(rootPath)
+			switch mode {
+			case "legacy":
+				if err != nil || string(b) != "Legacy root history." {
+					t.Fatal("legacy run replaced root", err)
+				}
+			case "omitted":
+				if !os.IsNotExist(err) {
+					t.Fatal("omitted chronicle released", err)
+				}
+			default:
+				if err != nil || string(b) != d.Text {
+					t.Fatal("missing root edition", err)
+				}
+			}
+		})
+	}
+}
+
+func TestChroniclePublication(t *testing.T) {
+	a, r := standalonePublicationFixture(t, "")
+	data, _ := runData(r)
+	base, _ := campaignPath(data.Settings.ObsidianFolder)
+	path := filepath.Join(a.cfg.Vault, base, "Synthetic "+chronicleName)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	old := strings.Repeat("The earlier adventure continued.\r\n\r\n", 80)
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.vaultContext(&data); err != nil {
+		t.Fatal(err)
+	}
+	setData(&r, data)
+	d := Document{Kind: "campaign so far", State: "accepted", Text: "Edited new passage.", Revision: 2}
+	r.Documents = append(r.Documents, d)
+	if err := a.save(&r, "review", "synthetic manual passage"); err != nil {
+		t.Fatal(err)
+	}
+	want := old + d.Text
+	if text, err := publicationText(r, d); err != nil || text != want {
+		t.Fatal("assembled wrong edition", err)
+	}
+	attachments, err := releaseAttachments(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range attachments {
+		if f.Filename == "campaign-so-far.pdf" {
+			found = true
+			if bytes.Count(f.Bytes, []byte("/Type /Page\n")) < 2 {
+				t.Fatal("attachment missing history")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("chronicle attachment missing")
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.SetPathValue("id", r.ID)
+	req.SetPathValue("kind", d.Kind)
+	w := httptest.NewRecorder()
+	a.pdfHTTP(w, req)
+	if w.Code != 200 || bytes.Count(w.Body.Bytes(), []byte("/Type /Page\n")) < 2 {
+		t.Fatal("download missing history", w.Code)
+	}
+	if err := a.prepareRelease(&r); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = runData(r)
+	var plan ReleasePlan
+	if err := json.Unmarshal(data.Plan, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if plan.ChroniclePath != data.Chronicle.Path {
+		t.Fatal("wrong root target", plan.ChroniclePath)
+	}
+	if err := os.WriteFile(path, []byte(old+"External update"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishRelease(a.cfg.State, plan); err == nil {
+		t.Fatal("overwrote changed chronicle")
+	}
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(filepath.Dir(path), chronicleName)
+	if err := os.WriteFile(alias, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishRelease(a.cfg.State, plan); err == nil {
+		t.Fatal("published ambiguous target")
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, publish := range []func() error{func() error { return PublishRelease(a.cfg.State, plan) }, func() error { return RecoverRelease(a.cfg.State, r.ID) }, func() error { return VerifyRelease(plan) }} {
+		if err := publish(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != want {
+		t.Fatal("lost or duplicated frozen bytes", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "Session 2", d.Kind+".md")); !os.IsNotExist(err) {
+		t.Fatal("wrote per-session chronicle")
+	}
+	if err := a.vaultContext(&data); err != nil {
+		t.Fatal(err)
+	}
+	setData(&r, data)
+	if err := a.prepareRelease(&r); err == nil || !strings.Contains(err.Error(), "canonical target already exists") {
+		t.Fatal("duplicate session allowed with fresh base", err)
+	}
+}

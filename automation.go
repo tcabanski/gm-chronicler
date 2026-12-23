@@ -190,15 +190,23 @@ func cleanEdition(r Run) bool {
 	}
 	for _, kind := range kinds {
 		d := findDoc(&r, kind)
-		if d == nil || d.State != "accepted" || len(d.Findings) != 0 {
+		if d == nil || d.State != "accepted" {
 			return false
 		}
 		var review Review
-		if json.Unmarshal(d.Review, &review) != nil || review.Verdict != "clean" || len(review.Findings) != 0 {
+		if strictJSON(string(d.Review), &review) != nil || (review.Verdict != "clean" && review.Verdict != "suggestion") || len(review.Findings) != len(d.Findings) {
 			return false
 		}
 		if decision, err := EvaluateReview(review); err != nil || decision != ReviewAccept {
 			return false
+		}
+		if review.Verdict == "suggestion" && mechanicalFinding(*d) != "" {
+			return false
+		}
+		for i, f := range review.Findings {
+			if d.Findings[i] != f.Severity+" / "+f.Code+": "+f.Description {
+				return false
+			}
 		}
 	}
 	return true

@@ -43,6 +43,17 @@ func validateModelText(b []byte, c Config) error {
 	return nil
 }
 func (a *App) pinnedModels(r Run) (*Models, error) {
+	m, err := a.pinnedModelSettings(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.CheckCredentials(); err != nil {
+		return nil, errors.New("Model credential reference unavailable")
+	}
+	return m, nil
+}
+
+func (a *App) pinnedModelSettings(r Run) (*Models, error) {
 	var b []byte
 	if e := a.db.QueryRow(`SELECT body FROM model_versions WHERE revision=?`, r.ModelRevision).Scan(&b); e != nil {
 		return nil, errors.New("Pinned model revision unavailable")
@@ -56,9 +67,6 @@ func (a *App) pinnedModels(r Run) (*Models, error) {
 	var m Models
 	if e := toml.Unmarshal(b, &m); e != nil {
 		return nil, errors.New("Pinned model settings invalid")
-	}
-	if e := m.CheckCredentials(); e != nil {
-		return nil, errors.New("Model credential reference unavailable")
 	}
 	return &m, nil
 }
@@ -168,6 +176,15 @@ func (a *App) generate(r *Run) error {
 		}
 		r.Documents = append(r.Documents, Document{Kind: kind, Max: m.RewriteLimit(kind), State: "drafting"})
 		d = findDoc(r, kind)
+		if kind == "campaign so far" {
+			if _, err := chronicleMode(data, m); err != nil {
+				d.State, d.Findings = "held", []string{err.Error()}
+				if e = a.checkpoint(r, "draft", err.Error()); e != nil {
+					return e
+				}
+				continue
+			}
+		}
 		if e = a.checkpoint(r, "draft", kind+": initial writer reserved"); e != nil {
 			return errors.New("Writer reservation could not be saved")
 		}
@@ -180,12 +197,13 @@ func (a *App) generate(r *Run) error {
 	}
 	return nil
 }
-func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence) DocumentInput {
+func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, models ...*Models) DocumentInput {
 	data, _ := runData(r)
 	// vaultContext appends Session Notes.md last, with this exact delimiter.
-	// Keep everything if the frozen aggregate or section boundary cannot be verified.
+	// Preserve legacy context if its aggregate cannot be verified. New snapshots
+	// always exclude the aggregate from the general review context.
 	contextText := data.Context
-	if data.AggregateHash == hash([]byte(data.Aggregate)) {
+	if data.Chronicle != nil || data.AggregateHash == hash([]byte(data.Aggregate)) {
 		contextText = strings.TrimSuffix(contextText, "\n--- Session Notes.md ---\n"+data.Aggregate)
 	}
 	in := DocumentInput{Kind: d.Kind, Title: fmt.Sprintf("Session %d", r.Number), Evidence: evidence, SourceCues: cues, Previous: d.Text, Context: []ContextNote{{Path: "Played context and boundaries", Text: contextText}}, Rewrite: d.Used}
@@ -199,6 +217,29 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence) Doc
 	}
 	if f := findDoc(&r, "full"); f != nil && d.Kind != "full" && accepted(*f) {
 		in.Backbone = f.Text
+	}
+	if in.Kind == "cumulative" && data.Chronicle != nil {
+		if len(data.Cast) > 0 {
+			var cast strings.Builder
+			for _, member := range data.Cast {
+				if !member.Retired {
+					fmt.Fprintf(&cast, "%s: %s (GM: %t)\n", member.DiscordName, member.CharacterName, member.IsGM)
+				}
+			}
+			in.Context = append(in.Context, ContextNote{Path: "Frozen cast", Text: cast.String()})
+		}
+		m := &Models{}
+		if len(models) > 0 {
+			m = models[0]
+		}
+		in.ChronicleMode, _ = chronicleMode(data, m)
+		in.Prior = ""
+		switch in.ChronicleMode {
+		case "bootstrap":
+			in.Prior = visibleHistory(data.Aggregate)
+		case "continuation":
+			in.Prior, in.PriorRelevant = chronicleWindow(data.Chronicle.Text, in.Backbone, m.chronicleContextWords())
+		}
 	}
 	if len(d.Review) > 0 {
 		var v Review
@@ -214,7 +255,7 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence) Doc
 }
 func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, direction string) error {
 	for {
-		in := documentInput(*r, *d, cues, ev)
+		in := documentInput(*r, *d, cues, ev, m)
 		if direction != "" {
 			in.Context = append(in.Context, ContextNote{Path: "Operator correction directions", Text: direction})
 		}
@@ -255,7 +296,7 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 }
 func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence) error {
 	d.Review, d.Findings = nil, nil
-	in := documentInput(*r, *d, cues, ev)
+	in := documentInput(*r, *d, cues, ev, m)
 	v, u, e := m.Review(context.Background(), in, d.Text)
 	a.usage(*r, u)
 	for attempt := 1; e != nil; attempt++ {
@@ -293,7 +334,7 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 		d.Findings = append(d.Findings, f.Severity+" / "+f.Code+": "+f.Description)
 	}
 	d.State = "held"
-	if v.Verdict == "clean" && len(v.Findings) == 0 {
+	if v.Verdict == "clean" || v.Verdict == "suggestion" {
 		d.State = "accepted"
 	}
 	if finding := mechanicalFinding(*d); finding != "" {
@@ -378,7 +419,7 @@ func autoAccept(d Document, policy string) bool {
 	}
 	if policy == "accept_with_warnings" {
 		var v Review
-		if mechanicalFinding(d) != "" || strictJSON(string(d.Review), &v) != nil || len(v.Findings) == 0 || len(v.Findings) != len(d.Findings) {
+		if mechanicalFinding(d) != "" || strictJSON(string(d.Review), &v) != nil || (v.Verdict != "minor" && v.Verdict != "major") || len(v.Findings) == 0 || len(v.Findings) != len(d.Findings) {
 			return false
 		}
 		if _, err := EvaluateReview(v); err != nil {
@@ -403,7 +444,7 @@ func autoAccept(d Document, policy string) bool {
 			return false
 		}
 		for _, f := range v.Findings {
-			if f.Code == "style" {
+			if f.Severity != "suggestion" && f.Code == "style" {
 				return false
 			}
 		}
@@ -494,6 +535,12 @@ func (a *App) documentWork(r *Run, work string, action Action) error {
 	d := findDoc(r, action.Kind)
 	if d == nil || !(work == "review" && d.State == "in review" || work == "rewrite" && d.State == "revising") {
 		return errors.New("No reserved editorial work for this document")
+	}
+	if d.Kind == "campaign so far" {
+		if _, err := chronicleMode(data, m); err != nil {
+			d.State, d.Findings = "held", []string{err.Error()}
+			return err
+		}
 	}
 	if d.Kind != "full" {
 		if full := findDoc(r, "full"); full == nil || !accepted(*full) {

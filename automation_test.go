@@ -260,7 +260,37 @@ func TestUnattendedOptInAndCleanEdition(t *testing.T) {
 		}
 	}
 	r.Documents[1].State = "accepted"
-	r.Documents[1].Review = json.RawMessage(`{"verdict":"clean"}`)
+	d := &r.Documents[1]
+	const suggestion = `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"Optional wording","verified":true,"citations":[]}]}`
+	d.Text = "Candidate"
+	d.Findings = []string{"suggestion / style: Optional wording"}
+	d.Review = json.RawMessage(suggestion)
+	if !cleanEdition(r) {
+		t.Fatal("advisory finding blocked clean edition")
+	}
+	for _, invalid := range []string{
+		strings.Replace(suggestion, `"verified":true`, `"verified":false`, 1),
+		strings.Replace(suggestion, `"code":"style"`, `"code":"privacy"`, 1),
+		strings.Replace(suggestion, `"citations":[]`, `"citations":[{"cue":1,"quote":"A cue"}]`, 1),
+		strings.ReplaceAll(suggestion, `"suggestion"`, `"minor"`),
+		strings.Replace(suggestion, `"verdict":"suggestion"`, `"verdict":"clean","verdict":"suggestion"`, 1),
+	} {
+		d.Review = json.RawMessage(invalid)
+		if cleanEdition(r) {
+			t.Fatal("invalid advisory edition accepted", invalid)
+		}
+	}
+	d.Review = json.RawMessage(suggestion)
+	d.Findings = append(d.Findings, "Mechanical check: invalid form")
+	if cleanEdition(r) {
+		t.Fatal("extra finding ignored")
+	}
+	d.Findings = []string{"Mechanical check: invalid form"}
+	if cleanEdition(r) {
+		t.Fatal("unmatched finding ignored")
+	}
+	d.Findings = nil
+	d.Review = json.RawMessage(`{"verdict":"clean"}`)
 	if cleanEdition(r) {
 		t.Fatal("malformed review accepted")
 	}

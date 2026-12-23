@@ -1,6 +1,7 @@
-export type Finding = {severity: string; code: string; description: string}
-export type Highest = 'clean' | 'minor' | 'major'
-export type Document = {kind: string; text: string; revision: number; state: string; used: number; max: number; findings: string[] | null; review?: {verdict: string; findings?: (Finding & {verified:boolean})[] | null}; history?: {revision:number; text:string; state:string}[]}
+export type Severity = 'suggestion' | 'minor' | 'major'
+export type Finding = {severity: Severity; code: string; description: string}
+export type Highest = 'clean' | Severity
+export type Document = {kind: string; text: string; revision: number; state: string; used: number; max: number; continuation?: boolean; findings: string[] | null; review?: {verdict: string; findings?: (Finding & {verified:boolean})[] | null}; history?: {revision:number; text:string; state:string}[]}
 export type Receipt = {destination: string; state: string; detail: string}
 export type Run = {id: string; campaign: string; slot: string; date: string; number: number; status: string; reason: string; version: number; source: {format?: string; recording: string; voices: string[] | null; tracks: {name: string; id: string}[] | null; cues?: unknown; cueCount?: number}; private?: boolean; standalone?: boolean; destination?: string; mapping: Record<string, string> | null; documents: Document[] | null; receipts: Receipt[] | null; modelRevision: string; approved: boolean; attempt?: number; canRetryEvidence?: boolean}
 export type Event = {sequence: number; run: string; at: string; stage: string; detail: string; review?: {kind: string; revision: number; state: string; highest: Highest; findings: Finding[]}}

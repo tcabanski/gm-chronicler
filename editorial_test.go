@@ -159,6 +159,16 @@ func TestAutoAcceptanceAtCap(t *testing.T) {
 		if autoAccept(d, "hold") || autoAccept(d, "accept_minor") != tc.minor || autoAccept(d, "accept_eligible") != tc.eligible {
 			t.Error("wrong cap decision", tc)
 		}
+		// An advisory style preference must not change any legacy cap decision.
+		v.Findings = append(v.Findings, ReviewFinding{Severity: "suggestion", Code: "style", Description: "Optional wording", Verified: true, Citations: []Citation{}})
+		d.Review, err = json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Findings = append(d.Findings, "suggestion / style: Optional wording")
+		if autoAccept(d, "hold") || autoAccept(d, "accept_minor") != tc.minor || autoAccept(d, "accept_eligible") != tc.eligible {
+			t.Error("suggestion changed legacy cap decision", tc)
+		}
 		d.Kind = "limerick"
 		if autoAccept(d, "accept_eligible") {
 			t.Error("accepted invalid limerick", tc)

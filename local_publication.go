@@ -17,7 +17,11 @@ func releaseAttachments(r Run) ([]SchedulerAttachment, error) {
 		if d.Kind == "teaser" || d.State == "omitted" {
 			continue
 		}
-		pdf, err := RenderPDF(d.Kind, d.Text)
+		text, err := publicationText(r, d)
+		if err != nil {
+			return nil, err
+		}
+		pdf, err := RenderPDF(d.Kind, text)
 		if err != nil {
 			return nil, errors.New("PDF rendering failed")
 		}

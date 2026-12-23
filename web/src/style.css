@@ -629,6 +629,7 @@ summary {
 .field-error { color: var(--gold); font-weight: 400; }
 [aria-invalid=true] { border-color: var(--gold); }
 .document-editor, .review-pane, .source-controls { min-width: 0; }
+.continuation-note { max-width: 75ch; }
 .document-editor textarea { font-family: inherit; line-height: 1.65; min-height: 19rem; padding-inline: max(12px, calc((100% - 75ch) / 2)); }
 .review-pane { border-top: 1px solid var(--edge); padding-top: 16px; }
 .review-pane .review-findings { margin-top: 8px; }

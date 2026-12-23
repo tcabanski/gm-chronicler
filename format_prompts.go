@@ -4,43 +4,54 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
+const storyProsePrompt = `Tell the story in natural, idiomatic human language, not telegrams, stock AI phrases, generic fantasy grandeur or an inventory of events. Use connected sentences, varied rhythm and concrete verbs. No em or en dashes except in names or exact quotations. Prefer choices, consequences, relationships, clue chains and payoffs, quiet roleplay, stakes and costs over combat detail. Tactics belong only when they change the story or reveal character agency. Omit routine attacks, rolls, turns, hero points, leveling and table logistics; never restore optional mechanics for completeness. Preserve material chronology, who did what and what was actually known. An attempt or promise is not its fulfillment; a claim is not an established outcome. Do not invent feelings, motives, dialogue or consequences. End in the selected voice at the actual resumption point, on a real unresolved choice or threat if there is one; never manufacture a cliffhanger or preview unplayed events.
+Judge only the selected format against these standards. In review, identify concrete prose or narrative defects, not alternative personal preferences. For length exceptions, identify the specific pivotal beat or actual narrative density that warrants the space. Length alone is not grounds for a hard hold. Neither pad sparse material nor truncate essential story to meet a count.`
+
 const shortVariantPrompt = `The accepted full recap is the sole factual backbone: never add details from source cues, evidence or context that are absent from it. This is a selective read-aloud opener, not a miniature complete chronicle or a completeness checklist. Preserve pivotal choices, core outcome and actual resumption point. Select only the beats needed to make that arc intelligible. Optional details and omitted secondary beats are not defects; do not demand extra beats merely because they appear in evidence. No padding.`
 
-const proseOpenerPrompt = `Aim for 180–220 body words (tight aim 200) in 2–4 paragraphs. Ordinary upper limit 240 words; only a truly pivotal exceptional beat justifies up to 275. Prefer concise, readable pacing over filling a quota.`
+const proseOpenerPrompt = `Ordinarily 180–240 body words; aim for 180–220 (tight aim 200) in 2–4 paragraphs. Only a truly pivotal exceptional beat justifies up to 275 words. Prefer concise, readable pacing over filling a quota.`
 
 // One format rubric serves writing, targeted editing and independent review.
-func formatPrompt(kind string) string {
+func formatPrompt(kind, mode string) string {
+	var rubric string
 	switch kind {
 	case "full":
-		return `Full: the current evidence ledger controls new facts. Cross-check supplied source cues against ledger coverage for material facts wrongly classified as no_event or recap when reviewing. A durable, rich, readable player-facing session chronicle with specific scene headings and connected narrative paragraphs. Cover the first new action through the actual ending, material actions, important choices, discoveries, encounters, setbacks, successes, quiet roleplay, character agency and contributions, consequences and open threads. Show stakes through observed decisions and consequences rather than generic fantasy prose or a combat log. Distinguish what characters learned from what only the GM knows. Material omissions are defects; incidental details are not.`
+		rubric = `Full: the current evidence ledger controls new facts. Cross-check supplied source cues against ledger coverage for material facts wrongly classified as no_event or recap when reviewing. Write a durable, rich session chronicle with specific scene headings and connected narrative paragraphs. Follow the first new action through the actual ending, building scenes around important decisions, discoveries, setbacks, successes and open threads. Connect clues to their payoffs, quiet roleplay to relationships and character contributions to consequences, so the reader understands why events matter. Distinguish what characters learned from what only the GM knows. Material omissions are defects; incidental details are not. Ordinarily 700–1200 body words, aiming for 900–1100; sparse sessions may be shorter. Only exceptional narrative density justifies up to 1800 words, never rounds of combat.`
 	case "snarky":
-		return "Snarky: sustained affectionate, table-specific deadpan about the party's actual choices and mishaps, not about people. Punch up the irony, never mock players or sensitive subjects.\n" + shortVariantPrompt + "\n" + proseOpenerPrompt
+		rubric = `Snarky: sustained affectionate, pointed deadpan from a weary correspondent who treats the party's absurd logic as considered strategy. Give each paragraph a distinct comic angle rooted in actual choices, contradictions or consequences, carrying the irony through the final hook. Let real grief or sacrifice stand. Never mock players or sensitive subjects. Read aloud for timing and natural punchlines. In independent review, silently identify 2–3 anchored jokes in separate paragraphs; neutral narration with one aside fails the required voice, not merely personal taste.` + "\n" + shortVariantPrompt + "\n" + proseOpenerPrompt
 	case "dramatic":
-		return "Dramatic: evocative pacing and earned stakes and tension using observed details, never fabricated speeches, feelings, sensory details or cliffhangers.\n" + shortVariantPrompt + "\n" + proseOpenerPrompt
+		rubric = `Dramatic: build a concrete previously-on opener with earned stakes, rising tension and varied pace. Use restraint, specific observed details, decisive character agency and genuine cost; let quiet moments set up consequential turns. Carry real tension to the actual point of resumption without fabricated speeches, feelings, sensory details or cliffhangers.` + "\n" + shortVariantPrompt + "\n" + proseOpenerPrompt
 	case "limerick":
-		return `Limerick: aim for 4–6 stanzas and 130–180 body words; only a truly pivotal exceptional beat justifies up to 7 stanzas and 220 words. Each stanza has exactly five nonempty lines, AABBA end rhyme (lines 1, 2, 5 rhyme; lines 3, 4 rhyme separately), longer rhythmic lines 1, 2, 5 and shorter lines 3, 4. Aim for natural anapestic bounce and a witty fifth line, no forced facts, headings, bullets or prose; separate stanzas with a blank line.
-` + shortVariantPrompt
+		rubric = `Limerick: ordinarily 4–6 stanzas and 130–180 body words; prefer 5 stanzas and 150–160 words. Only a truly pivotal exceptional beat justifies up to 7 stanzas and 220 words. Each stanza has exactly five nonempty lines, AABBA end rhyme (lines 1, 2, 5 rhyme; lines 3, 4 rhyme separately), longer rhythmic lines 1, 2, 5 and shorter lines 3, 4. Give each stanza one story beat and a witty fifth line. Read aloud for natural rhyme and anapestic bounce; avoid forced facts, awkward breaks, inverted syntax for rhyme, headings, bullets or prose. Separate stanzas with a blank line.` + "\n" + shortVariantPrompt
 	case "variant":
-		return "Variant: a concise stand-alone prose retelling.\n" + shortVariantPrompt + "\n" + proseOpenerPrompt
+		rubric = "Variant: a concise stand-alone prose retelling.\n" + shortVariantPrompt + "\n" + proseOpenerPrompt
 	case "campaign so far", "cumulative":
-		return `Cumulative: use only the played campaign aggregate and accepted full recap as history. Integrate major arcs and open obligations chronologically, retain important earlier arcs and unresolved threads, update outcomes that actually changed, avoid duplication or rewriting established facts. Make a useful campaign reference rather than a new session recap alone. Not every encounter needs inclusion.`
+		rubric = `Cumulative: preserve material chronology and carry forward open obligations; resolve an obligation only when supported by the accepted full recap. Default narrator is Brondar Vellumdelve of Absalom, a learned dwarven historian dryly exasperated by adventurer methodology, increasingly invested in their fate and worried that future scholars will suspect satire. This is a writing persona, not a campaign fact. Let humor yield to real grief or sacrifice; invent no lore.` + "\n" + chronicleInstructions(mode)
+		if mode == "continuation" || mode == "initial" {
+			rubric += ` Do not add a heading. Normally one or two paragraphs of 100–175 body words; quiet sessions 50–100, significant ones 175–250, exceptional climaxes up to 300.`
+		}
 	case "teaser":
-		return `Teaser: only an inviting, spoiler-free short hook for the next session using the accepted player-facing recap. Refer to the party's known situation or stakes without revealing answers, secrets, upcoming encounters, identities, twists, or guessing what happens next. Prefer one short vivid paragraph, a standalone plain title (one line, at most 150 characters), then a blank line and body. Omit anything of uncertain player visibility. Do not expose or solicit private context. Omitted details are not defects.`
+		rubric = `Teaser: only an inviting, spoiler-free short hook for the next session using the accepted player-facing recap. Refer to the party's known situation or stakes without revealing answers, secrets, upcoming encounters, identities, twists, or guessing what happens next. Give the players a meaningful decision to anticipate, not a rhetorical yes/no question. Prefer one vivid paragraph of 50–80 body words, flexible up to 100, preceded by a standalone plain title (one line, at most 150 characters) and a blank line. Omit anything of uncertain player visibility. Do not expose or solicit private context. Omitted details are not defects.`
+	default:
+		return ""
 	}
-	return ""
+	return storyProsePrompt + "\n" + rubric
 }
 
-// ponytail: whitespace-delimited words and blank-line-separated stanzas, not
-// linguistic tokenization or Markdown rendering. Ignore an optional initial H1.
-func bodyMeasures(document string) (words, stanzas int) {
+// Python's Unicode \w is alphanumeric (letters and numbers) plus underscore.
+var bodyWord = regexp.MustCompile(`[\p{L}\p{N}_]+(?:['’-][\p{L}\p{N}_]+)*`)
+
+// Ignore an optional initial H1, or the plain title for a teaser.
+func bodyMeasures(document string, kind ...string) (words, stanzas int) {
 	body := strings.TrimSpace(document)
-	if strings.HasPrefix(body, "# ") || strings.HasPrefix(body, "#\t") {
+	if strings.HasPrefix(body, "# ") || strings.HasPrefix(body, "#\t") || (len(kind) > 0 && kind[0] == "teaser") {
 		_, body, _ = strings.Cut(body, "\n")
 	}
-	words = len(strings.Fields(body))
+	words = len(bodyWord.FindAllStringIndex(body, -1))
 	inStanza := false
 	for _, line := range strings.Split(body, "\n") {
 		if strings.TrimSpace(line) == "" {
@@ -54,29 +65,37 @@ func bodyMeasures(document string) (words, stanzas int) {
 }
 
 func shortMeasurePrompt(kind, document string) string {
-	if category(kind) != "variant" {
-		return ""
-	}
-	words, stanzas := bodyMeasures(document)
-	measure := fmt.Sprintf("\nMeasured body word count: %d (whitespace-delimited, excluding optional initial H1).", words)
+	words, stanzas := bodyMeasures(document, kind)
+	measure := fmt.Sprintf("\nMeasured body word count: %d (Unicode words, excluding optional initial H1 or teaser title).", words)
 	if kind == "limerick" {
 		measure += fmt.Sprintf(" Measured stanza count: %d (blank-line-separated).", stanzas)
+	} else {
+		measure += fmt.Sprintf(" Measured paragraph count: %d (blank-line-separated blocks).", stanzas)
 	}
-	return measure + " These are local measurements of the submitted text, not story facts. Do not pad to meet a target. Prefer replacement over accretion; balance necessary additions with cuts."
+	return measure + " These are local measurements of the submitted text, not story facts. Do not pad to meet a target. Prefer replacement over accretion; balance necessary additions with cuts. Do not worsen existing excess; allow reductions even if the result remains over the exceptional target."
 }
 
-func checkShortEditGrowth(kind, original, document string) error {
-	if category(kind) != "variant" {
-		return nil
-	}
-	oldWords, oldStanzas := bodyMeasures(original)
-	words, stanzas := bodyMeasures(document)
-	ceiling := 275
-	if kind == "limerick" {
+func checkShortEditGrowth(kind, mode, original, document string) error {
+	oldWords, oldStanzas := bodyMeasures(original, kind)
+	words, stanzas := bodyMeasures(document, kind)
+	var ceiling int
+	switch kind {
+	case "full":
+		ceiling = 1800
+	case "cumulative", "campaign so far":
+		if mode != "continuation" && mode != "initial" {
+			return nil // Historical editions are not bounded continuation passages.
+		}
+		ceiling = 300
+	case "limerick":
 		ceiling = 220
 		if stanzas > 7 && stanzas > oldStanzas {
 			return rejectedEdit("writer edits exceed exceptional stanza limit")
 		}
+	case "variant", "snarky", "dramatic":
+		ceiling = 275
+	default:
+		return nil // Teaser rewrites intentionally never receive a previous draft.
 	}
 	if words > ceiling && words > oldWords {
 		return rejectedEdit("writer edits exceed exceptional word limit")

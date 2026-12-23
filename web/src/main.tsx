@@ -26,22 +26,33 @@ function RunList({runs, open}: {runs: Run[]; open: (id: string) => void}) {
     <button onClick={() => open(r.id)} aria-label={`Open ${r.campaign} session ${r.number}`}>Open session <span aria-hidden="true">→</span></button>
   </li>)}</ul>
 }
-function ReviewFindings({highest, findings, plain = [], prefix, disclose = true}: {highest: Highest | string; findings: Finding[]; plain?: string[]; prefix?: ReactNode; disclose?: boolean}) {
-  const count = findings.length + plain.length
-  const summary = <>{prefix && <>{prefix} · </>}<strong className="review-level">Highest: {label(highest)}</strong> · {count} {count === 1 ? 'issue' : 'issues'}</>
-  const issues = <ul>{findings.map((f,i) => <li key={i}><strong>{label(f.severity)}</strong> · <code>{f.code}</code><p>{f.description}</p></li>)}{plain.map((f,i) => <li key={`plain-${i}`}>{f}</li>)}</ul>
-  if (!count) return <p className="review-findings">{summary}</p>
-  return disclose ? <details className="review-findings"><summary>{summary}</summary>{issues}</details> : <div className="review-findings"><p>{summary}</p>{issues}</div>
+const reviewLevels: Highest[] = ['major', 'minor', 'suggestion', 'clean']
+const plainSeverity = (text: string) => /^mechanical check:/i.test(text) ? 'major' : /^(suggestion|minor|major)\s*[:/]/i.exec(text)?.[1].toLowerCase()
+
+function ReviewFindings({highest: reported, findings, plain = [], prefix, state, verdict}: {highest?: string; findings: Finding[]; plain?: string[]; prefix?: ReactNode; state?: string; verdict?: string}) {
+  const unique = [...new Map(findings.map(f => [JSON.stringify([f.severity, f.code, f.description]), f])).values()]
+  const plainBody = (f: string) => f.replace(/^(suggestion|minor|major)\s*[:/]\s*/i, '')
+  const extra = [...new Map(plain.map(f => f.trim()).filter(Boolean).map(f => [JSON.stringify([plainSeverity(f), plainBody(f)]), f])).values()].filter(f => !unique.some(issue => {
+    const severity = plainSeverity(f)
+    return (!severity || severity === issue.severity) && [issue.description, `${issue.code}: ${issue.description}`].includes(plainBody(f))
+  }))
+  const levels = [reported === 'mechanical' ? 'major' : reported, ...unique.map(f => f.severity), ...extra.map(plainSeverity)]
+  const highest = reviewLevels.find(level => levels.includes(level)) ?? 'Not recorded'
+  const suggestions = unique.filter(f => f.severity === 'suggestion').length + extra.filter(f => (plainSeverity(f) ?? highest) === 'suggestion').length
+  const count = unique.length + extra.length
+  const issueCount = count - suggestions
+  const counts = [(!suggestions || issueCount > 0) && `${issueCount} ${issueCount === 1 ? 'issue' : 'issues'}`, suggestions > 0 && `${suggestions} ${suggestions === 1 ? 'suggestion' : 'suggestions'}`].filter(Boolean).join(' · ')
+  const summary = <>{prefix && <>{prefix} · </>}<strong className={highest === 'suggestion' ? 'muted' : 'review-level'}>Highest: {label(highest)}</strong> · {counts}{highest === 'suggestion' && state === 'accepted' && ' · Optional advice; no rewrite required'}</>
+  const issues = <ul>{unique.map((f,i) => <li key={i}><strong>{label(f.severity)}</strong> · <code>{f.code}</code><p>{f.description}</p></li>)}{extra.map((f,i) => <li key={`plain-${i}`}>{f}</li>)}</ul>
+  return <>{verdict && verdict !== highest && <p className="muted">Verdict: {label(verdict)}</p>}{!count ? <p className="review-findings">{summary}</p> : highest !== 'Not recorded' || prefix || verdict ? <details className="review-findings"><summary>{summary}</summary>{issues}</details> : <div className="review-findings"><p>{summary}</p>{issues}</div>}</>
 }
 
 function DocumentReview({doc}: {doc: Document}) {
   const findings = doc.review?.findings ?? []
-  const plain = (doc.findings ?? []).filter(f => !findings.some(issue => [issue.description, `${issue.code}: ${issue.description}`, `${issue.severity}: ${issue.code}: ${issue.description}`, `${issue.severity} / ${issue.code}: ${issue.description}`].includes(f)))
+  const plain = doc.findings ?? []
   const verdict = doc.review?.verdict
   if (!verdict && !findings.length && !plain.length) return <p className="muted">No review findings recorded.</p>
-  const major = [verdict, ...findings.map(f => f.severity)].some(v => v === 'major' || v === 'mechanical') || (doc.findings ?? []).some(f => f.startsWith('Mechanical check:'))
-  const highest = major ? 'major' : verdict === 'minor' || findings.some(f => f.severity === 'minor') ? 'minor' : verdict === 'clean' ? 'clean' : 'Not recorded'
-  return <>{verdict && verdict !== highest && <p className="muted">Verdict: {label(verdict)}</p>}<ReviewFindings key={`${doc.kind}-${doc.revision}`} highest={highest} findings={findings} plain={plain} disclose={!!verdict}/></>
+  return <ReviewFindings key={`${doc.kind}-${doc.revision}`} highest={verdict} verdict={verdict} findings={findings} plain={plain} state={doc.state}/>
 }
 
 function Activity({snapshot, open}: {snapshot: Snapshot; open: (id: string) => void}) {
@@ -49,7 +60,7 @@ function Activity({snapshot, open}: {snapshot: Snapshot; open: (id: string) => v
   return events.length ? <ol className="activity">{events.map(e => {
     const run = snapshot.runs?.find(r => r.id === e.run)
     return <li key={e.sequence}>
-      <time dateTime={e.at}>{stamp(e.at)}</time><div><strong>{label(e.stage)}</strong>{e.review ? <ReviewFindings prefix={<>{label(e.review.kind)} · Revision {e.review.revision} · {label(e.review.state)}</>} highest={e.review.highest} findings={e.review.findings ?? []}/> : <p>{e.detail}</p>}{e.run && <button className="text-button" onClick={() => open(e.run)}>{run?.campaign ?? e.run}{run?.number != null && ` · Session ${run.number}`} <span aria-hidden="true">→</span></button>}</div>
+      <time dateTime={e.at}>{stamp(e.at)}</time><div><strong>{label(e.stage)}</strong>{e.review ? <ReviewFindings prefix={<>{label(e.review.kind)} · Revision {e.review.revision} · {label(e.review.state)}</>} highest={e.review.highest} findings={e.review.findings ?? []} state={e.review.state}/> : <p>{e.detail}</p>}{e.run && <button className="text-button" onClick={() => open(e.run)}>{run?.campaign ?? e.run}{run?.number != null && ` · Session ${run.number}`} <span aria-hidden="true">→</span></button>}</div>
     </li>
   })}</ol> : <Empty>No activity has been recorded.</Empty>
 }
@@ -234,7 +245,7 @@ function ModelsEditor({csrf, stale, currentRevision, setDirty}: {csrf:string; st
     {!query.data ? <><ErrorNotice error={query.error}/>{query.isError ? <button onClick={() => void query.refetch()}>Retry</button> : <p>Loading model configuration…</p>}</> : <section className="panel form"><p className="eyebrow">Revision <code>{base?.revision}</code></p>{conflict && <p className="notice" role="alert">Another model revision is current. Your local changes are preserved. Copy them before discarding to load the new revision.</p>}
       {ast ? <ModelForm ast={ast} text={value} onChange={change} invalid={invalid} setInvalid={invalidChange} disabled={mutation.isPending}/> : <p role="alert" className="notice">The TOML cannot be parsed. Fix it in Advanced TOML; your draft is preserved.</p>}
       {hasInvalid && <p role="alert" className="notice">Correct the highlighted form values before comparing or editing raw TOML. Nothing has been saved.</p>}
-      <details ref={advanced}><summary>Advanced TOML (all settings)</summary><p className="muted">The form and TOML share the same draft. Options not shown in the form are preserved. Never paste actual tokens.</p><label>Model configuration (TOML)<textarea rows={18} spellCheck={false} value={value} disabled={mutation.isPending || hasInvalid} onChange={e => change(e.target.value)}/></label></details>
+      <details ref={advanced}><summary>Advanced TOML (all settings)</summary><p className="muted">The form and TOML share the same draft. Options not shown in the form are preserved. Never paste actual tokens.</p><p className="muted">Campaign context: <code>chronicle_context_words</code> defaults to 2000. <code>initialize_chronicle</code> defaults to false; enable it only when prior session notes exist but no campaign chronicle exists.</p><label>Model configuration (TOML)<textarea rows={18} spellCheck={false} value={value} disabled={mutation.isPending || hasInvalid} onChange={e => change(e.target.value)}/></label></details>
       <p role="status" className="muted">{dirty ? 'Unsaved changes' : 'No unsaved changes'}</p>
       <div className="actions"><button disabled={!dirty || hasInvalid || mutation.isPending} onClick={() => setShowDiff(!showDiff)}>{showDiff ? 'Hide comparison' : 'Compare changes'}</button><button disabled={!draft || mutation.isPending} onClick={() => {if (!dirty || window.confirm('Discard the unsaved model configuration?')) discard()}}>Discard changes</button></div>
       {showDiff && <div className="diff"><h2>Review changes</h2><ModelDiff original={base?.text ?? ''} proposed={value}/><p className="muted">Changed line range; unchanged beginning and end are omitted.</p><button className="primary" disabled={!dirty || hasInvalid || !ast || !!conflict || stale || query.isError || mutation.isPending} onClick={() => {if(window.confirm('Save the proposed TOML as the new model configuration?')) mutation.mutate()}}>{mutation.isPending ? 'Saving…' : 'Confirm and save revision'}</button></div>}
@@ -300,7 +311,7 @@ function Workbench({run, csrf, stale, testMode, setDirty}: {run: Run; csrf:strin
     </section>
     <section className="panel"><p className="eyebrow">02 / Documents</p><h2>Session workbench</h2>{doc ? <><div className="doc-selector" aria-label="Documents">{docs.map(d => <button key={d.kind} className={d.kind === doc.kind ? 'active' : ''} aria-pressed={d.kind === doc.kind} disabled={mutation.isPending} onClick={() => selectDoc(d.kind)}>{label(d.kind)} <span className="muted">· {label(d.state)}</span></button>)}</div>
       <div className="section-heading"><h3>{label(doc.kind)}</h3><span className="muted">Revision {doc.revision} · {doc.used} / {doc.max} rewrites used</span>{doc.text && <a className="button" href={`/api/runs/${encodeURIComponent(run.id)}/documents/${encodeURIComponent(doc.kind)}/pdf`}>Download private PDF</a>}</div>
-      <div className="document-grid"><div className="document-editor"><label>Document text<textarea rows={Math.min(18,Math.max(6,text.split('\n').length+2))} value={text} readOnly={docEditLocked} disabled={mutation.isPending} onChange={e => setDraft(e.target.value === (draft?.doc ?? doc).text ? null : {version:draft?.version ?? run.version,doc:draft?.doc ?? doc,text:e.target.value})}/></label><p className="muted" role="status">{changed ? 'Local changes are not saved' : `Saved revision ${doc.revision}`}{doc.kind === 'full' && docs.length > 1 && ' · Editing the full recap reopens all dependent documents for review.'}</p>{doc.history?.length ? <details><summary>Earlier revisions ({doc.history.length})</summary>{[...doc.history].reverse().map(h => <details key={h.revision}><summary>Revision {h.revision} · {label(h.state)}</summary><pre className="history-text">{h.text}</pre></details>)}</details> : null}
+      <div className="document-grid"><div className="document-editor">{doc.kind === 'campaign so far' && doc.continuation === true && <p id="continuation-note" className="muted continuation-note">The editor shows only the new campaign passage. The PDF includes previous campaign history.</p>}<label>Document text<textarea aria-describedby={doc.kind === 'campaign so far' && doc.continuation === true ? 'continuation-note' : undefined} rows={Math.min(18,Math.max(6,text.split('\n').length+2))} value={text} readOnly={docEditLocked} disabled={mutation.isPending} onChange={e => setDraft(e.target.value === (draft?.doc ?? doc).text ? null : {version:draft?.version ?? run.version,doc:draft?.doc ?? doc,text:e.target.value})}/></label><p className="muted" role="status">{changed ? 'Local changes are not saved' : `Saved revision ${doc.revision}`}{doc.kind === 'full' && docs.length > 1 && ' · Editing the full recap reopens all dependent documents for review.'}</p>{doc.history?.length ? <details><summary>Earlier revisions ({doc.history.length})</summary>{[...doc.history].reverse().map(h => <details key={h.revision}><summary>Revision {h.revision} · {label(h.state)}</summary><pre className="history-text">{h.text}</pre></details>)}</details> : null}
       <div className="actions"><button className="primary" disabled={locked || !changed || !text.trim() || mappingChanged || docEditLocked || (!!shared && !reason.trim())} onClick={() => {if(!shared || window.confirm(`Reopen ${docs.filter(d=>d.kind!=='full'&&d.state!=='omitted').map(d=>label(d.kind)).join(', ')} for review?`)) docAction(shared?'correct shared fact':'edit',{revision:draft!.doc.revision,text,reason})}}>{shared?'Save correction and reopen':'Save edited draft'}</button><button disabled={locked || dirty || docLocked || !doc.text.trim()} onClick={() => docAction('review')}>Run review</button></div>
       </div><section className="review-pane" aria-label="Document review"><h3>Document review</h3><DocumentReview doc={doc}/>
       <label>Reason or rewrite instructions <span className="muted">(required to rewrite, omit or accept warnings)</span><input value={reason} disabled={mutation.isPending || editingBlocked} onChange={e => {if(!reason) setReasonVersion(run.version); setReason(e.target.value)}}/></label>

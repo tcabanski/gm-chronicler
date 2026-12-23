@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,15 +74,16 @@ type TrackView struct {
 	ID   string `json:"id"`
 }
 type Document struct {
-	Kind     string          `json:"kind"`
-	Text     string          `json:"text"`
-	Revision int             `json:"revision"`
-	State    string          `json:"state"`
-	Used     int             `json:"used"`
-	Max      int             `json:"max"`
-	Findings []string        `json:"findings"`
-	Review   json.RawMessage `json:"review,omitempty"`
-	History  []Candidate     `json:"history,omitempty"`
+	Kind         string          `json:"kind"`
+	Text         string          `json:"text"`
+	Revision     int             `json:"revision"`
+	State        string          `json:"state"`
+	Used         int             `json:"used"`
+	Max          int             `json:"max"`
+	Findings     []string        `json:"findings"`
+	Review       json.RawMessage `json:"review,omitempty"`
+	History      []Candidate     `json:"history,omitempty"`
+	Continuation bool            `json:"continuation,omitempty"`
 }
 type Candidate struct {
 	Revision int    `json:"revision"`
@@ -423,10 +425,14 @@ func (a *App) publicRun(r Run) Run {
 		_, _, _, _, _, _, err := a.evidenceRetryInputs(r)
 		r.CanRetryEvidence = err == nil
 	}
-	if r.Destination == "" {
-		if data, err := runData(r); err == nil && (r.Private || data.Settings.ObsidianFolder != "") {
-			r.Destination = destination(r, data.Settings)
-		}
+	data, err := runData(r)
+	if r.Destination == "" && err == nil && (r.Private || data.Settings.ObsidianFolder != "") {
+		r.Destination = destination(r, data.Settings)
+	}
+	hasPrior := err == nil && data.Chronicle != nil && strings.TrimSpace(visibleHistory(data.Chronicle.Text)) != ""
+	r.Documents = slices.Clone(r.Documents)
+	for i := range r.Documents {
+		r.Documents[i].Continuation = hasPrior && r.Documents[i].Kind == "campaign so far"
 	}
 	r.Internal = nil
 	return r
