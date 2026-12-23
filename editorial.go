@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/pelletier/go-toml/v2"
 	"strings"
+	"unicode"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 func validateModelText(b []byte, c Config) error {
@@ -216,14 +218,25 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 		if direction != "" {
 			in.Context = append(in.Context, ContextNote{Path: "Operator correction directions", Text: direction})
 		}
-		txt, u, e := m.Write(context.Background(), in)
+		txt, u, e := m.Write(context.Background(), in, a.password)
 		a.usage(*r, u)
+		stage, detail := "review", d.Kind+": candidate saved, review reserved"
 		if e != nil {
-			return editorialFailure("Writer", u, e)
+			rejected, ok := e.(rejectedEdit)
+			if !ok {
+				return editorialFailure("Writer", u, e)
+			}
+			if direction != "" {
+				d.State = "held"
+				return fmt.Errorf("Writer edit rejected: %s; prior text unchanged; revise correction or edit manually", rejected)
+			}
+			stage = "edit rejected"
+			detail = fmt.Sprintf("%s revision %d attempt %d: %s; unchanged candidate, review reserved", d.Kind, d.Revision, d.Used, rejected)
+		} else {
+			newCandidate(d, txt)
 		}
-		newCandidate(d, txt)
 		d.State = "in review"
-		if e = a.checkpoint(r, "review", d.Kind+": candidate saved, review reserved"); e != nil {
+		if e = a.checkpoint(r, stage, detail); e != nil {
 			return errors.New("Review reservation could not be saved")
 		}
 		if e = a.reviewCandidate(r, d, m, cues, ev); e != nil {
@@ -256,7 +269,7 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 		if attempt == 2 {
 			d.State = "held"
 			d.Findings = []string{"Independent review rejected twice by local validation; explicitly review this saved candidate again. Last diagnostic: " + reviewCorrection(rejected.detail)}
-			return a.reviewVerdict(r, d, d.Kind+": held (review validation failed twice)")
+			return a.reviewVerdict(r, d, d.Kind+": held (review validation failed twice)", nil)
 		}
 		if e = a.checkpoint(r, "review", d.Kind+": corrective review reserved"); e != nil {
 			return errors.New("Corrective review reservation could not be saved")
@@ -264,7 +277,17 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 		v, u, e = m.review(context.Background(), in, d.Text, rejected.detail)
 		a.usage(*r, u)
 	}
-	d.Review, _ = json.Marshal(v)
+	encoded, _ := json.Marshal(v)
+	if escapedSecret(string(encoded), a.password) {
+		return editorialFailure("Independent review", u, errors.New("unsafe model output"))
+	}
+	for _, route := range m.Routes() {
+		secret, err := credential(route)
+		if err != nil || escapedSecret(string(encoded), secret) {
+			return editorialFailure("Independent review", u, errors.New("unsafe model output"))
+		}
+	}
+	d.Review = encoded
 	d.Findings = []string{}
 	for _, f := range v.Findings {
 		d.Findings = append(d.Findings, f.Severity+" / "+f.Code+": "+f.Description)
@@ -279,12 +302,24 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 	}
 	if autoAccept(*d, m.acceptancePolicy(d.Kind)) {
 		d.State = "accepted with warnings"
-		return a.reviewVerdict(r, d, d.Kind+": accepted with warnings at rewrite cap ("+m.acceptancePolicy(d.Kind)+")")
+		return a.reviewVerdict(r, d, d.Kind+": accepted with warnings at rewrite cap ("+m.acceptancePolicy(d.Kind)+")", &v)
 	}
-	return a.reviewVerdict(r, d, d.Kind+": "+d.State)
+	return a.reviewVerdict(r, d, d.Kind+": "+d.State, &v)
 }
 
-func (a *App) reviewVerdict(r *Run, d *Document, detail string) error {
+func (a *App) reviewVerdict(r *Run, d *Document, detail string, v *Review) error {
+	if v != nil {
+		review := EventReview{Kind: d.Kind, Revision: d.Revision, State: d.State, Highest: v.Verdict, Findings: []EventFinding{}}
+		for _, f := range v.Findings {
+			review.Findings = append(review.Findings, EventFinding{Severity: f.Severity, Code: f.Code, Description: f.Description})
+		}
+		if finding := mechanicalFinding(*d); finding != "" {
+			review.Highest = "major"
+			review.Findings = append(review.Findings, EventFinding{Severity: "major", Code: "mechanical", Description: finding})
+		}
+		b, _ := json.Marshal(verdictDetail{Detail: detail, Review: &review})
+		detail = string(b)
+	}
 	if err := a.checkpoint(r, "verdict", detail); err != nil {
 		// runWork may save an attention checkpoint; never save an uncommitted verdict there.
 		d.State, d.Review, d.Findings = "in review", nil, nil
@@ -338,7 +373,25 @@ func editorialFailure(role string, u UsageReceipt, err error) error {
 }
 
 func autoAccept(d Document, policy string) bool {
-	if d.State != "held" || d.Used < d.Max || !eligibleException(d) {
+	if d.State != "held" || d.Used < d.Max {
+		return false
+	}
+	if policy == "accept_with_warnings" {
+		var v Review
+		if mechanicalFinding(d) != "" || strictJSON(string(d.Review), &v) != nil || len(v.Findings) == 0 || len(v.Findings) != len(d.Findings) {
+			return false
+		}
+		if _, err := EvaluateReview(v); err != nil {
+			return false
+		}
+		for _, f := range v.Findings {
+			if protectedFinding(f.Code) {
+				return false
+			}
+		}
+		return true
+	}
+	if !eligibleException(d) {
 		return false
 	}
 	switch policy {
@@ -360,6 +413,22 @@ func autoAccept(d Document, policy string) bool {
 	}
 }
 
+func protectedFinding(code string) bool {
+	// Codes are model-generated; recognize common aliases and compound codes.
+	code = strings.ToLower(strings.TrimSpace(code))
+	words := strings.FieldsFunc(code, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	for _, word := range words {
+		switch word {
+		case "privacy", "private", "spoiler", "spoilers", "boundary", "boundaries", "safety", "unsafe", "personal", "personally", "pii", "secret", "secrets", "confidential", "confidentiality", "sensitive", "doxxing", "mechanical", "mechanics":
+			return true
+		}
+	}
+	switch strings.Join(words, "") {
+	case "personalinfo", "personalinformation", "personaldata", "privateinfo", "privateinformation", "privatedata", "privacyviolation", "boundaryviolation", "safetyviolation", "spoilerleak", "secretleak", "gmsecret", "gmonly", "playervisibility", "formatviolation", "formatfailure", "invalidformat":
+		return true
+	}
+	return false
+}
 func mechanicalFinding(d Document) string {
 	if strings.TrimSpace(d.Text) == "" {
 		return "Mechanical check: empty document"

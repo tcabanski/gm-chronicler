@@ -97,6 +97,10 @@ func TestEditorialReviewRecovery(t *testing.T) {
 		if payload.Model == "writer" {
 			writers[kind]++
 			text := fmt.Sprintf("Candidate %s %d", kind, writers[kind])
+			if input.Previous != "" && kind != "teaser" {
+				modelResponse(w, fmt.Sprintf(`{"edits":[{"before":"%d","after":"%d"}]}`, writers[kind]-1, writers[kind]))
+				return
+			}
 			switch kind {
 			case "limerick":
 				text = "A\nB\nC\nD\nE"
@@ -217,6 +221,7 @@ func TestEditorialStopsOnUncertainty(t *testing.T) {
 	}{
 		{"writer auth", "writer", "authentication", false, false},
 		{"review refusal", "reviewer", "refusal", false, false},
+		{"review password", "reviewer", "unsafe output", false, false},
 		{"incomplete correction", "reviewer", "incomplete finish", true, false},
 		{"failed correction reservation", "reviewer", "reservation", true, true},
 		{"failed verdict checkpoint", "reviewer", "verdict", false, true},
@@ -250,6 +255,8 @@ func TestEditorialStopsOnUncertainty(t *testing.T) {
 						fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"content":"PRIVATE_PROVIDER_ERROR"}}]}`)
 					} else if tc.checkpoint {
 						modelResponse(w, `{"verdict":"clean","findings":[]}`)
+					} else if tc.name == "review password" {
+						modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"factual","description":"synthetic-password-only","verified":true,"citations":[]}]}`)
 					} else {
 						fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"refusal":"PRIVATE_PROVIDER_ERROR"}}]}`)
 					}
@@ -288,6 +295,15 @@ func TestEditorialStopsOnUncertainty(t *testing.T) {
 				}
 			} else if r.Status != "interrupted" || !strings.Contains(r.Reason, tc.category) || strings.Contains(r.Reason, "PRIVATE_PROVIDER_ERROR") {
 				t.Fatal("uncertainty not safely reported", r.Status, r.Reason)
+			}
+			events, err := a.events(0, 1000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range events {
+				if event.Review != nil {
+					t.Fatal("failed review left completed verdict history", event)
+				}
 			}
 			_ = a.generate(&r)
 			if writers != 1 || reviews != wantReviews {

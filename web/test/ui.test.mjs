@@ -96,6 +96,93 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByText('2026-12-22 · 01:00 UTC',{exact:true}).waitFor()
     await page.getByRole('button',{name:'Morning report',exact:true}).click()
     await widths()
+    const longCode = 'synthetic_code_'.repeat(30)
+    const longDescription = 'Synthetic issue: ' + 'unbroken'.repeat(120)
+    const findings = [{severity:'major',code:longCode,description:longDescription},{severity:'minor',code:'name_check',description:'Check the name.'},{severity:'minor',code:'date_check',description:'Check the date.'}]
+    const otherSession = snapshot.runs.find(r=>r.id==='waiting')
+    Object.assign(otherSession,{campaign:run.campaign,number:13})
+    snapshot.events.push(...[
+      {kind:'full',revision:2,state:'accepted with warnings',highest:'major',findings},
+      {kind:'teaser',revision:1,state:'held',highest:'minor',findings:[findings[1]]},
+      {kind:'full',revision:1,state:'accepted',highest:'clean',findings:[]}
+    ].map((review,i)=>({sequence:i+2,run:i===1?otherSession.id:run.id,at:'2026-12-18T14:00:00Z',stage:'review verdict',detail:'Duplicate verdict detail',review})))
+    for(const stream of streams)stream.write('data: {"sequence":4}\n\n')
+    await page.getByRole('button',{name:'Activity',exact:true}).click()
+    const rows = page.locator('.activity > li')
+    const majorRow = rows.filter({hasText:'Full · Revision 2'})
+    const majorSummary = majorRow.locator('summary')
+    await majorSummary.waitFor()
+    assert.match(await majorSummary.innerText(),/Accepted with warnings · Highest: Major · 3 issues/)
+    assert.match(await rows.nth(1).innerText(),/Teaser · Revision 1 · Held · Highest: Minor · 1 issue/)
+    await rows.nth(1).getByRole('button',{name:`${run.campaign} · Session 13`,exact:true}).waitFor()
+    await majorRow.getByRole('button',{name:`${run.campaign} · Session 12`,exact:true}).waitFor()
+    assert.match(await rows.first().innerText(),/Full · Revision 1 · Accepted · Highest: Clean · 0 issues/)
+    assert.equal(await rows.first().locator('details').count(),0)
+    assert.equal(await rows.last().locator('details').count(),0)
+    await rows.last().getByText('Draft ready for editing').waitFor()
+    assert.equal(await page.getByText('Duplicate verdict detail').count(),0)
+    assert.equal(await majorRow.getByText(longDescription,{exact:true}).isVisible(),false)
+    await page.setViewportSize({width:320,height:900})
+    await majorSummary.focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Shift+Tab')
+    assert.equal(await majorSummary.evaluate(e=>e===document.activeElement && getComputedStyle(e).outlineStyle==='solid'),true)
+    await page.keyboard.press('Enter')
+    for(const f of findings){await majorRow.getByText(f.code,{exact:true}).waitFor();await majorRow.getByText(f.description,{exact:true}).waitFor()}
+    assert.equal(await majorRow.locator('details li').count(),3)
+    await widths()
+    await majorSummary.focus(); await page.keyboard.press('Space')
+    assert.equal(await majorRow.getByText(longDescription,{exact:true}).isVisible(),false)
+    await widths()
+    const beforeActivity = writes.length
+    await majorRow.getByRole('button',{name:run.campaign,exact:false}).click()
+    await page.getByRole('heading',{name:'Session workbench'}).waitFor()
+    assert.equal(writes.length,beforeActivity)
+    const reviewPane = page.getByRole('region',{name:'Document review'})
+    await reviewPane.getByText('Highest: Minor',{exact:true}).waitFor()
+    await reviewPane.locator('summary').click()
+    await reviewPane.getByText('A name is unverified.').waitFor()
+    const originalReview = run.documents[0].review
+    const originalFindings = run.documents[0].findings
+    // Go copies each structured finding into d.Findings using this exact format.
+    run.documents[0].review = {verdict:'minor',findings:[{...findings[1],verified:false}]}
+    run.documents[0].findings = ['minor / name_check: Check the name.']
+    run.version++
+    for(const stream of streams)stream.write('data: {"sequence":5}\n\n')
+    await page.getByText(`Run version ${run.version}`,{exact:true}).waitFor()
+    assert.match(await reviewPane.locator('summary').innerText(),/^Highest: Minor · 1 issue$/)
+    assert.equal(await reviewPane.getByText('Verdict: Minor').count(),0)
+    if(!(await reviewPane.locator('details').evaluate(e=>e.open))) await reviewPane.locator('summary').click()
+    await reviewPane.getByText('Check the name.',{exact:true}).waitFor()
+    assert.equal(await reviewPane.locator('li').count(),1)
+    const mechanicalFinding = 'Mechanical check: each stanza must contain exactly five lines'
+    run.documents[0].review = {verdict:'clean',findings:[]}
+    run.documents[0].findings = [mechanicalFinding]
+    run.version++
+    for(const stream of streams)stream.write('data: {"sequence":6}\n\n')
+    await reviewPane.getByText('Highest: Major',{exact:true}).waitFor()
+    await reviewPane.getByText('Verdict: Clean',{exact:true}).waitFor()
+    if(!(await reviewPane.locator('details').evaluate(e=>e.open))) await reviewPane.locator('summary').click()
+    await reviewPane.getByText(mechanicalFinding).waitFor()
+    run.documents[0].review = {verdict:'minor',findings:findings.map(f=>({...f,severity:'minor',verified:false}))}
+    run.documents[0].findings = [mechanicalFinding,longDescription]
+    run.version++
+    for(const stream of streams)stream.write('data: {"sequence":7}\n\n')
+    await reviewPane.getByText('Highest: Major · 4 issues',{exact:false}).waitFor()
+    await reviewPane.getByText(longDescription,{exact:true}).waitFor()
+    await widths()
+    run.documents[0].review = undefined
+    run.documents[0].findings = ['Validation failed: invalid review response.']
+    run.version++
+    for(const stream of streams)stream.write('data: {"sequence":8}\n\n')
+    await reviewPane.getByText('Highest: Not recorded',{exact:true}).waitFor()
+    await reviewPane.getByText('Validation failed: invalid review response.').waitFor()
+    assert.equal(await reviewPane.locator('details').count(),0)
+    await widths()
+    run.documents[0].review = originalReview
+    run.documents[0].findings = originalFindings
+    run.version++
+    for(const stream of streams)stream.write('data: {"sequence":9}\n\n')
+    await reviewPane.getByText('Highest: Minor',{exact:true}).waitFor()
+    await page.getByRole('button',{name:'Morning report',exact:true}).click()
     if(process.env.SCREENSHOT_DIR){await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/ledger-desktop.png`,fullPage:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/ledger-mobile.png`,fullPage:true})}
     await page.getByRole('button',{name:'Open session workbench'}).click()
     await page.getByRole('heading',{name:'Session workbench'}).waitFor()
@@ -148,6 +235,9 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     assert.ok((await raw.inputValue()).includes('acceptance_policy = "accept_minor"'))
     await policy.selectOption('accept_eligible')
     assert.ok((await raw.inputValue()).includes('acceptance_policy = "accept_eligible"'))
+    await policy.selectOption('accept_with_warnings')
+    assert.ok((await raw.inputValue()).includes('acceptance_policy = "accept_with_warnings"'))
+    await page.getByText('By default, review up to 3 drafts:',{exact:false}).waitFor()
     await policy.selectOption('hold')
     await policy.selectOption('')
     assert.ok(!(await raw.inputValue()).includes('acceptance_policy'))
@@ -178,10 +268,12 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByRole('button',{name:'Discard changes'}).click()
     assert.equal(await writer.getByLabel('Model name').inputValue(),'proposed')
     await writer.getByLabel('Model name').fill('saved-guided-model')
+    await policy.selectOption('accept_with_warnings')
     await page.getByRole('button',{name:'Compare changes'}).click()
     await page.getByRole('button',{name:'Confirm and save revision'}).click()
     await page.getByText('Model configuration saved.').waitFor()
-    assert.equal(models.text,original.replace('model = "proposed"','model = "saved-guided-model"'))
+    assert.equal(models.text,original.replace('model = "proposed"','model = "saved-guided-model"').replace('[documents.teaser]\n','[documents.teaser]\nacceptance_policy = "accept_with_warnings"\n'))
+    assert.equal(await policy.inputValue(),'accept_with_warnings')
     await page.getByRole('navigation').getByRole('button',{name:'Import recording'}).click()
     await widths()
     await page.getByText('SRT or VTT contains subtitles only',{exact:false}).waitFor()

@@ -45,6 +45,10 @@ func TestDurableEditorialWorkflow(t *testing.T) {
 					t.Error("wrong prior context", kind, d.Prior)
 				}
 			}
+			if d.Previous != "" && kind != "teaser" {
+				modelResponse(w, `{"edits":[]}`)
+				return
+			}
 			switch kind {
 			case "limerick":
 				modelResponse(w, "One\nTwo\nThree\nFour\nFive")

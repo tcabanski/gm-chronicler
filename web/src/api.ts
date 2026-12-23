@@ -1,7 +1,9 @@
-export type Document = {kind: string; text: string; revision: number; state: string; used: number; max: number; findings: string[] | null; review?: {verdict: string; findings: {severity:string; code:string; description:string; verified:boolean}[]}; history?: {revision:number; text:string; state:string}[]}
+export type Finding = {severity: string; code: string; description: string}
+export type Highest = 'clean' | 'minor' | 'major'
+export type Document = {kind: string; text: string; revision: number; state: string; used: number; max: number; findings: string[] | null; review?: {verdict: string; findings?: (Finding & {verified:boolean})[] | null}; history?: {revision:number; text:string; state:string}[]}
 export type Receipt = {destination: string; state: string; detail: string}
 export type Run = {id: string; campaign: string; slot: string; date: string; number: number; status: string; reason: string; version: number; source: {format?: string; recording: string; voices: string[] | null; tracks: {name: string; id: string}[] | null; cues?: unknown; cueCount?: number}; private?: boolean; standalone?: boolean; destination?: string; mapping: Record<string, string> | null; documents: Document[] | null; receipts: Receipt[] | null; modelRevision: string; approved: boolean; attempt?: number; canRetryEvidence?: boolean}
-export type Event = {sequence: number; run: string; at: string; stage: string; detail: string}
+export type Event = {sequence: number; run: string; at: string; stage: string; detail: string; review?: {kind: string; revision: number; state: string; highest: Highest; findings: Finding[]}}
 export type Snapshot = {runs: Run[] | null; events: Event[] | null; sequence: number; nextScan: string; csrf: string; modelsRevision: string; testMode?: boolean; automation?: boolean; scanConfigured?: boolean; scanning?: boolean}
 export type Campaign = {id: string; name: string; obsidianFolder: string; roster: string; guildId: string; notesChannelId: string; notesDelivery: boolean; foundryWorld: string; foundryPosting: boolean; revision: number}
 export type Campaigns = {local: Campaign[] | null; linked: Pick<Campaign, 'id' | 'name'>[] | null; scheduler: 'disconnected' | 'unavailable' | 'connected'}

@@ -216,7 +216,7 @@ func TestModelTransportBoundaries(t *testing.T) {
 			t.Errorf("accepted endpoint %s", endpoint)
 		}
 	}
-	if m, err := LoadModels("models.example.toml"); err != nil || m.RewriteLimit("variant") != 3 {
+	if m, err := LoadModels("models.example.toml"); err != nil || m.RewriteLimit("variant") != 2 {
 		t.Fatalf("example config: %v", err)
 	}
 }
@@ -269,8 +269,8 @@ func TestReasoningEscalationAndDefaults(t *testing.T) {
 		modelResponse(w, "A recap")
 	})
 	m.MaxRewrites = nil
-	for kind, want := range map[string]int{"full": 3, "snarky": 3, "limerick": 3, "dramatic": 3, "teaser": 2, "campaign so far": 2} {
-		if m.RewriteLimit(kind) != want || m.acceptancePolicy(kind) != "hold" {
+	for _, kind := range []string{"full", "snarky", "limerick", "dramatic", "teaser", "campaign so far"} {
+		if m.RewriteLimit(kind) != 2 || m.acceptancePolicy(kind) != "accept_with_warnings" {
 			t.Fatal("wrong defaults", kind)
 		}
 	}
@@ -278,7 +278,8 @@ func TestReasoningEscalationAndDefaults(t *testing.T) {
 	stronger.Model, stronger.ReasoningEffort = "stronger", "medium"
 	strongest := stronger
 	strongest.ReasoningEffort = "high"
-	m.Documents = map[string]DocumentModels{"full": {Prompt: "FORMAT_PREFERENCE", WriterEscalation: []WriterEscalation{{2, stronger}, {3, strongest}}}}
+	cap := 3
+	m.Documents = map[string]DocumentModels{"full": {MaxRewrites: &cap, Prompt: "FORMAT_PREFERENCE", WriterEscalation: []WriterEscalation{{2, stronger}, {3, strongest}}}}
 	m.Writer.ReasoningEffort = "low"
 	b, err := toml.Marshal(m)
 	if err != nil {

@@ -21,7 +21,10 @@ import (
 func localTestApp(t *testing.T) *App {
 	t.Helper()
 	m := modelFixture(t, func(w http.ResponseWriter, req *http.Request) {
-		var in struct{ Model string }
+		var in struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
 		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
 			t.Error(err)
 			return
@@ -30,7 +33,13 @@ func localTestApp(t *testing.T) *App {
 		case "evidence":
 			modelResponse(w, `{"coverage":[{"cue":1,"status":"evidence"},{"cue":2,"status":"no_event"},{"cue":3,"status":"no_event"}],"facts":[{"fact":"Someone says hello.","citations":[{"cue":1,"quote":"Hello."}]}]}`)
 		case "writer":
-			modelResponse(w, "A synthetic recap.")
+			var d DocumentInput
+			_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
+			if d.Previous != "" && d.Kind != "teaser" {
+				modelResponse(w, `{"edits":[]}`)
+			} else {
+				modelResponse(w, "A synthetic recap.")
+			}
 		case "reviewer":
 			modelResponse(w, `{"verdict":"clean","findings":[]}`)
 		default:

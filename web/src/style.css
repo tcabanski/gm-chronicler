@@ -455,18 +455,16 @@ input:disabled::file-selector-button { cursor: not-allowed; }
   margin: 12px 0;
 }
 
-.findings {
-  border-left: 3px solid var(--gold);
-  padding: 12px 16px;
-  background: var(--plum);
-  margin: 16px 0;
-}
-
-.findings ul {
-  padding-left: 20px;
-  margin: 8px 0 0;
+.review-findings {
+  margin: 4px 0;
   overflow-wrap: anywhere;
 }
+
+.review-findings summary { color: var(--ink); }
+.review-findings summary::marker, .review-level { color: var(--gold); }
+.review-findings ul { margin: 0; padding: 0 0 0 20px; }
+.review-findings li { padding: 8px 0; border-top: 1px solid var(--edge); }
+.review-findings li p { margin-top: 4px; }
 
 .diff {
   border-top: 1px solid var(--edge);
@@ -633,7 +631,7 @@ summary {
 .document-editor, .review-pane, .source-controls { min-width: 0; }
 .document-editor textarea { font-family: inherit; line-height: 1.65; min-height: 19rem; padding-inline: max(12px, calc((100% - 75ch) / 2)); }
 .review-pane { border-top: 1px solid var(--edge); padding-top: 16px; }
-.review-pane .findings { margin-top: 12px; }
+.review-pane .review-findings { margin-top: 8px; }
 .release p { margin-bottom: 12px; max-width: 75ch; }
 .release-grid { display: grid; gap: 24px; }
 .release-grid > div { min-width: 0; }

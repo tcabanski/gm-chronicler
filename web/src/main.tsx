@@ -1,7 +1,7 @@
 import {StrictMode, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react'
 import {createRoot} from 'react-dom/client'
 import {QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {actionId, json, label, request, stamp, type Action, type Campaign, type Document, type LinkedSession, type Models, type Run, type Snapshot} from './api'
+import {actionId, json, label, request, stamp, type Action, type Campaign, type Document, type Finding, type Highest, type LinkedSession, type Models, type Run, type Snapshot} from './api'
 import {ModelForm, modelForm} from './model-form'
 import {CampaignDirectory, Targets, useCampaigns} from './campaigns'
 import './style.css'
@@ -26,11 +26,32 @@ function RunList({runs, open}: {runs: Run[]; open: (id: string) => void}) {
     <button onClick={() => open(r.id)} aria-label={`Open ${r.campaign} session ${r.number}`}>Open session <span aria-hidden="true">→</span></button>
   </li>)}</ul>
 }
+function ReviewFindings({highest, findings, plain = [], prefix, disclose = true}: {highest: Highest | string; findings: Finding[]; plain?: string[]; prefix?: ReactNode; disclose?: boolean}) {
+  const count = findings.length + plain.length
+  const summary = <>{prefix && <>{prefix} · </>}<strong className="review-level">Highest: {label(highest)}</strong> · {count} {count === 1 ? 'issue' : 'issues'}</>
+  const issues = <ul>{findings.map((f,i) => <li key={i}><strong>{label(f.severity)}</strong> · <code>{f.code}</code><p>{f.description}</p></li>)}{plain.map((f,i) => <li key={`plain-${i}`}>{f}</li>)}</ul>
+  if (!count) return <p className="review-findings">{summary}</p>
+  return disclose ? <details className="review-findings"><summary>{summary}</summary>{issues}</details> : <div className="review-findings"><p>{summary}</p>{issues}</div>
+}
+
+function DocumentReview({doc}: {doc: Document}) {
+  const findings = doc.review?.findings ?? []
+  const plain = (doc.findings ?? []).filter(f => !findings.some(issue => [issue.description, `${issue.code}: ${issue.description}`, `${issue.severity}: ${issue.code}: ${issue.description}`, `${issue.severity} / ${issue.code}: ${issue.description}`].includes(f)))
+  const verdict = doc.review?.verdict
+  if (!verdict && !findings.length && !plain.length) return <p className="muted">No review findings recorded.</p>
+  const major = [verdict, ...findings.map(f => f.severity)].some(v => v === 'major' || v === 'mechanical') || (doc.findings ?? []).some(f => f.startsWith('Mechanical check:'))
+  const highest = major ? 'major' : verdict === 'minor' || findings.some(f => f.severity === 'minor') ? 'minor' : verdict === 'clean' ? 'clean' : 'Not recorded'
+  return <>{verdict && verdict !== highest && <p className="muted">Verdict: {label(verdict)}</p>}<ReviewFindings key={`${doc.kind}-${doc.revision}`} highest={highest} findings={findings} plain={plain} disclose={!!verdict}/></>
+}
+
 function Activity({snapshot, open}: {snapshot: Snapshot; open: (id: string) => void}) {
   const events = [...(snapshot.events ?? [])].sort((a,b) => b.sequence - a.sequence)
-  return events.length ? <ol className="activity">{events.map(e => <li key={e.sequence}>
-    <time dateTime={e.at}>{stamp(e.at)}</time><div><strong>{label(e.stage)}</strong><p>{e.detail}</p>{e.run && <button className="text-button" onClick={() => open(e.run)}> {snapshot.runs?.find(r => r.id === e.run)?.campaign ?? e.run} <span aria-hidden="true">→</span></button>}</div>
-  </li>)}</ol> : <Empty>No activity has been recorded.</Empty>
+  return events.length ? <ol className="activity">{events.map(e => {
+    const run = snapshot.runs?.find(r => r.id === e.run)
+    return <li key={e.sequence}>
+      <time dateTime={e.at}>{stamp(e.at)}</time><div><strong>{label(e.stage)}</strong>{e.review ? <ReviewFindings prefix={<>{label(e.review.kind)} · Revision {e.review.revision} · {label(e.review.state)}</>} highest={e.review.highest} findings={e.review.findings ?? []}/> : <p>{e.detail}</p>}{e.run && <button className="text-button" onClick={() => open(e.run)}>{run?.campaign ?? e.run}{run?.number != null && ` · Session ${run.number}`} <span aria-hidden="true">→</span></button>}</div>
+    </li>
+  })}</ol> : <Empty>No activity has been recorded.</Empty>
 }
 
 type View = 'morning' | 'sessions' | 'attention' | 'activity' | 'campaigns' | 'import' | 'models' | 'settings' | 'workbench'
@@ -281,7 +302,7 @@ function Workbench({run, csrf, stale, testMode, setDirty}: {run: Run; csrf:strin
       <div className="section-heading"><h3>{label(doc.kind)}</h3><span className="muted">Revision {doc.revision} · {doc.used} / {doc.max} rewrites used</span>{doc.text && <a className="button" href={`/api/runs/${encodeURIComponent(run.id)}/documents/${encodeURIComponent(doc.kind)}/pdf`}>Download private PDF</a>}</div>
       <div className="document-grid"><div className="document-editor"><label>Document text<textarea rows={Math.min(18,Math.max(6,text.split('\n').length+2))} value={text} readOnly={docEditLocked} disabled={mutation.isPending} onChange={e => setDraft(e.target.value === (draft?.doc ?? doc).text ? null : {version:draft?.version ?? run.version,doc:draft?.doc ?? doc,text:e.target.value})}/></label><p className="muted" role="status">{changed ? 'Local changes are not saved' : `Saved revision ${doc.revision}`}{doc.kind === 'full' && docs.length > 1 && ' · Editing the full recap reopens all dependent documents for review.'}</p>{doc.history?.length ? <details><summary>Earlier revisions ({doc.history.length})</summary>{[...doc.history].reverse().map(h => <details key={h.revision}><summary>Revision {h.revision} · {label(h.state)}</summary><pre className="history-text">{h.text}</pre></details>)}</details> : null}
       <div className="actions"><button className="primary" disabled={locked || !changed || !text.trim() || mappingChanged || docEditLocked || (!!shared && !reason.trim())} onClick={() => {if(!shared || window.confirm(`Reopen ${docs.filter(d=>d.kind!=='full'&&d.state!=='omitted').map(d=>label(d.kind)).join(', ')} for review?`)) docAction(shared?'correct shared fact':'edit',{revision:draft!.doc.revision,text,reason})}}>{shared?'Save correction and reopen':'Save edited draft'}</button><button disabled={locked || dirty || docLocked || !doc.text.trim()} onClick={() => docAction('review')}>Run review</button></div>
-      </div><section className="review-pane" aria-label="Document review"><h3>Document review</h3>{doc.review && <p className="muted">Verdict: {label(doc.review.verdict)}</p>}{(doc.findings ?? []).length > 0 ? <div className="findings"><h3>Review findings</h3><ul>{doc.findings!.map((f,i) => <li key={i}>{f}</li>)}</ul></div> : <p className="muted">No review findings recorded.</p>}
+      </div><section className="review-pane" aria-label="Document review"><h3>Document review</h3><DocumentReview doc={doc}/>
       <label>Reason or rewrite instructions <span className="muted">(required to rewrite, omit or accept warnings)</span><input value={reason} disabled={mutation.isPending || editingBlocked} onChange={e => {if(!reason) setReasonVersion(run.version); setReason(e.target.value)}}/></label>
       <div className="actions"><button disabled={locked || changed || mappingChanged || docLocked || !['held','reopened'].includes(doc.state) || !reason.trim()} onClick={() => docAction('rewrite',{reason})}>Rewrite draft</button><button disabled={locked || changed || mappingChanged || docLocked || !optionalDoc || !reason.trim()} onClick={() => {if(window.confirm(`Omit ${label(doc.kind)} from this session?`)) docAction('omit',{reason})}}>Omit document</button><button disabled={locked || changed || mappingChanged || docLocked || doc.state !== 'held' || doc.review?.verdict !== 'minor' || !reason.trim()} onClick={() => {if(window.confirm(`Accept revision ${doc.revision} of ${label(doc.kind)} with its warnings?`)) docAction('accept',{reason})}}>Accept warnings</button></div></section></div></> : <Empty>{run.status === 'interrupted' ? 'No drafts yet.' : 'Generate drafts above to begin document review.'}</Empty>}</section>
     <section className="panel release"><p className="eyebrow">03 / {run.private && !run.standalone ? 'Private review' : 'Publication'}</p><h2>{run.private && !run.standalone ? 'Review approval' : 'Release approval'}</h2>{(run.standalone || !run.private) && run.destination && <div className="campaign-targets"><h3>{run.private ? 'Publication disabled' : testMode ? 'Configured targets (publication disabled)' : 'Publication targets'}</h3><p>{run.destination}</p></div>}{standaloneTest && <p>Test mode: this standalone session cannot be published.</p>}<div className="release-grid"><div>{standaloneTest ? <p>Review and download documents locally. Approval is unavailable in test mode. {run.private ? 'This session was imported in test mode; create a new live session to publish.' : 'Return to live mode to approve this session.'}</p> : <><p>{run.approved ? run.private ? 'Private review approved for this session.' : 'Publication has been approved for this session.' : run.private ? 'Approval records review of this private import; it cannot enable publication.' : 'Approval is separate from accepting individual documents and does not itself publish. Approve only when all documents have been accepted or intentionally omitted.'}</p><button disabled={locked || dirty || !approvedDocs || run.approved || released} onClick={() => {if(window.confirm(run.private ? 'Approve the accepted documents for private review only?' : 'Approve publication of the accepted documents for this session?')) act('approve')}}>{run.private ? 'Approve private review' : 'Approve publication'}</button></>}{run.approved && !released && !run.receipts?.some(r=>['verified','queued','intent','uncertain','local journal'].includes(r.state)) && <button disabled={locked || dirty} onClick={()=>act('unapprove')}>Withdraw approval</button>}

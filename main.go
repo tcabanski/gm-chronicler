@@ -119,11 +119,28 @@ type Run struct {
 	Internal         json.RawMessage   `json:"internal,omitempty"`
 }
 type Event struct {
-	Sequence int64  `json:"sequence"`
-	Run      string `json:"run"`
-	At       string `json:"at"`
-	Stage    string `json:"stage"`
-	Detail   string `json:"detail"`
+	Sequence int64        `json:"sequence"`
+	Run      string       `json:"run"`
+	At       string       `json:"at"`
+	Stage    string       `json:"stage"`
+	Detail   string       `json:"detail"`
+	Review   *EventReview `json:"review,omitempty"`
+}
+type EventReview struct {
+	Kind     string         `json:"kind"`
+	Revision int            `json:"revision"`
+	State    string         `json:"state"`
+	Highest  string         `json:"highest"`
+	Findings []EventFinding `json:"findings"`
+}
+type EventFinding struct {
+	Severity    string `json:"severity"`
+	Code        string `json:"code"`
+	Description string `json:"description"`
+}
+type verdictDetail struct {
+	Detail string       `json:"detail"`
+	Review *EventReview `json:"review"`
 }
 type Action struct {
 	Action   string            `json:"action"`
@@ -373,6 +390,13 @@ func (a *App) events(after int64, limit int) ([]Event, error) {
 		var v Event
 		if e = rows.Scan(&v.Sequence, &v.Run, &v.At, &v.Stage, &v.Detail); e != nil {
 			return nil, e
+		}
+		// Only the internal verdict writer emits structured review details.
+		if v.Stage == "verdict" {
+			var detail verdictDetail
+			if json.Unmarshal([]byte(v.Detail), &detail) == nil && detail.Review != nil {
+				v.Detail, v.Review = detail.Detail, detail.Review
+			}
 		}
 		out = append(out, v)
 	}

@@ -1,7 +1,7 @@
 import {parseTOML, getStaticTOMLValue, type AST} from 'toml-eslint-parser'
 
 type Kind = 'string' | 'integer' | 'endpoints' | 'prompt' | 'policy'
-const policies = ['hold', 'accept_minor', 'accept_eligible']
+const policies = ['hold', 'accept_minor', 'accept_eligible', 'accept_with_warnings']
 const steps = ['evidence', 'writer', 'reviewer']
 const documents = ['full', 'variant', 'cumulative', 'teaser', 'limerick', 'snarky', 'dramatic']
 const keys = (key: AST.TOMLKey) => key.keys.map(k => k.type === 'TOMLBare' ? k.name : k.value)
@@ -70,7 +70,7 @@ export function ModelForm({ast, text, onChange, invalid, setInvalid, disabled}: 
       <p className="muted">Use install-allowlisted HTTPS chat/completions URLs without query strings, credentials or redirects. Existing credential file/environment references are kept; never enter API tokens here or in TOML.</p>
     </fieldset>
     <fieldset><legend>Processing steps</legend><p className="muted">Additional prompts extend the built-in safety prompts. Reasoning effort is provider-dependent; leave unset for the provider default.</p><div className="model-steps">{route(['evidence'],'1 / Evidence extraction')}{route(['writer'],'2 / Draft writing')}{route(['reviewer'],'3 / Independent review')}</div></fieldset>
-    <fieldset><legend>Document rewrite limits</legend><p className="muted">Leave blank to inherit the configured default. Variant types inherit variant settings unless overridden. Per-round escalation routes can be set in Advanced TOML.</p><div className="rewrite-grid">{documents.map(d=><fieldset key={d}><legend>{d[0].toUpperCase()+d.slice(1)}</legend>{input(['documents',d],'max_rewrites',`${d[0].toUpperCase()+d.slice(1)} max rewrites`,'integer','Inherit')}{input(['documents',d],'acceptance_policy','Acceptance policy','policy')}{input(['documents',d],'prompt','Document prompt','prompt','Inherit')}</fieldset>)}</div></fieldset>
+    <fieldset><legend>Document rewrite limits</legend><p className="muted">By default, review up to 3 drafts: the initial draft plus 2 targeted edits. Explicit rewrite caps and the hold policy still apply. Accept with warnings can accept remaining review issues after the allowed edits; hard safety and format checks still apply, and session approval is separate. Leave blank to inherit the configured default. Variant types inherit variant settings unless overridden. Per-round escalation routes can be set in Advanced TOML.</p><div className="rewrite-grid">{documents.map(d=><fieldset key={d}><legend>{d[0].toUpperCase()+d.slice(1)}</legend>{input(['documents',d],'max_rewrites',`${d[0].toUpperCase()+d.slice(1)} max rewrites`,'integer','Inherit')}{input(['documents',d],'acceptance_policy','Acceptance policy','policy')}{input(['documents',d],'prompt','Document prompt','prompt','Inherit')}</fieldset>)}</div></fieldset>
     {!!overrides.length && <fieldset><legend>Existing document route overrides</legend><div className="model-steps">{overrides}</div></fieldset>}
   </div>
 }
