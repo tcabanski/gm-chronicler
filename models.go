@@ -25,8 +25,8 @@ import (
 
 const (
 	EvidencePromptVersion = "evidence-v1"
-	WriterPromptVersion   = "writer-v6"
-	ReviewPromptVersion   = "review-v6"
+	WriterPromptVersion   = "writer-v7"
+	ReviewPromptVersion   = "review-v7"
 )
 
 // SourceCue is a numbered transcript cue, not an arbitrary chunk of text.

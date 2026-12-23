@@ -45,16 +45,33 @@ func TestFormatPromptRequests(t *testing.T) {
 				if req.Messages[0].Role != "system" || req.Messages[1].Role != "user" || !strings.Contains(system, tc.marker) {
 					t.Error("missing role separation or format rubric")
 				}
-				for _, phrase := range []string{"natural, idiomatic human language", "No em or en dashes", "relationships, clue chains and payoffs", "hero points", "An attempt or promise is not its fulfillment", "actual resumption point", "Length alone is not grounds for a hard hold", "Compress entire combats into their key reversals", "individual spell effects unless pivotal", "strongest supported image", "delete any weaker trailing sentence", "administrative healing footers", "Request specific cuts or compressions", "Keep normal lengths even after edits"} {
+				for _, phrase := range []string{"natural, idiomatic human language", "No em or en dashes", "relationships, clue chains and payoffs", "hero points", "An attempt or promise is not its fulfillment", "actual resumption point", "Length alone is not grounds for a hard hold", "Compress routine combat exchanges", "individual spell effects unless pivotal", "When tactics are the story, give them space", "preserve consequential choices, their sequence, named agency, stakes and outcomes", "strongest supported image", "Delete any weaker trailing sentence", "administrative healing footers", "Request specific cuts or compressions", "Keep normal lengths even after edits"} {
 					if !strings.Contains(system, phrase) {
 						t.Errorf("missing story-first guidance: %s", phrase)
 					}
 				}
+				for _, obsolete := range []string{"Vary endings", "Compress entire combats", "never rounds of combat", "weary correspondent", "distinct comic angle"} {
+					if strings.Contains(system, obsolete) {
+						t.Errorf("conflicting editorial guidance: %s", obsolete)
+					}
+				}
 				for _, check := range []struct{ rubric, phrase string }{
 					{"Full:", "900–1050 body words (aim 950)"},
-					{"Full:", "up to 1800 words, never rounds of combat"},
-					{"Snarky:", "silently identify 2–3 anchored jokes in separate paragraphs"},
-					{"Snarky:", "neutral narration with one aside fails"},
+					{"Full:", "up to 1800 words, including consequential tactical sequences when needed, not routine roll logs"},
+					{"Snarky:", "a sustained affectionate roast a player can perform aloud"},
+					{"Snarky:", "let the real consequences puncture it"},
+					{"Snarky:", "escalate through linked decisions, and call back to earlier setups"},
+					{"Snarky:", "short punchlines at sentence or paragraph ends"},
+					{"Snarky:", "Never mock players or sensitive subjects, invent events or dialogue, or pad for a joke"},
+					{"Snarky:", "Synthetic craft example only, not campaign facts. Before:"},
+					{"Snarky:", "After: Mira's solution"},
+					{"Snarky:", "never borrow these lines or details in an output"},
+					{"Snarky:", "silently test the jokes as heard aloud"},
+					{"Snarky:", "2–3 genuinely funny, fact-anchored setups and payoffs across separate paragraphs"},
+					{"Snarky:", "Do not credit bare understatement, neutral combat laundry lists, stock asides or funny source quotes alone"},
+					{"Snarky:", "A straight summary with wry bookends fails the required voice (major, code voice)"},
+					{"Snarky:", "Locate flat passages and give precise actionable guidance"},
+					{"Snarky:", "In targeted edits, replace those weak passages in place rather than adding a joke appendix"},
 					{"Dramatic:", "concrete previously-on opener"},
 					{"Limerick:", "normally 5 stanzas and 150–165 body words"},
 					{"Limerick:", "one story beat and a witty fifth line"},
@@ -75,7 +92,7 @@ func TestFormatPromptRequests(t *testing.T) {
 						t.Errorf("unexpected rubric presence: %s", label)
 					}
 				}
-				for _, phrase := range []string{"sole factual backbone", "omitted secondary beats are not defects", "do not demand extra beats"} {
+				for _, phrase := range []string{"sole factual backbone", "never add details from source cues, evidence or context that are absent from it", "Players choose ONE version to read aloud, not multiple perspectives", "same story with the same emphasis as the accepted full", "preserve key decisions, named agency, stakes, consequences and actual resumption point", "Adapt compression, tone, rhythm and form, not story priorities", "Never seek different information, spotlight or ending just for variety", "the same payoff or exact quote across formats is a strength", "omitted secondary beats are not defects", "do not demand extra beats"} {
 					if strings.Contains(system, phrase) != short {
 						t.Errorf("incorrect short variant guidance: %s", phrase)
 					}
@@ -107,7 +124,14 @@ func TestFormatPromptRequests(t *testing.T) {
 						t.Error("wrong local measurements or edit budget")
 					}
 				}
+				if strings.Contains(data, "Mira") || strings.Contains(data, "Dev uninstalled it") {
+					t.Error("synthetic craft example leaked into story data")
+				}
 				if calls <= 2 {
+					var payload DocumentInput
+					if json.Unmarshal([]byte(data), &payload) != nil || payload.Backbone != input.Backbone {
+						t.Error("writer lost accepted backbone")
+					}
 					targeted := calls == 2 && tc.kind != "teaser"
 					if req.Model != "writer" || (req.ResponseFormat["type"] == "json_object") != targeted || strings.Contains(system, editPrompt) != targeted || !strings.Contains(system, WriterPromptVersion) {
 						t.Error("incorrect writer contract")
@@ -131,7 +155,7 @@ func TestFormatPromptRequests(t *testing.T) {
 					Input     DocumentInput
 					Candidate string
 				}
-				if json.Unmarshal([]byte(data), &payload) != nil || payload.Candidate != candidate || payload.Input.Previous != "" || payload.Input.Feedback != nil || len(payload.Input.SourceCues) != len(input.SourceCues) {
+				if json.Unmarshal([]byte(data), &payload) != nil || payload.Candidate != candidate || payload.Input.Previous != "" || payload.Input.Feedback != nil || payload.Input.Backbone != input.Backbone || len(payload.Input.SourceCues) != len(input.SourceCues) {
 					t.Error("review independence or source cues lost")
 				}
 				if calls == 3 {
@@ -141,7 +165,11 @@ func TestFormatPromptRequests(t *testing.T) {
 					if data != firstReviewData || !strings.Contains(system, "unsupported citation: unknown cue 99") || strings.Contains(system, "OLD_PROVIDER_OUTPUT") {
 						t.Error("incorrect corrective review")
 					}
-					modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Synthetic factual defect","verified":true,"citations":[{"cue":2,"quote":"We opened the first door"}]}]}`)
+					if tc.style == "snarky" {
+						modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"voice","description":"Flat passage 'They stayed there.': replace it with a payoff to the door opening that emphasizes going nowhere.","verified":true,"citations":[]}]}`)
+					} else {
+						modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Synthetic factual defect","verified":true,"citations":[{"cue":2,"quote":"We opened the first door"}]}]}`)
+					}
 				}
 			})
 			ctx := context.Background()
@@ -158,8 +186,11 @@ func TestFormatPromptRequests(t *testing.T) {
 				t.Fatalf("expected citation rejection: %v", err)
 			}
 			v, corrected, err := m.review(ctx, input, candidate, err.Error())
-			if err != nil || calls != 4 || corrected.PromptVersion == receipt.PromptVersion || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
+			if err != nil || calls != 4 || receipt.PromptVersion != "review-v7" || corrected.PromptVersion != "review-v7-corrected" || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
 				t.Fatalf("review altered or correction failed: %+v, %v", v, err)
+			}
+			if tc.style == "snarky" && (v.Findings[0].Code != "voice" || len(v.Findings[0].Citations) != 0) {
+				t.Fatalf("major voice finding altered: %+v", v.Findings[0])
 			}
 		})
 	}

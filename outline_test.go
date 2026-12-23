@@ -92,6 +92,9 @@ func TestOutlineWorkflow(t *testing.T) {
 				prompt, data := payload.Messages[0].Content, payload.Messages[1].Content
 				if strings.HasPrefix(prompt, outlineVersion+"\n") {
 					calls = append(calls, "outline")
+					if !strings.HasPrefix(prompt, "outline-v2\n") || !strings.Contains(prompt, "Compress routine combat into key reversals") || !strings.Contains(prompt, "when tactics are the story, give narrative weight to the consequential sequence of tactical choices, risks, reversals and results") || !strings.Contains(prompt, "No roll-by-roll logs") {
+						t.Error("outline request missing updated combat guidance or version")
+					}
 					if payload.Model != "writer" || payload.MaxTokens != 1200 || payload.ResponseFormat["type"] != "json_object" {
 						t.Error("wrong outline route/limits")
 					}
