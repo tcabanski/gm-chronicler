@@ -208,7 +208,7 @@ func TestChronicleModelInputs(t *testing.T) {
 	}
 }
 
-func TestChronicleEditionPromptsAndGrowth(t *testing.T) {
+func TestChronicleEditionPromptsAndLongerCorrections(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, marker string
 		base               *ChronicleBase
@@ -237,7 +237,7 @@ func TestChronicleEditionPromptsAndGrowth(t *testing.T) {
 					return
 				}
 				prompt, payload := in.Messages[0].Content, in.Messages[1].Content
-				if !strings.Contains(prompt, tc.marker) || strings.Contains(prompt, "100–175 body words") != tc.bounded || strings.Contains(prompt, "up to 300") != tc.bounded || strings.Contains(prompt, "no prior played history") != (tc.mode == "initial") || strings.Contains(prompt, "ONLY the new passage") != (tc.mode == "continuation") {
+				if !strings.Contains(prompt, tc.marker) || strings.Contains(prompt, "100–175 body words") != tc.bounded || strings.Contains(prompt, "around 300 words") != tc.bounded || strings.Contains(prompt, "no prior played history") != (tc.mode == "initial") || strings.Contains(prompt, "ONLY the new passage") != (tc.mode == "continuation") {
 					t.Error("wrong edition rubric", prompt)
 				}
 				if !strings.Contains(payload, full) || (tc.aggregate != "" && !strings.Contains(payload, tc.aggregate)) {
@@ -255,12 +255,8 @@ func TestChronicleEditionPromptsAndGrowth(t *testing.T) {
 				t.Fatal("wrong edition input", input)
 			}
 			got, _, err := m.Write(context.Background(), input)
-			if tc.bounded {
-				if _, ok := err.(rejectedEdit); !ok || got != "" {
-					t.Fatal("continuation growth not rejected", err)
-				}
-			} else if err != nil || got != candidate {
-				t.Fatal("historical edit rejected", err)
+			if err != nil || got != candidate {
+				t.Fatal("longer chronicle edit rejected", err)
 			}
 			if _, _, err := m.Review(context.Background(), input, candidate); err != nil {
 				t.Fatal(err)

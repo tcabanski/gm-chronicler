@@ -45,7 +45,7 @@ func TestFormatPromptRequests(t *testing.T) {
 				if req.Messages[0].Role != "system" || req.Messages[1].Role != "user" || !strings.Contains(system, tc.marker) {
 					t.Error("missing role separation or format rubric")
 				}
-				for _, phrase := range []string{"natural, idiomatic human language", "No em or en dashes", "relationships, clue chains and payoffs", "hero points", "An attempt or promise is not its fulfillment", "actual resumption point", "Length alone is not grounds for a hard hold", "Compress routine combat exchanges", "individual spell effects unless pivotal", "When tactics are the story, give them space", "preserve consequential choices, their sequence, named agency, stakes and outcomes", "strongest supported image", "Delete any weaker trailing sentence", "administrative healing footers", "Request specific cuts or compressions", "Keep normal lengths even after edits"} {
+				for _, phrase := range []string{"natural, idiomatic human language", "No em or en dashes", "relationships, clue chains and payoffs", "hero points", "An attempt or promise is not its fulfillment", "actual resumption point", "Length alone never warrants a finding, rewrite or hold", "Compress routine combat exchanges", "individual spell effects unless pivotal", "When tactics are the story, give them space", "preserve consequential choices, their sequence, named agency, stakes and outcomes", "strongest supported image", "Delete any weaker trailing sentence", "administrative healing footers", "Request specific cuts or compressions", "Never discard, weaken or postpone an essential correction"} {
 					if !strings.Contains(system, phrase) {
 						t.Errorf("missing story-first guidance: %s", phrase)
 					}
@@ -57,14 +57,16 @@ func TestFormatPromptRequests(t *testing.T) {
 				}
 				for _, check := range []struct{ rubric, phrase string }{
 					{"Full:", "900–1050 body words (aim 950)"},
-					{"Full:", "up to 1800 words, including consequential tactical sequences when needed, not routine roll logs"},
+					{"Full:", "1800 words as a loose guideline"},
 					{"Snarky:", "a sustained affectionate roast a player can perform aloud"},
 					{"Snarky:", "let the real consequences puncture it"},
 					{"Snarky:", "escalate through linked decisions, and call back to earlier setups"},
 					{"Snarky:", "short punchlines at sentence or paragraph ends"},
 					{"Snarky:", "Never mock players or sensitive subjects, invent events or dialogue, or pad for a joke"},
-					{"Snarky:", "Synthetic craft example only, not campaign facts. Before:"},
-					{"Snarky:", "After: Mira's solution"},
+					{"Snarky:", "Synthetic craft contrasts only, not campaign facts"},
+					{"Snarky:", "Setup/reversal."},
+					{"Snarky:", "Escalation."},
+					{"Snarky:", "Callback."},
 					{"Snarky:", "never borrow these lines or details in an output"},
 					{"Snarky:", "silently test the jokes as heard aloud"},
 					{"Snarky:", "2–3 genuinely funny, fact-anchored setups and payoffs across separate paragraphs"},
@@ -97,7 +99,7 @@ func TestFormatPromptRequests(t *testing.T) {
 						t.Errorf("incorrect short variant guidance: %s", phrase)
 					}
 				}
-				for _, phrase := range []string{"190–210", "up to 275", "2–4 paragraphs"} {
+				for _, phrase := range []string{"190–210", "within 240", "Above 275", "2–4 paragraphs"} {
 					if strings.Contains(system, phrase) != (short && tc.style != "limerick") {
 						t.Errorf("incorrect prose guidance: %s", phrase)
 					}
@@ -108,6 +110,9 @@ func TestFormatPromptRequests(t *testing.T) {
 					}
 				}
 				measured := calls > 2 || (calls == 2 && tc.kind != "teaser")
+				if strings.Contains(system, "Estimated read-aloud time:") != (measured && tc.style != "limerick") || strings.Contains(system, "Advisory replacement budget:") != (calls == 2 && short && tc.style != "limerick") || strings.Contains(data, "Advisory replacement budget:") || strings.Contains(data, "Estimated read-aloud time:") {
+					t.Error("incorrect isolation of pacing measurements or replacement budget")
+				}
 				if strings.Contains(system, "Measured body word count:") != measured || strings.Contains(system, "Measured stanza count:") != (measured && tc.style == "limerick") || strings.Contains(system, "Measured paragraph count:") != (measured && tc.style != "limerick") || strings.Contains(data, "Measured") {
 					t.Error("incorrect measurement placement")
 				}
@@ -124,7 +129,7 @@ func TestFormatPromptRequests(t *testing.T) {
 						t.Error("wrong local measurements or edit budget")
 					}
 				}
-				if strings.Contains(data, "Mira") || strings.Contains(data, "Dev uninstalled it") {
+				if strings.Contains(data, "Neri") || strings.Contains(data, "emergency was arithmetic") {
 					t.Error("synthetic craft example leaked into story data")
 				}
 				if calls <= 2 {
@@ -186,7 +191,7 @@ func TestFormatPromptRequests(t *testing.T) {
 				t.Fatalf("expected citation rejection: %v", err)
 			}
 			v, corrected, err := m.review(ctx, input, candidate, err.Error())
-			if err != nil || calls != 4 || receipt.PromptVersion != "review-v7" || corrected.PromptVersion != "review-v7-corrected" || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
+			if err != nil || calls != 4 || receipt.PromptVersion != "review-v8" || corrected.PromptVersion != "review-v8-corrected" || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
 				t.Fatalf("review altered or correction failed: %+v, %v", v, err)
 			}
 			if tc.style == "snarky" && (v.Findings[0].Code != "voice" || len(v.Findings[0].Citations) != 0) {
@@ -215,10 +220,13 @@ func TestBodyMeasures(t *testing.T) {
 	}
 }
 
-func TestInitialAndTeaserWritesHaveNoGrowthGate(t *testing.T) {
+func TestInitialAndTeaserWritesMayExceedGuidelines(t *testing.T) {
 	for _, kind := range []string{"variant", "teaser"} {
 		t.Run(kind, func(t *testing.T) {
 			body := strings.Repeat("word ", 300) + "end"
+			if kind == "teaser" {
+				body = "The gate ahead\n\n" + body
+			}
 			calls := 0
 			m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				calls++
@@ -230,64 +238,66 @@ func TestInitialAndTeaserWritesHaveNoGrowthGate(t *testing.T) {
 			}
 			got, _, err := m.Write(context.Background(), in)
 			if err != nil || got != body || calls != 1 {
-				t.Fatalf("unexpected non-targeted growth gate: %v", err)
+				t.Fatalf("unexpected non-targeted length rejection: %v", err)
 			}
 		})
 	}
 }
 
-func TestShortTargetedEditGrowth(t *testing.T) {
+func TestAdvisoryReplacementBudget(t *testing.T) {
 	for _, tc := range []struct {
-		kind, style                          string
-		oldWords, words, oldStanzas, stanzas int
-		reject                               bool
+		words, seconds  int
+		budget, example string
 	}{
-		{"variant", "snarky", 240, 241, 1, 1, false},
-		{"variant", "dramatic", 240, 275, 1, 1, false},
-		{"variant", "snarky", 275, 276, 1, 1, true},
-		{"variant", "dramatic", 280, 279, 1, 1, false},
-		{"variant", "dramatic", 280, 280, 1, 1, false},
-		{"variant", "", 279, 280, 1, 1, true},
-		{"variant", "limerick", 180, 181, 6, 6, false},
-		{"variant", "limerick", 180, 220, 6, 7, false},
-		{"variant", "limerick", 220, 221, 6, 6, true},
-		{"variant", "limerick", 180, 180, 7, 8, true},
-		{"variant", "limerick", 230, 229, 9, 8, false},
-		{"variant", "limerick", 230, 229, 8, 9, true},
-		{"variant", "limerick", 230, 231, 9, 8, true},
-		{"variant", "limerick", 230, 230, 8, 8, false},
-		{"full", "", 1799, 1800, 1, 1, false},
-		{"full", "", 1800, 1801, 1, 1, true},
-		{"full", "", 1900, 1850, 1, 1, false},
-		{"cumulative", "", 275, 300, 1, 1, false},
-		{"cumulative", "", 300, 301, 1, 1, true},
-		{"cumulative", "", 320, 310, 1, 1, false},
+		{190, 95, "50 words of net headroom", "X + 50 back"},
+		{239, 120, "1 words of net headroom", "X + 1 back"},
+		{240, 120, "0 words of net headroom", "X + 0 back"},
+		{241, 121, "net reduction of 1 words", "40 words out -> 39 back"},
+		{275, 138, "net reduction of 35 words", "40 words out -> 5 back"},
+		{276, 138, "net reduction of 36 words", "40 words out -> 4 back"},
+		{300, 150, "net reduction of 60 words", "40 words out -> 0 back"},
 	} {
-		t.Run(fmt.Sprintf("%s/%s/%d-%d/%d-%d", tc.kind, tc.style, tc.oldWords, tc.words, tc.oldStanzas, tc.stanzas), func(t *testing.T) {
-			// Preserve title and one body word; patch the remaining unique passage.
-			passage := func(words, stanzas int) string {
-				return strings.Repeat(" word", words-stanzas) + strings.Repeat("\n\nword", stanzas-1)
+		document := "# Excluded title\n\n" + strings.Repeat("word ", tc.words)
+		prompt := shortMeasurePrompt("snarky", document, true)
+		for _, want := range []string{tc.budget, tc.example, fmt.Sprintf("Estimated read-aloud time: %d seconds", tc.seconds)} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%d words: missing %q in %q", tc.words, want, prompt)
 			}
-			before, after := passage(tc.oldWords, tc.oldStanzas), passage(tc.words, tc.stanzas)
-			original := "# Ignored heading\n\nAnchor" + before
-			patch, _ := json.Marshal(map[string]any{"edits": []map[string]string{{"before": before, "after": after}}})
+		}
+	}
+}
+
+func TestTargetedCorrectionsMayExceedGuidelines(t *testing.T) {
+	const verse = "The party set out for the gate\nWith provisions to cover their fate\nThey carried a sack\nTo bring treasure back\nAnd arrived at the gate rather late."
+	const extra = "\n\nMira stayed back by the gate\nTo give her companions a wait\nShe held them a path\nThrough the enemy's wrath\nAnd escaped before it was late."
+	for _, tc := range []struct {
+		kind, style, original, before, after string
+	}{
+		{"variant", "snarky", strings.Repeat("word ", 274) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
+		{"variant", "dramatic", strings.Repeat("word ", 274) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
+		{"variant", "", strings.Repeat("word ", 274) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
+		{"full", "", strings.Repeat("word ", 1800) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
+		{"cumulative", "", strings.Repeat("word ", 300) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
+		{"variant", "limerick", strings.Repeat(verse+"\n\n", 6) + strings.Replace(verse, "rather late.", "just in time.", 1), "just in time.", "rather late." + extra},
+	} {
+		t.Run(tc.kind+"/"+tc.style, func(t *testing.T) {
+			patch, _ := json.Marshal(map[string]any{"edits": []map[string]string{{"before": tc.before, "after": tc.after}}})
 			calls := 0
 			m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) { calls++; modelResponse(w, string(patch)) })
 			m.MaxResponseBytes = 32768
-			in := DocumentInput{Kind: tc.kind, Style: tc.style, Title: "Synthetic", Backbone: "Accepted", Evidence: []Evidence{{}}, Previous: original, Rewrite: 1}
+			in := DocumentInput{Kind: tc.kind, Style: tc.style, Title: "Synthetic", Backbone: "Mira held the gate while the others escaped.", Evidence: []Evidence{{}}, Previous: tc.original, Rewrite: 2}
 			if tc.kind == "cumulative" {
 				in.ChronicleMode = "continuation"
 			}
 			got, receipt, err := m.Write(context.Background(), in)
-			if calls != 1 || receipt.TotalTokens == nil {
-				t.Fatal("lost completed edit receipt")
+			if err != nil || got != strings.Replace(tc.original, tc.before, tc.after, 1) || calls != 1 || receipt.TotalTokens == nil || *receipt.TotalTokens != 80 {
+				t.Fatalf("longer correction lost: calls=%d err=%v usage=%+v", calls, err, receipt)
 			}
-			if tc.reject {
-				if _, ok := err.(rejectedEdit); !ok || got != "" {
-					t.Fatalf("expected safe growth rejection: %v", err)
+			if tc.style == "limerick" {
+				words, stanzas := bodyMeasures(got)
+				if words <= 220 || stanzas != 8 || mechanicalFinding(Document{Kind: "limerick", Text: got}) != "" || mechanicalFinding(Document{Kind: "limerick", Text: got + "\nSixth line"}) == "" {
+					t.Fatal("stanza count or five-line format guard changed")
 				}
-			} else if err != nil || got != "# Ignored heading\n\nAnchor"+after {
-				t.Fatalf("unexpected edit rejection: %v", err)
 			}
 		})
 	}
