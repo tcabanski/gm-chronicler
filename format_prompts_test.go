@@ -99,9 +99,29 @@ func TestFormatPromptRequests(t *testing.T) {
 						t.Errorf("incorrect short variant guidance: %s", phrase)
 					}
 				}
+				prose := short && tc.style != "limerick"
 				for _, phrase := range []string{"190–210", "within 240", "Above 275", "2–4 paragraphs"} {
-					if strings.Contains(system, phrase) != (short && tc.style != "limerick") {
+					if strings.Contains(system, phrase) != prose {
 						t.Errorf("incorrect prose guidance: %s", phrase)
+					}
+				}
+				for _, check := range []struct {
+					phrase string
+					want   bool
+				}{
+					{"45 words for the conflict, 95 for the turning point and key choice, and 60 for the outcome", prose && calls == 1},
+					{"single selective narrative", prose && calls == 1},
+					{"A missing fact is material only if without it listeners would misunderstand", prose && calls > 2},
+					{"Still correct actively wrong claims precisely", prose && calls > 2},
+					{"Do not demand equal spotlight, every attack or spell, every rescue, how each foe fell", prose && calls > 2},
+					{"name concrete expendable passages to cut or shorter replacements of roughly equivalent length", prose && calls > 2},
+					{"only if the draft is above 240 words or to make room for a legitimate fix", prose && calls == 2},
+					{"even if not separately flagged", prose && calls == 2},
+					{"silently plan the net change across all affected spans toward 200–240 words", prose && calls == 2},
+					{"Do not delete facts or payoffs merely for length", prose && calls == 2},
+				} {
+					if strings.Contains(system, check.phrase) != check.want || strings.Contains(data, check.phrase) {
+						t.Errorf("incorrect stage-specific prose guidance: %s", check.phrase)
 					}
 				}
 				for _, phrase := range []string{"150–165", "5 stanzas", "7 stanzas and 220 words", "exactly five nonempty lines"} {
@@ -191,7 +211,7 @@ func TestFormatPromptRequests(t *testing.T) {
 				t.Fatalf("expected citation rejection: %v", err)
 			}
 			v, corrected, err := m.review(ctx, input, candidate, err.Error())
-			if err != nil || calls != 4 || receipt.PromptVersion != "review-v8" || corrected.PromptVersion != "review-v8-corrected" || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
+			if err != nil || calls != 4 || receipt.PromptVersion != "review-v9" || corrected.PromptVersion != "review-v9-corrected" || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
 				t.Fatalf("review altered or correction failed: %+v, %v", v, err)
 			}
 			if tc.style == "snarky" && (v.Findings[0].Code != "voice" || len(v.Findings[0].Citations) != 0) {
@@ -249,13 +269,13 @@ func TestAdvisoryReplacementBudget(t *testing.T) {
 		words, seconds  int
 		budget, example string
 	}{
-		{190, 95, "50 words of net headroom", "X + 50 back"},
-		{239, 120, "1 words of net headroom", "X + 1 back"},
-		{240, 120, "0 words of net headroom", "X + 0 back"},
-		{241, 121, "net reduction of 1 words", "40 words out -> 39 back"},
-		{275, 138, "net reduction of 35 words", "40 words out -> 5 back"},
-		{276, 138, "net reduction of 36 words", "40 words out -> 4 back"},
-		{300, 150, "net reduction of 60 words", "40 words out -> 0 back"},
+		{190, 95, "net headroom toward 240 (words): 50", "X + 50 back"},
+		{239, 120, "net headroom toward 240 (words): 1", "X + 1 back"},
+		{240, 120, "net headroom toward 240 (words): 0", "X + 0 back"},
+		{241, 121, "net reduction of 1 word toward 240", "replacement word count of X - 1,"},
+		{275, 138, "net reduction of 35 words", "replacement word count of X - 35,"},
+		{276, 138, "net reduction of 36 words", "replacement word count of X - 36,"},
+		{363, 182, "net reduction of 123 words", "replacement word count of X - 123,"},
 	} {
 		document := "# Excluded title\n\n" + strings.Repeat("word ", tc.words)
 		prompt := shortMeasurePrompt("snarky", document, true)

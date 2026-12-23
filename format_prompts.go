@@ -15,6 +15,16 @@ const shortVariantPrompt = `The accepted full recap is the sole factual backbone
 
 const proseOpenerPrompt = `Aim for 190–210 body words (about 200) in 2–4 paragraphs; prefer within 240 words (about two minutes at 120 words/minute). 275 words is an exceptional guideline, not a ceiling. Above 240, look for expendable repetition, optional recitation and overexplained transitions to replace or cut. Above 275, scrutinize each secondary beat: replace repeated exchanges with their consequential turn, merge duplicate setup and explanation, and look for optional recitation to drop to make room for necessary corrections. Preserve agency, causality, important corrected material and earned punchlines. In review, only actionable pacing problems warrant a minor pacing finding: locate the expendable passage and propose a targeted cut or shorter replacement. Never object to count alone. Prefer concise, readable pacing over filling a quota.`
 
+const proseDraftPrompt = `Before drafting, silently plan a single selective narrative for about 200 spoken words, not a condensed turn log. For example, use three short paragraphs: roughly 45 words for the conflict, 95 for the turning point and key choice, and 60 for the outcome and actual resumption point. Adapt the split to the story, not a quota; preserve the key agency, stakes and payoff.`
+
+const proseReviewPrompt = `A missing fact is material only if without it listeners would misunderstand the central decision, its cause or consequence, or where play resumes. Still correct actively wrong claims precisely. Do not demand equal spotlight, every attack or spell, every rescue, how each foe fell, or secondary details from the long account. For each necessary addition, name concrete expendable passages to cut or shorter replacements of roughly equivalent length in the same finding where possible, rather than accumulating exposition. Never trade away essential material.`
+
+const proseEditPrompt = `Exception for this targeted prose opener: only if the draft is above 240 words or to make room for a legitimate fix, limited neighboring compression of nonessential narration is permitted even if not separately flagged. Preserve everything else byte-for-byte. Above 240, silently plan the net change across all affected spans toward 200–240 words; compact several clauses or paragraphs in place as needed rather than adding text. Do not delete facts or payoffs merely for length; preserve essential corrections first.`
+
+func isProseOpener(kind string) bool {
+	return kind == "snarky" || kind == "dramatic" || kind == "variant"
+}
+
 // One format rubric serves writing, targeted editing and independent review.
 func formatPrompt(kind, mode string) string {
 	var rubric string
@@ -78,12 +88,16 @@ func shortMeasurePrompt(kind, document string, targeted bool) string {
 	} else {
 		measure += fmt.Sprintf(" Measured paragraph count: %d (blank-line-separated blocks). Estimated read-aloud time: %d seconds (120 words/minute, rounded up).", stanzas, (words+1)/2)
 	}
-	if targeted && (kind == "snarky" || kind == "dramatic" || kind == "variant") {
+	if targeted && isProseOpener(kind) {
 		// Advisory net budget across changed passages, not a per-edit cap.
 		if excess := words - 240; excess > 0 {
-			measure += fmt.Sprintf(" Advisory replacement budget: net reduction of %d words toward 240. For example, 40 words out -> %d back when shortening expendable passages; spread remaining reductions across other justified cuts if needed.", excess, max(0, 40-excess))
+			unit := "words"
+			if excess == 1 {
+				unit = "word"
+			}
+			measure += fmt.Sprintf(" Advisory replacement budget: net reduction of %d %s toward 240. If affected spans total X words before editing, aim for a combined replacement word count of X - %d, retaining essential material across all edits.", excess, unit, excess)
 		} else {
-			measure += fmt.Sprintf(" Advisory replacement budget: %d words of net headroom toward 240; for X words out, prefer at most X + %d back across all edits, not a quota.", -excess, -excess)
+			measure += fmt.Sprintf(" Advisory replacement budget: net headroom toward 240 (words): %d; for X words out, prefer at most X + %d back across all edits, not a quota.", -excess, -excess)
 		}
 	}
 	return measure + " These are local measurements of the submitted text, not story facts. Do not pad to meet a target. Prefer replacement over accretion; balance necessary additions with cuts where possible. Preserve essential corrections first, even if the draft grows beyond an exceptional guideline."
