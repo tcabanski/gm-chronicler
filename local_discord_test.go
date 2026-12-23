@@ -19,7 +19,7 @@ type localDiscordRoundTripper func(*http.Request) (*http.Response, error)
 func (f localDiscordRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func localDiscordTestRun() Run {
-	r := Run{ID: "synthetic", Standalone: true, Approved: true, Documents: []Document{{Kind: "full", State: "accepted"}, {Kind: "teaser", State: "accepted"}}}
+	r := Run{ID: "synthetic", Standalone: true, Approved: true, Documents: []Document{{Kind: "full", State: "accepted"}, {Kind: "teaser", State: "accepted", Text: "Synthetic title\n\nSynthetic teaser"}}}
 	setData(&r, RunData{Settings: CampaignSettings{NotesDelivery: true, GuildID: "123", NotesChannelID: "456"}})
 	return r
 }

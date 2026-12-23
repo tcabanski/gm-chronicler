@@ -169,6 +169,11 @@ func (a *App) generate(r *Run) error {
 	for _, kind := range kinds {
 		d := findDoc(r, kind)
 		if d != nil {
+			if kind == "teaser" && accepted(*d) {
+				if finding := mechanicalFinding(*d, *r); finding != "" {
+					return a.holdStaleTeaser(r, d, finding)
+				}
+			}
 			if accepted(*d) || optional(kind) && d.State == "held" {
 				continue
 			}
@@ -208,6 +213,11 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 	}
 	in := DocumentInput{Kind: d.Kind, Title: fmt.Sprintf("Session %d", r.Number), Evidence: evidence, SourceCues: cues, Previous: d.Text, Context: []ContextNote{{Path: "Played context and boundaries", Text: contextText}}, Rewrite: d.Used}
 	switch d.Kind {
+	case "teaser":
+		in.Title = "Next session (number unavailable); write an evocative subtitle only, with no session number. Delivery formats the number."
+		if number, ok := teaserTarget(r); ok {
+			in.Title = fmt.Sprintf("Next session: Session %d; write an evocative subtitle only, with no session number. Delivery formats the number.", number)
+		}
 	case "snarky", "limerick", "dramatic":
 		in.Kind = "variant"
 		in.Style = d.Kind
@@ -244,7 +254,7 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 	if len(d.Review) > 0 {
 		var v Review
 		if json.Unmarshal(d.Review, &v) == nil {
-			if finding := mechanicalFinding(d); finding != "" {
+			if finding := mechanicalFinding(d, r); finding != "" {
 				v.Verdict = "major"
 				v.Findings = append(v.Findings, ReviewFinding{Severity: "major", Code: "mechanical", Description: finding, Verified: true, Citations: []Citation{}})
 			}
@@ -259,7 +269,15 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 		if direction != "" {
 			in.Context = append(in.Context, ContextNote{Path: "Operator correction directions", Text: direction})
 		}
-		txt, u, e := m.Write(context.Background(), in, a.password)
+		var plan *scenePlan
+		if d.Kind == "full" && d.State == "drafting" && d.Revision == 0 && d.Used == 0 && d.Text == "" && direction == "" {
+			var err error
+			plan, err = a.planFull(r, m, ev)
+			if err != nil {
+				return err
+			}
+		}
+		txt, u, e := m.write(context.Background(), in, plan, a.password)
 		a.usage(*r, u)
 		stage, detail := "review", d.Kind+": candidate saved, review reserved"
 		if e != nil {
@@ -337,11 +355,11 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 	if v.Verdict == "clean" || v.Verdict == "suggestion" {
 		d.State = "accepted"
 	}
-	if finding := mechanicalFinding(*d); finding != "" {
+	if finding := mechanicalFinding(*d, *r); finding != "" {
 		d.State = "held"
 		d.Findings = append(d.Findings, finding)
 	}
-	if autoAccept(*d, m.acceptancePolicy(d.Kind)) {
+	if autoAccept(*d, m.acceptancePolicy(d.Kind), *r) {
 		d.State = "accepted with warnings"
 		return a.reviewVerdict(r, d, d.Kind+": accepted with warnings at rewrite cap ("+m.acceptancePolicy(d.Kind)+")", &v)
 	}
@@ -354,7 +372,7 @@ func (a *App) reviewVerdict(r *Run, d *Document, detail string, v *Review) error
 		for _, f := range v.Findings {
 			review.Findings = append(review.Findings, EventFinding{Severity: f.Severity, Code: f.Code, Description: f.Description})
 		}
-		if finding := mechanicalFinding(*d); finding != "" {
+		if finding := mechanicalFinding(*d, *r); finding != "" {
 			review.Highest = "major"
 			review.Findings = append(review.Findings, EventFinding{Severity: "major", Code: "mechanical", Description: finding})
 		}
@@ -413,13 +431,13 @@ func editorialFailure(role string, u UsageReceipt, err error) error {
 	return fmt.Errorf("%s did not complete: %s; reconcile before retrying", role, category)
 }
 
-func autoAccept(d Document, policy string) bool {
+func autoAccept(d Document, policy string, runs ...Run) bool {
 	if d.State != "held" || d.Used < d.Max {
 		return false
 	}
 	if policy == "accept_with_warnings" {
 		var v Review
-		if mechanicalFinding(d) != "" || strictJSON(string(d.Review), &v) != nil || (v.Verdict != "minor" && v.Verdict != "major") || len(v.Findings) == 0 || len(v.Findings) != len(d.Findings) {
+		if mechanicalFinding(d, runs...) != "" || strictJSON(string(d.Review), &v) != nil || (v.Verdict != "minor" && v.Verdict != "major") || len(v.Findings) == 0 || len(v.Findings) != len(d.Findings) {
 			return false
 		}
 		if _, err := EvaluateReview(v); err != nil {
@@ -432,7 +450,7 @@ func autoAccept(d Document, policy string) bool {
 		}
 		return true
 	}
-	if !eligibleException(d) {
+	if !eligibleException(d, runs...) {
 		return false
 	}
 	switch policy {
@@ -470,7 +488,7 @@ func protectedFinding(code string) bool {
 	}
 	return false
 }
-func mechanicalFinding(d Document) string {
+func mechanicalFinding(d Document, runs ...Run) string {
 	if strings.TrimSpace(d.Text) == "" {
 		return "Mechanical check: empty document"
 	}
@@ -481,6 +499,12 @@ func mechanicalFinding(d Document) string {
 		title, body, ok := strings.Cut(strings.TrimSpace(d.Text), "\n\n")
 		if !ok || strings.ContainsAny(title, "\r\n") || len([]rune(title)) > 150 || strings.TrimSpace(body) == "" {
 			return "Mechanical check: title, blank line, teaser required"
+		}
+		if len(runs) != 0 {
+			return teaserNumberFinding(runs[0], d)
+		}
+		if teaserNumber.MatchString(title) || teaserPlaceholder.MatchString(title) {
+			return "Mechanical check: next session number unavailable"
 		}
 	}
 	return ""
@@ -501,9 +525,9 @@ func fiveLines(s string) bool {
 	}
 	return count == 5
 }
-func eligibleException(d Document) bool {
+func eligibleException(d Document, runs ...Run) bool {
 	var v Review
-	if mechanicalFinding(d) != "" || strictJSON(string(d.Review), &v) != nil || len(v.Findings) != len(d.Findings) {
+	if mechanicalFinding(d, runs...) != "" || strictJSON(string(d.Review), &v) != nil || len(v.Findings) != len(d.Findings) {
 		return false
 	}
 	decision, e := EvaluateReview(v)

@@ -85,8 +85,11 @@ func (a *App) claim(r *Run) error {
 	if receiptState(*r, "Scheduler claim") != "" {
 		return errors.New("Previous claim requires reconciliation")
 	}
-	sc, current, _, e := a.authority(*r)
+	sc, current, next, e := a.authority(*r)
 	if e != nil {
+		return e
+	}
+	if e = a.checkTeaserHandoff(r, next); e != nil {
 		return e
 	}
 	if !eligibleSlot(current, time.Now(), a.cfg.FirstManagedDate) {
@@ -106,6 +109,9 @@ func (a *App) claim(r *Run) error {
 // The caller reserves the run against concurrent decisions without holding a.mu:
 // a first Scheduler claim persists intent and receipt, advancing r.Version.
 func (a *App) prepareRelease(r *Run) error {
+	if e := editionTeaserError(*r); e != nil {
+		return e
+	}
 	if r.Standalone {
 		if e := a.validateLocalRelease(*r); e != nil {
 			return e
@@ -140,6 +146,9 @@ func (a *App) prepareRelease(r *Run) error {
 		}
 		_, _, next, e := a.authority(*r)
 		if e != nil {
+			return e
+		}
+		if e = a.checkTeaserHandoff(r, next); e != nil {
 			return e
 		}
 		data.Next, _ = json.Marshal(next)
@@ -285,6 +294,9 @@ func (a *App) finishRelease(r *Run) error {
 }
 
 func (a *App) publish(r *Run) error {
+	if e := editionTeaserError(*r); e != nil {
+		return e
+	}
 	if r.Private || a.cfg.TestMode || !r.Approved || !allAccepted(*r) || !r.Standalone && r.Attempt < 1 {
 		return errors.New("Approved edition and active delivery authorization required")
 	}
@@ -338,6 +350,9 @@ func (a *App) publish(r *Run) error {
 		return e
 	}
 	raw, _ := json.Marshal(next)
+	if e = teaserHandoffError(*r, next); e != nil {
+		return e
+	}
 	if string(raw) != string(data.Next) {
 		return errors.New("Upcoming slot or manual content changed since approval")
 	}
@@ -379,6 +394,10 @@ func (a *App) publish(r *Run) error {
 		title, teaser, _ := strings.Cut(strings.TrimSpace(findDoc(r, "teaser").Text), "\n\n")
 		patch := SchedulerNextContent{SlotID: next.ID, Number: *next.Number}
 		if settings.UpdateNextTitle && !next.Content.TitleManual {
+			title, finding := teaserSubtitle(title, settings.TitlePrefix, *next.Number)
+			if finding != "" {
+				return errors.New(finding)
+			}
 			patch.Title = &title
 		}
 		if settings.UpdateNextTeaser && !next.Content.TeaserManual {
@@ -395,7 +414,7 @@ func (a *App) publish(r *Run) error {
 				return errors.New("Next-content request uncertain")
 			}
 			_, _, v, e := a.authority(*r)
-			if e != nil || v == nil || v.ID != next.ID || v.StartsAt != next.StartsAt {
+			if e != nil || v == nil || v.ID != next.ID || v.StartsAt != next.StartsAt || v.Number == nil || *v.Number != *next.Number {
 				return errors.New("Next-content readback changed")
 			}
 			if patch.Title != nil && v.Content.Title != *patch.Title || patch.Teaser != nil && v.Content.Teaser != *patch.Teaser {

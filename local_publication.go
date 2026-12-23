@@ -57,6 +57,13 @@ func (a *App) queueFoundry(ctx context.Context, r *Run, settings CampaignSetting
 	if title == "" || teaser == "" || a.cfg.FoundryTimezone == "" {
 		return errors.New("Foundry needs verified title, teaser and GM client timezone")
 	}
+	subtitle, finding := teaserSubtitle(title, settings.TitlePrefix, number)
+	if finding != "" {
+		return errors.New(finding)
+	}
+	if !teaserNumber.MatchString(title) {
+		subtitle = strings.TrimPrefix(subtitle, settings.TitlePrefix)
+	}
 	loc, err := time.LoadLocation(a.cfg.FoundryTimezone)
 	if err != nil {
 		return errors.New("Invalid Foundry timezone")
@@ -72,7 +79,7 @@ func (a *App) queueFoundry(ctx context.Context, r *Run, settings CampaignSetting
 	if err = a.receipt(r, "Foundry", "intent", "Bridge queue request reserved"); err != nil {
 		return err
 	}
-	v, err := fc.QueueUpdate(ctx, FoundryUpdate{World: settings.FoundryWorld, Title: fmt.Sprintf("#%d: %s", number, strings.TrimPrefix(title, settings.TitlePrefix)), Teaser: teaser, Date: when.In(loc).Format("2006-01-02"), Time: when.In(loc).Format("15:04")})
+	v, err := fc.QueueUpdate(ctx, FoundryUpdate{World: settings.FoundryWorld, Title: fmt.Sprintf("#%d: %s", number, subtitle), Teaser: teaser, Date: when.In(loc).Format("2006-01-02"), Time: when.In(loc).Format("15:04")})
 	if err != nil || !v.Queued {
 		return errors.New("Foundry queue status uncertain")
 	}
@@ -80,6 +87,9 @@ func (a *App) queueFoundry(ctx context.Context, r *Run, settings CampaignSetting
 }
 
 func (a *App) validateLocalRelease(r Run) error {
+	if err := editionTeaserError(r); err != nil {
+		return err
+	}
 	if !r.Standalone || r.Attempt != 0 {
 		return errors.New("Standalone release must not own a Scheduler attempt")
 	}

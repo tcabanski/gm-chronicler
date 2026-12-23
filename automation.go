@@ -177,6 +177,9 @@ func (a *App) startAutomaticLocked(r *Run, s Source) error {
 }
 
 func cleanEdition(r Run) bool {
+	if editionTeaserError(r) != nil {
+		return false
+	}
 	data, err := runData(r)
 	if err != nil {
 		return false
@@ -200,7 +203,7 @@ func cleanEdition(r Run) bool {
 		if decision, err := EvaluateReview(review); err != nil || decision != ReviewAccept {
 			return false
 		}
-		if review.Verdict == "suggestion" && mechanicalFinding(*d) != "" {
+		if review.Verdict == "suggestion" && mechanicalFinding(*d, r) != "" {
 			return false
 		}
 		for i, f := range review.Findings {

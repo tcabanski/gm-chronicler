@@ -25,8 +25,8 @@ import (
 
 const (
 	EvidencePromptVersion = "evidence-v1"
-	WriterPromptVersion   = "writer-v5"
-	ReviewPromptVersion   = "review-v5"
+	WriterPromptVersion   = "writer-v6"
+	ReviewPromptVersion   = "review-v6"
 )
 
 // SourceCue is a numbered transcript cue, not an arbitrary chunk of text.
@@ -822,6 +822,10 @@ On rewrite, correct legitimate findings while preserving verified facts; prior d
 const editPrompt = `This is a targeted rewrite of previous. Return ONLY JSON {"edits":[{"before":"exact unique passage","after":"replacement"}]} instead of a regenerated document. Make the smallest evidence-supported changes necessary to address specific legitimate review findings or explicit operator correction directions only. Preserve unaffected text byte-for-byte, including voice and formatting. Repair the specific narrative or voice defect under the selected rubric, replacing weak passages rather than appending a mechanical checklist or extra exposition. Keep the chronology and actual ending intact; never restore optional mechanics. No speculative additions, incidental polish, unrelated rewrites or bulk replacements. Each before must be a nonempty exact unique substring of the original previous draft, with only enough context to locate it unambiguously. All edits must be nonoverlapping and refer to the original, not to the result of another edit. Use an empty after for deletion, but never empty the document. Return {"edits":[]} if no edit is justified.`
 
 func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...string) (string, UsageReceipt, error) {
+	return m.write(ctx, input, nil, protected...)
+}
+
+func (m *Models) write(ctx context.Context, input DocumentInput, plan *scenePlan, protected ...string) (string, UsageReceipt, error) {
 	if err := validateDocument(input); err != nil {
 		return "", UsageReceipt{}, err
 	}
@@ -871,12 +875,20 @@ func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...st
 	if custom := m.documentPrompt(kind); custom != "" {
 		prompt += "\nOperator format preferences (only consistent with mandatory rules):\n" + custom
 	}
-	// Include the format, customization and rewrite directions, not per-draft measurements.
+	var payload any = input
+	if plan != nil && input.Kind == "full" && input.Rewrite == 0 && input.Previous == "" {
+		prompt += "\nUse the advisory scene budgets and fact anchors to allocate space, not as an additional factual source or a coverage filter. Check the entire evidence ledger, preserve essential unselected facts and the actual ending. Adapt budgets to the story; never pad. Consider the ending anchor as a suggested closing pivot, not a reason to omit later material facts. Return only the recap, never the plan, indexes or budgets."
+		payload = struct {
+			DocumentInput
+			Plan *scenePlan `json:"scene_plan"`
+		}{input, plan}
+	}
+	// Include static instructions, not per-draft measurements or budgets.
 	version := WriterPromptVersion + fmt.Sprintf("-%x", sha256.Sum256([]byte(prompt)))
 	if targeted {
 		prompt += shortMeasurePrompt(kind, input.Previous)
 	}
-	text, receipt, err := m.complete(ctx, "writer", version, writer, prompt, input, targeted)
+	text, receipt, err := m.complete(ctx, "writer", version, writer, prompt, payload, targeted)
 	if err != nil || !targeted {
 		return text, receipt, err
 	}

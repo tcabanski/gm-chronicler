@@ -154,7 +154,13 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 		r.Approved = false
 		detail = "Operator omitted " + d.Kind + ": " + in.Reason
 	case "accept":
-		if d == nil || d.State != "held" || strings.TrimSpace(in.Reason) == "" || !eligibleException(*d) {
+		if d != nil && d.Kind == "teaser" {
+			if finding := mechanicalFinding(*d, r); finding != "" {
+				e = errors.New(finding)
+				break
+			}
+		}
+		if d == nil || d.State != "held" || strings.TrimSpace(in.Reason) == "" || !eligibleException(*d, r) {
 			e = errors.New("Only verified nonmaterial findings may be accepted with a reason")
 			break
 		}
@@ -169,6 +175,9 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 		r.Approved = false
 		refreshStatus(&r)
 	case "approve":
+		if e = editionTeaserError(r); e != nil {
+			break
+		}
 		if !allAccepted(r) {
 			e = errors.New("All required documents must be accepted first")
 			break
@@ -188,6 +197,9 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 		r.Status = "approved"
 		r.Reason = "Release approved; no destination has been sent yet"
 	case "release":
+		if e = editionTeaserError(r); e != nil {
+			break
+		}
 		if !r.Approved || !allAccepted(r) {
 			e = errors.New("Approve the exact reviewed edition first")
 			break
@@ -261,7 +273,7 @@ func accepted(d Document) bool {
 	return d.State == "accepted" || d.State == "accepted with warnings" || d.State == "omitted" && optional(d.Kind)
 }
 func allAccepted(r Run) bool {
-	if len(r.Documents) == 0 || findDoc(&r, "full") == nil || findDoc(&r, "teaser") == nil {
+	if len(r.Documents) == 0 || findDoc(&r, "full") == nil || findDoc(&r, "teaser") == nil || editionTeaserError(r) != nil {
 		return false
 	}
 	for _, d := range r.Documents {

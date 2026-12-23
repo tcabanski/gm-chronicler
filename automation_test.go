@@ -250,6 +250,7 @@ func TestUnattendedOptInAndCleanEdition(t *testing.T) {
 	for _, k := range []string{"full", "snarky", "limerick", "campaign so far", "teaser"} {
 		r.Documents = append(r.Documents, Document{Kind: k, State: "accepted", Review: json.RawMessage(`{"verdict":"clean","findings":[]}`)})
 	}
+	findDoc(&r, "teaser").Text = "Synthetic title\n\nSynthetic teaser"
 	if !cleanEdition(r) {
 		t.Fatal("clean edition not accepted")
 	}

@@ -45,24 +45,26 @@ func TestFormatPromptRequests(t *testing.T) {
 				if req.Messages[0].Role != "system" || req.Messages[1].Role != "user" || !strings.Contains(system, tc.marker) {
 					t.Error("missing role separation or format rubric")
 				}
-				for _, phrase := range []string{"natural, idiomatic human language", "No em or en dashes", "relationships, clue chains and payoffs", "hero points", "An attempt or promise is not its fulfillment", "actual resumption point", "Length alone is not grounds for a hard hold"} {
+				for _, phrase := range []string{"natural, idiomatic human language", "No em or en dashes", "relationships, clue chains and payoffs", "hero points", "An attempt or promise is not its fulfillment", "actual resumption point", "Length alone is not grounds for a hard hold", "Compress entire combats into their key reversals", "individual spell effects unless pivotal", "strongest supported image", "delete any weaker trailing sentence", "administrative healing footers", "Request specific cuts or compressions", "Keep normal lengths even after edits"} {
 					if !strings.Contains(system, phrase) {
 						t.Errorf("missing story-first guidance: %s", phrase)
 					}
 				}
 				for _, check := range []struct{ rubric, phrase string }{
-					{"Full:", "700–1200 body words, aiming for 900–1100"},
+					{"Full:", "900–1050 body words (aim 950)"},
 					{"Full:", "up to 1800 words, never rounds of combat"},
 					{"Snarky:", "silently identify 2–3 anchored jokes in separate paragraphs"},
 					{"Snarky:", "neutral narration with one aside fails"},
 					{"Dramatic:", "concrete previously-on opener"},
-					{"Limerick:", "prefer 5 stanzas and 150–160 words"},
+					{"Limerick:", "normally 5 stanzas and 150–165 body words"},
 					{"Limerick:", "one story beat and a witty fifth line"},
 					{"Cumulative:", "standalone historical summary"},
 					{"Cumulative:", "Brondar Vellumdelve of Absalom"},
 					{"Cumulative:", "continuation length targets do not apply"},
 					{"Teaser:", "50–80 body words, flexible up to 100"},
 					{"Teaser:", "meaningful decision to anticipate"},
+					{"Teaser:", "distinct evocative plain subtitle only"},
+					{"Teaser:", "Never include Session N, #N, or a campaign prefix"},
 				} {
 					if strings.Contains(system, check.phrase) != (check.rubric == tc.rubric) {
 						t.Errorf("incorrect format-specific guidance: %s", check.phrase)
@@ -78,12 +80,12 @@ func TestFormatPromptRequests(t *testing.T) {
 						t.Errorf("incorrect short variant guidance: %s", phrase)
 					}
 				}
-				for _, phrase := range []string{"180–220", "180–240", "up to 275", "2–4 paragraphs"} {
+				for _, phrase := range []string{"190–210", "up to 275", "2–4 paragraphs"} {
 					if strings.Contains(system, phrase) != (short && tc.style != "limerick") {
 						t.Errorf("incorrect prose guidance: %s", phrase)
 					}
 				}
-				for _, phrase := range []string{"130–180", "4–6 stanzas", "7 stanzas and 220 words"} {
+				for _, phrase := range []string{"150–165", "5 stanzas", "7 stanzas and 220 words", "exactly five nonempty lines"} {
 					if strings.Contains(system, phrase) != (tc.style == "limerick") {
 						t.Errorf("incorrect verse guidance: %s", phrase)
 					}
