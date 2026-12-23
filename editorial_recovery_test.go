@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestEditorialAggregateContext(t *testing.T) {
+	const marker = "\n--- Session Notes.md ---\n"
+	const aggregate = "Earlier played events.\n--- Glossary.md ---\nHistory within the aggregate.\n"
+	const other = "Roster\n--- Cast.md ---\nCast\n--- Glossary.md ---\nNames\n--- Corrections.md ---\nFacts\n--- Boundaries.md ---\nLimits"
+	digest := hash([]byte(aggregate))
+	for _, tc := range []struct{ name, context, digest, want string }{
+		{"exact", other + marker + aggregate, digest, other},
+		{"only aggregate", marker + aggregate, digest, ""},
+		{"earlier similar marker", other + marker + "Other note" + marker + aggregate, digest, other + marker + "Other note"},
+		{"no hash", other + marker + aggregate, "", other + marker + aggregate},
+		{"bad hash", other + marker + aggregate, "bad", other + marker + aggregate},
+		{"no marker", other + "\n" + aggregate, digest, other + "\n" + aggregate},
+		{"partial", other + marker + "Earlier played events.", digest, other + marker + "Earlier played events."},
+		{"not final section", other + marker + aggregate + "\n--- Boundaries.md ---\nMore limits", digest, other + marker + aggregate + "\n--- Boundaries.md ---\nMore limits"},
+		{"not line delimiter", other + strings.TrimPrefix(marker, "\n") + aggregate, digest, other + strings.TrimPrefix(marker, "\n") + aggregate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Run{Documents: []Document{{Kind: "full", State: "accepted", Text: "Accepted backbone"}}}
+			setData(&r, RunData{Context: tc.context, Aggregate: aggregate, AggregateHash: tc.digest})
+			frozen := string(r.Internal)
+			cues := []SourceCue{{Number: 1, Text: "First"}, {Number: 2, Text: "Last"}}
+			ev := []Evidence{{Coverage: []CueCoverage{{Cue: 1, Status: "evidence"}, {Cue: 2, Status: "evidence"}}, Facts: []EvidenceFact{{Fact: "All facts", Citations: []Citation{{Cue: 1, Quote: "First"}, {Cue: 2, Quote: "Last"}}}}}}
+			for _, kind := range []string{"full", "snarky", "campaign so far", "teaser"} {
+				in := documentInput(r, Document{Kind: kind}, cues, ev)
+				if len(in.Context) != 1 || in.Context[0].Text != tc.want || !reflect.DeepEqual(in.SourceCues, cues) || !reflect.DeepEqual(in.Evidence, ev) || string(r.Internal) != frozen {
+					t.Fatal("context removal changed other input or frozen data", kind, in.Context)
+				}
+				if kind == "campaign so far" && in.Prior != aggregate || kind != "campaign so far" && in.Prior != "" {
+					t.Fatal("wrong aggregate routing", kind)
+				}
+			}
+		})
+	}
+}
+
+// The fixture uses the same synthetic source, local HTTP model and SQLite setup as evidence tests.
+func TestEditorialReviewRecovery(t *testing.T) {
+	const rejected = `{"verdict":"PRIVATE_REJECTED","findings":[]}`
+	const clean = `{"verdict":"clean","findings":[]}`
+	writers, reviews := map[string]int{}, map[string]int{}
+	versions := map[string]int{}
+	var a *App
+	var r Run
+	a, r = evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
+		var payload struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
+		if json.NewDecoder(req.Body).Decode(&payload) != nil || len(payload.Messages) != 2 {
+			t.Error("bad payload")
+			return
+		}
+		prompt, body := payload.Messages[0].Content, payload.Messages[1].Content
+		if strings.Contains(prompt+body, "PRIVATE_REJECTED") {
+			t.Error("rejected review fed back")
+		}
+		if payload.Model == "evidence" {
+			var cues []SourceCue
+			_ = json.Unmarshal([]byte(body), &cues)
+			modelResponse(w, validEvidenceJSON(cues))
+			return
+		}
+		var input DocumentInput
+		if payload.Model == "writer" {
+			_ = json.Unmarshal([]byte(body), &input)
+		} else {
+			var review struct {
+				Input     DocumentInput
+				Candidate string
+			}
+			_ = json.Unmarshal([]byte(body), &review)
+			input = review.Input
+			if review.Candidate == "" {
+				t.Error("missing candidate")
+			}
+		}
+		kind := input.Kind
+		if kind == "variant" {
+			kind = input.Style
+		} else if kind == "cumulative" {
+			kind = "campaign so far"
+		}
+		if payload.Model == "writer" {
+			writers[kind]++
+			text := fmt.Sprintf("Candidate %s %d", kind, writers[kind])
+			switch kind {
+			case "limerick":
+				text = "A\nB\nC\nD\nE"
+			case "teaser":
+				text = "Title\n\nInvitation"
+			}
+			modelResponse(w, text)
+			return
+		}
+		reviews[kind]++
+		stored, err := a.load(r.ID)
+		if err != nil || stored.Version <= versions[kind] {
+			t.Error("review not durably reserved", kind, err)
+		} else if d := findDoc(&stored, kind); d == nil || d.State != "in review" {
+			t.Error("review not reserved on candidate", kind)
+		}
+		versions[kind] = stored.Version
+		if kind == "full" && reviews[kind] == 1 || kind == "snarky" && reviews[kind] <= 6 {
+			modelResponse(w, rejected)
+		} else {
+			modelResponse(w, clean)
+		}
+	}, 2)
+	r.Status = "ready"
+	if err := a.generate(&r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Documents) != 5 || !accepted(*findDoc(&r, "full")) || !accepted(*findDoc(&r, "teaser")) || allAccepted(r) || cleanEdition(r) {
+		t.Fatal("held optional sibling prevented independent work or allowed publication")
+	}
+	snarky := findDoc(&r, "snarky")
+	if snarky.State != "held" || len(snarky.Review) != 0 || len(snarky.Findings) != 1 || !strings.Contains(snarky.Findings[0], "review") || eligibleException(*snarky) || snarky.Used != 0 || snarky.Revision != 1 || writers["snarky"] != 1 || reviews["snarky"] != 2 || writers["full"] != 1 || reviews["full"] != 2 {
+		t.Fatal("wrong first recovery", snarky, writers, reviews)
+	}
+	// Generating again leaves accepted, omitted and held candidates untouched.
+	findDoc(&r, "limerick").State = "omitted"
+	if err := a.save(&r, "test", "omitted fixture"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := json.Marshal(r.Documents)
+	if err := a.generate(&r); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := json.Marshal(r.Documents)
+	if string(before) != string(after) || reviews["snarky"] != 2 || writers["limerick"] != 1 {
+		t.Fatal("generate changed locked candidates")
+	}
+	// Simulate interrupted explicit review with stale accepted review data. The
+	// existing review action is the only replay authorization, not generate.
+	snarky.State = "in review"
+	snarky.Review = json.RawMessage(`{"verdict":"minor","findings":[{"severity":"minor","code":"grammar","description":"Old finding","verified":true,"citations":[]}]}`)
+	r.Status = "interrupted"
+	if err := a.save(&r, "test", "interrupted fixture"); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/runs/" + r.ID + "/action"
+	if w := localJSON(a, path, Action{Action: "generate", ActionID: randomID(), Version: r.Version}); w.Code != 409 {
+		t.Fatal("interrupted generation replayed", w.Code)
+	}
+	act := func(action, reason string) {
+		t.Helper()
+		d := findDoc(&r, "snarky")
+		in := Action{Action: action, ActionID: randomID(), Version: r.Version, Revision: d.Revision, Kind: d.Kind, Reason: reason}
+		if w := localJSON(a, path, in); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		r = waitEvidenceWork(t, a, r.ID)
+		if w := localJSON(a, path, in); w.Code != 200 {
+			t.Fatal("duplicate action", w.Code)
+		}
+		in.ActionID = randomID()
+		if w := localJSON(a, path, in); w.Code != 409 {
+			t.Fatal("stale version", w.Code)
+		}
+	}
+	act("review", "")
+	snarky = findDoc(&r, "snarky")
+	if snarky.State != "held" || len(snarky.Review) != 0 || eligibleException(*snarky) || snarky.Revision != 1 || snarky.Used != 0 || reviews["snarky"] != 4 || writers["snarky"] != 1 {
+		t.Fatal("stale review or candidate changed", snarky)
+	}
+	act("rewrite", "Try another draft")
+	snarky = findDoc(&r, "snarky")
+	if snarky.State != "held" || snarky.Used != 1 || snarky.Revision != 2 || len(snarky.History) != 1 || snarky.History[0].Text != "Candidate snarky 1" || reviews["snarky"] != 6 || writers["snarky"] != 2 {
+		t.Fatal("review recovery consumed a rewrite or changed history", snarky)
+	}
+	act("review", "")
+	if !allAccepted(r) || findDoc(&r, "snarky").State != "accepted" || reviews["snarky"] != 7 || writers["snarky"] != 2 || r.Approved || len(r.Receipts) != 0 {
+		t.Fatal("explicit review did not recover the candidate without delivery")
+	}
+	files, err := filepath.Glob(filepath.Join(a.cfg.State, "review-rejected-*.txt"))
+	if err != nil || len(files) != 7 {
+		t.Fatal("incorrect artifact count", files, err)
+	}
+	for _, file := range files {
+		st, err := os.Stat(file)
+		b, readErr := os.ReadFile(file)
+		if err != nil || readErr != nil || st.Mode().Perm() != 0600 || string(b) != rejected || !strings.Contains(filepath.Base(file), hash([]byte(r.ID))) {
+			t.Fatal("invalid private artifact", err, readErr)
+		}
+	}
+	var usage, failures int
+	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='model usage'`, r.ID).Scan(&usage); err != nil || usage != 19 {
+		t.Fatal("missing per-attempt usage", usage, err)
+	}
+	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='review failure'`, r.ID).Scan(&failures); err != nil || failures != 7 {
+		t.Fatal("missing failure events", failures, err)
+	}
+	snapshot := localRequest(a, "GET", "/api/snapshot", nil, "", "").Body.String()
+	if strings.Contains(snapshot, "PRIVATE_REJECTED") || strings.Contains(snapshot, "review-rejected-") {
+		t.Fatal("rejected review exposed in API")
+	}
+}
+
+func TestEditorialStopsOnUncertainty(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, category   string
+		corrective, checkpoint bool
+	}{
+		{"writer auth", "writer", "authentication", false, false},
+		{"review refusal", "reviewer", "refusal", false, false},
+		{"incomplete correction", "reviewer", "incomplete finish", true, false},
+		{"failed correction reservation", "reviewer", "reservation", true, true},
+		{"failed verdict checkpoint", "reviewer", "verdict", false, true},
+		{"full held", "reviewer", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writers, reviews := 0, 0
+			a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
+				var in struct {
+					Model    string
+					Messages []struct{ Content string }
+				}
+				_ = json.NewDecoder(req.Body).Decode(&in)
+				switch in.Model {
+				case "evidence":
+					var cues []SourceCue
+					_ = json.Unmarshal([]byte(in.Messages[1].Content), &cues)
+					modelResponse(w, validEvidenceJSON(cues))
+				case "writer":
+					writers++
+					if tc.role == "writer" {
+						http.Error(w, "PRIVATE_PROVIDER_ERROR", http.StatusUnauthorized)
+					} else {
+						modelResponse(w, "Saved candidate")
+					}
+				case "reviewer":
+					reviews++
+					if tc.corrective && reviews == 1 || tc.name == "full held" {
+						modelResponse(w, `{`)
+					} else if tc.corrective {
+						fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"content":"PRIVATE_PROVIDER_ERROR"}}]}`)
+					} else if tc.checkpoint {
+						modelResponse(w, `{"verdict":"clean","findings":[]}`)
+					} else {
+						fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"refusal":"PRIVATE_PROVIDER_ERROR"}}]}`)
+					}
+				}
+			}, 1)
+			r.Status = "ready"
+			if tc.checkpoint {
+				when := "NEW.stage='verdict'"
+				if tc.corrective {
+					when = "NEW.stage='review' AND NEW.detail LIKE '%corrective review reserved'"
+				}
+				if _, err := a.db.Exec(`CREATE TRIGGER fail_checkpoint BEFORE INSERT ON events WHEN ` + when + ` BEGIN SELECT RAISE(ABORT,'PRIVATE_PROVIDER_ERROR'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := a.save(&r, "test", "ready fixture"); err != nil {
+				t.Fatal(err)
+			}
+			a.runWork(r.ID, "generate", Action{})
+			r, err := a.load(r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantReviews := 1
+			if tc.role == "writer" {
+				wantReviews = 0
+			} else if tc.corrective && !tc.checkpoint {
+				wantReviews = 2
+			}
+			if writers != 1 || reviews != wantReviews || len(r.Documents) != 1 || r.Documents[0].Used != 0 || len(r.Documents[0].Review) != 0 || r.Approved || len(r.Receipts) != 0 || allAccepted(r) {
+				t.Fatal("unexpected retries, derivatives or acceptance", writers, reviews, r.Documents)
+			}
+			if tc.name == "full held" {
+				if r.Status != "held" || r.Documents[0].State != "held" {
+					t.Fatal("exhausted full review not held", r)
+				}
+			} else if r.Status != "interrupted" || !strings.Contains(r.Reason, tc.category) || strings.Contains(r.Reason, "PRIVATE_PROVIDER_ERROR") {
+				t.Fatal("uncertainty not safely reported", r.Status, r.Reason)
+			}
+			_ = a.generate(&r)
+			if writers != 1 || reviews != wantReviews {
+				t.Fatal("generate replayed held or uncertain full")
+			}
+		})
+	}
+}
+
+func TestEditorialFrozenEvidencePreflight(t *testing.T) {
+	a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
+		t.Error("model called without valid full frozen evidence")
+		w.WriteHeader(500)
+	}, 2)
+	for _, raw := range []string{
+		`[{"coverage":[{"cue":1,"status":"no_event"}],"facts":[]}]`,
+		`[{"coverage":[{"cue":2,"status":"no_event"}],"facts":[]},{"coverage":[{"cue":1,"status":"no_event"}],"facts":[]}]`,
+		`[{"coverage":[{"cue":1,"status":"evidence"},{"cue":2,"status":"no_event"}],"facts":[{"fact":"invented","citations":[{"cue":1,"quote":"not in the source"}]}]}]`,
+	} {
+		data, _ := runData(r)
+		data.Evidence = json.RawMessage(raw)
+		setData(&r, data)
+		for _, work := range []string{"review", "rewrite"} {
+			state := "in review"
+			if work == "rewrite" {
+				state = "revising"
+			}
+			r.Documents = []Document{{Kind: "full", State: state, Text: "Candidate", Revision: 1}}
+			if err := a.documentWork(&r, work, Action{Kind: "full", Revision: 1}); err == nil || !strings.Contains(err.Error(), "Frozen evidence") {
+				t.Fatal("bad evidence allowed", raw, err)
+			}
+		}
+	}
+}
+
+func TestEditorialRejectedRetention(t *testing.T) {
+	a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) { t.Error("unexpected request") }, 1)
+	m, err := a.pinnedModels(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "review-rejected-synthetic.txt"
+	path := filepath.Join(a.cfg.State, name)
+	large := strings.Repeat("x", 65<<10)
+	for _, secret := range []string{`synthetic\u002dsecret`, a.password} {
+		a.retainRejected(r, m, "review", name, large+secret)
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("secret beyond retention limit was not screened", err)
+		}
+	}
+	a.retainRejected(r, m, "review", name, large)
+	a.retainRejected(r, m, "review", name, "replacement")
+	b, err := os.ReadFile(path)
+	if err != nil || string(b) != large[:64<<10] {
+		t.Fatal("retention not capped or overwritten", err)
+	}
+}

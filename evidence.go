@@ -68,6 +68,11 @@ func evidenceWindowEnd(cues []SourceCue, start int) int {
 // The attempt number is the durable reservation's run version, including on
 // explicit retries and restarts. Never replace an existing rejected artifact.
 func (a *App) retainEvidence(r Run, m *Models, start, end int, content string) {
+	name := fmt.Sprintf("evidence-rejected-%s-%d-%d-%d-%s.txt", hash([]byte(r.ID)), start+1, end, r.Version, randomID())
+	a.retainRejected(r, m, "evidence", name, content)
+}
+
+func (a *App) retainRejected(r Run, m *Models, role, name, content string) {
 	if escapedSecret(content, a.password) {
 		return
 	}
@@ -77,11 +82,10 @@ func (a *App) retainEvidence(r Run, m *Models, start, end int, content string) {
 			return
 		}
 	}
-	// Cap each rejected evidence artifact at 64 KiB.
+	// Cap each rejected artifact at 64 KiB, after checking the entire content.
 	if len(content) > 64<<10 {
 		content = content[:64<<10]
 	}
-	name := fmt.Sprintf("evidence-rejected-%s-%d-%d-%d-%s.txt", hash([]byte(r.ID)), start+1, end, r.Version, randomID())
 	f, err := os.OpenFile(filepath.Join(a.cfg.State, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err == nil {
 		_, err = f.WriteString(content)
@@ -90,7 +94,7 @@ func (a *App) retainEvidence(r Run, m *Models, start, end int, content string) {
 		}
 	}
 	if err != nil {
-		a.event(r.ID, "evidence retention", "Rejected evidence artifact could not be saved")
+		a.event(r.ID, role+" retention", "Rejected "+role+" artifact could not be saved")
 	}
 }
 

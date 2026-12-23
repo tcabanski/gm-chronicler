@@ -53,7 +53,7 @@ func (a *App) pinnedModels(r Run) (*Models, error) {
 	}
 	var m Models
 	if e := toml.Unmarshal(b, &m); e != nil {
-		return nil, e
+		return nil, errors.New("Pinned model settings invalid")
 	}
 	if e := m.CheckCredentials(); e != nil {
 		return nil, errors.New("Model credential reference unavailable")
@@ -108,6 +108,9 @@ func (a *App) usage(r Run, u UsageReceipt) {
 	a.event(r.ID, "model usage", string(b))
 }
 func (a *App) generate(r *Run) error {
+	if r.Status == "interrupted" || unknownDocument(*r) || unknownReceipt(*r) || hasEffects(*r) || r.Approved {
+		return errors.New("Uncertain or released work requires reconciliation before generation")
+	}
 	m, e := a.pinnedModels(*r)
 	if e != nil {
 		return e
@@ -116,11 +119,6 @@ func (a *App) generate(r *Run) error {
 	if e != nil {
 		return e
 	}
-	if !r.Private && !r.Standalone && !r.OperatorAssisted {
-		if e = a.claim(r); e != nil {
-			return e
-		}
-	}
 	data, e := runData(*r)
 	if e != nil {
 		return e
@@ -128,6 +126,14 @@ func (a *App) generate(r *Run) error {
 	evidence, covered, e := evidencePrefix(data, cues)
 	if e != nil {
 		return e
+	}
+	if len(r.Documents) != 0 && covered != len(cues) {
+		return errors.New("Frozen evidence does not cover all source cues")
+	}
+	if !r.Private && !r.Standalone && !r.OperatorAssisted {
+		if e = a.claim(r); e != nil {
+			return e
+		}
 	}
 	for start := covered; start < len(cues); {
 		end := evidenceWindowEnd(cues, start)
@@ -141,7 +147,8 @@ func (a *App) generate(r *Run) error {
 	}
 	if covered < len(cues) {
 		if e = a.checkpoint(r, "evidence", "All cues covered and evidence frozen"); e != nil {
-			return e
+			r.Status = "interrupted"
+			return errors.New("Frozen evidence checkpoint could not be saved")
 		}
 	}
 	kinds := []string{"full", "snarky", "limerick"}
@@ -151,21 +158,21 @@ func (a *App) generate(r *Run) error {
 	kinds = append(kinds, "campaign so far", "teaser")
 	for _, kind := range kinds {
 		d := findDoc(r, kind)
-		if d != nil && accepted(*d) {
-			continue
-		}
 		if d != nil {
+			if accepted(*d) || optional(kind) && d.State == "held" {
+				continue
+			}
 			return nil
 		}
 		r.Documents = append(r.Documents, Document{Kind: kind, Max: m.RewriteLimit(kind), State: "drafting"})
 		d = findDoc(r, kind)
 		if e = a.checkpoint(r, "draft", kind+": initial writer reserved"); e != nil {
-			return e
+			return errors.New("Writer reservation could not be saved")
 		}
 		if e = a.writeAndReview(r, d, m, cues, evidence, ""); e != nil {
 			return e
 		}
-		if !accepted(*d) {
+		if !accepted(*d) && !(optional(kind) && d.State == "held") {
 			return nil
 		}
 	}
@@ -173,7 +180,13 @@ func (a *App) generate(r *Run) error {
 }
 func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence) DocumentInput {
 	data, _ := runData(r)
-	in := DocumentInput{Kind: d.Kind, Title: fmt.Sprintf("Session %d", r.Number), Evidence: evidence, SourceCues: cues, Previous: d.Text, Context: []ContextNote{{Path: "Played context and boundaries", Text: data.Context}}, Rewrite: d.Used}
+	// vaultContext appends Session Notes.md last, with this exact delimiter.
+	// Keep everything if the frozen aggregate or section boundary cannot be verified.
+	contextText := data.Context
+	if data.AggregateHash == hash([]byte(data.Aggregate)) {
+		contextText = strings.TrimSuffix(contextText, "\n--- Session Notes.md ---\n"+data.Aggregate)
+	}
+	in := DocumentInput{Kind: d.Kind, Title: fmt.Sprintf("Session %d", r.Number), Evidence: evidence, SourceCues: cues, Previous: d.Text, Context: []ContextNote{{Path: "Played context and boundaries", Text: contextText}}, Rewrite: d.Used}
 	switch d.Kind {
 	case "snarky", "limerick", "dramatic":
 		in.Kind = "variant"
@@ -206,32 +219,50 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 		txt, u, e := m.Write(context.Background(), in)
 		a.usage(*r, u)
 		if e != nil {
-			return errors.New("Writer did not complete; request remains uncertain")
+			return editorialFailure("Writer", u, e)
 		}
 		newCandidate(d, txt)
 		d.State = "in review"
 		if e = a.checkpoint(r, "review", d.Kind+": candidate saved, review reserved"); e != nil {
-			return e
+			return errors.New("Review reservation could not be saved")
 		}
 		if e = a.reviewCandidate(r, d, m, cues, ev); e != nil {
 			return e
 		}
-		if accepted(*d) || d.Used >= d.Max {
+		// A locally rejected review is not feedback authorizing a rewrite.
+		if accepted(*d) || len(d.Review) == 0 || d.Used >= d.Max {
 			return nil
 		}
 		d.Used++
 		d.State = "revising"
 		if e = a.checkpoint(r, "rewrite", fmt.Sprintf("%s: rewrite %d reserved", d.Kind, d.Used)); e != nil {
-			return e
+			return errors.New("Rewrite reservation could not be saved")
 		}
 	}
 }
 func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence) error {
+	d.Review, d.Findings = nil, nil
 	in := documentInput(*r, *d, cues, ev)
 	v, u, e := m.Review(context.Background(), in, d.Text)
 	a.usage(*r, u)
-	if e != nil {
-		return errors.New("Independent review did not complete")
+	for attempt := 1; e != nil; attempt++ {
+		rejected, ok := e.(*rejectedReview)
+		if !ok {
+			return editorialFailure("Independent review", u, e)
+		}
+		name := fmt.Sprintf("review-rejected-%s-%s-%d-%d-%s.txt", hash([]byte(r.ID)), hash([]byte(d.Kind)), d.Revision, r.Version, randomID())
+		a.retainRejected(*r, m, "review", name, rejected.content)
+		a.event(r.ID, "review failure", fmt.Sprintf("%s revision %d attempt %d: %s", d.Kind, d.Revision, r.Version, rejected.Error()))
+		if attempt == 2 {
+			d.State = "held"
+			d.Findings = []string{"Independent review rejected twice by local validation; explicitly review this saved candidate again. Last diagnostic: " + reviewCorrection(rejected.detail)}
+			return a.reviewVerdict(r, d, d.Kind+": held (review validation failed twice)")
+		}
+		if e = a.checkpoint(r, "review", d.Kind+": corrective review reserved"); e != nil {
+			return errors.New("Corrective review reservation could not be saved")
+		}
+		v, u, e = m.review(context.Background(), in, d.Text, rejected.detail)
+		a.usage(*r, u)
 	}
 	d.Review, _ = json.Marshal(v)
 	d.Findings = []string{}
@@ -248,9 +279,62 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 	}
 	if autoAccept(*d, m.acceptancePolicy(d.Kind)) {
 		d.State = "accepted with warnings"
-		return a.checkpoint(r, "verdict", d.Kind+": accepted with warnings at rewrite cap ("+m.acceptancePolicy(d.Kind)+")")
+		return a.reviewVerdict(r, d, d.Kind+": accepted with warnings at rewrite cap ("+m.acceptancePolicy(d.Kind)+")")
 	}
-	return a.checkpoint(r, "verdict", d.Kind+": "+d.State)
+	return a.reviewVerdict(r, d, d.Kind+": "+d.State)
+}
+
+func (a *App) reviewVerdict(r *Run, d *Document, detail string) error {
+	if err := a.checkpoint(r, "verdict", detail); err != nil {
+		// runWork may save an attention checkpoint; never save an uncommitted verdict there.
+		d.State, d.Review, d.Findings = "in review", nil, nil
+		return errors.New("Review verdict could not be saved; reconcile before continuing")
+	}
+	return nil
+}
+
+// Only report fixed categories, never model/provider error text.
+func editorialFailure(role string, u UsageReceipt, err error) error {
+	category := "unclassified model failure"
+	s := err.Error()
+	switch {
+	case u.HTTPStatus == 401 || u.HTTPStatus == 403:
+		category = "authentication or credential failure"
+	case u.HTTPStatus == 429:
+		category = "HTTP rate limit"
+	case u.HTTPStatus >= 300, strings.HasPrefix(s, "model returned HTTP "):
+		category = "HTTP failure"
+	case strings.Contains(s, "credential"):
+		category = "authentication or credential failure"
+	case strings.HasPrefix(s, "timeout:"), errors.Is(err, context.DeadlineExceeded):
+		category = "timeout"
+	case strings.HasPrefix(s, "transport:"):
+		category = "transport failure"
+	case s == "model refusal", s == "missing content", s == "model response contains error", s == "duplicate review source cue",
+		s == "incomplete finish reason: length", s == "incomplete finish reason: content_filter", s == "incomplete finish reason: tool_calls",
+		s == "incomplete finish reason: function_call", s == "incomplete finish reason: missing", s == "incomplete finish reason: unknown":
+		category = s
+	case s == "incomplete response: size limit exceeded":
+		category = "incomplete response (size limit exceeded)"
+	case s == "incomplete choice: tool/function call":
+		category = "incomplete response (tool/function call)"
+	case strings.HasPrefix(s, "incomplete finish"):
+		category = "incomplete finish"
+	case strings.HasPrefix(s, "incomplete"):
+		category = "incomplete response"
+	case strings.HasPrefix(s, "malformed/schema:"), s == "invalid structured model output":
+		category = "malformed response"
+	case s == "unsafe model output":
+		category = "unsafe output"
+	case s == "model request exceeds input size limit":
+		category = "input size limit"
+	case s == "missing document title", s == "missing document evidence", s == "document requires an accepted full backbone", s == "unknown document kind", s == "empty document", s == "invalid writer rewrite number":
+		category = "invalid document input"
+	}
+	if u.HTTPStatus >= 100 && u.HTTPStatus <= 599 {
+		category += fmt.Sprintf(" (HTTP %d)", u.HTTPStatus)
+	}
+	return fmt.Errorf("%s did not complete: %s; reconcile before retrying", role, category)
 }
 
 func autoAccept(d Document, policy string) bool {
@@ -316,6 +400,9 @@ func eligibleException(d Document) bool {
 	return e == nil && decision == ReviewAccept && v.Verdict == "minor"
 }
 func (a *App) documentWork(r *Run, work string, action Action) error {
+	if hasEffects(*r) || unknownReceipt(*r) || r.Approved {
+		return errors.New("Uncertain or released work requires reconciliation before editorial work")
+	}
 	m, e := a.pinnedModels(*r)
 	if e != nil {
 		return e
@@ -324,22 +411,30 @@ func (a *App) documentWork(r *Run, work string, action Action) error {
 	if e != nil {
 		return e
 	}
-	if !r.Private && !r.Standalone && !r.OperatorAssisted {
-		if e = a.claim(r); e != nil {
-			return e
-		}
-	}
 	data, e := runData(*r)
 	if e != nil {
 		return e
 	}
-	var ev []Evidence
-	if json.Unmarshal(data.Evidence, &ev) != nil || len(ev) == 0 {
-		return errors.New("Frozen evidence unavailable")
+	ev, covered, e := evidencePrefix(data, cues)
+	if e != nil {
+		return e
+	}
+	if len(ev) == 0 || covered != len(cues) {
+		return errors.New("Frozen evidence does not cover all source cues")
 	}
 	d := findDoc(r, action.Kind)
-	if d == nil {
-		return errors.New("Document unavailable")
+	if d == nil || !(work == "review" && d.State == "in review" || work == "rewrite" && d.State == "revising") {
+		return errors.New("No reserved editorial work for this document")
+	}
+	if d.Kind != "full" {
+		if full := findDoc(r, "full"); full == nil || !accepted(*full) {
+			return errors.New("Document requires an accepted full backbone")
+		}
+	}
+	if !r.Private && !r.Standalone && !r.OperatorAssisted {
+		if e = a.claim(r); e != nil {
+			return e
+		}
 	}
 	if work == "review" {
 		return a.reviewCandidate(r, d, m, cues, ev)

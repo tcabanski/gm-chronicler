@@ -92,6 +92,8 @@ type Review struct {
 	Findings []ReviewFinding `json:"findings"`
 }
 
+var errReviewVerification = errors.New("review finding missing verification")
+
 func (f *ReviewFinding) UnmarshalJSON(data []byte) error {
 	type finding ReviewFinding
 	value := struct {
@@ -104,7 +106,7 @@ func (f *ReviewFinding) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if value.Verified == nil {
-		return errors.New("review finding missing verification")
+		return errReviewVerification
 	}
 	f.Verified = *value.Verified
 	return nil
@@ -501,8 +503,9 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 		return "", receipt, errors.New("incomplete response: size limit exceeded")
 	}
 	var response struct {
-		ID      string `json:"id"`
-		Model   string `json:"model"`
+		ID      string          `json:"id"`
+		Model   string          `json:"model"`
+		Error   json.RawMessage `json:"error"`
 		Choices []struct {
 			Message struct {
 				Content      string            `json:"content"`
@@ -518,7 +521,7 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 			Total  *int `json:"total_tokens"`
 		} `json:"usage"`
 	}
-	if !utf8.Valid(raw) || json.Unmarshal(raw, &response) != nil {
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &response) != nil || (role == "reviewer" && scanModelJSON(json.NewDecoder(bytes.NewReader(raw)), false) != nil) {
 		return "", receipt, errors.New("malformed/schema: invalid model response envelope")
 	}
 	receipt.PromptTokens, receipt.OutputTokens, receipt.TotalTokens = response.Usage.Prompt, response.Usage.Output, response.Usage.Total
@@ -526,6 +529,9 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 		if count != nil && *count < 0 {
 			return "", receipt, errors.New("malformed/schema: invalid model token usage")
 		}
+	}
+	if role == "reviewer" && len(response.Error) > 0 && string(response.Error) != "null" {
+		return "", receipt, errors.New("model response contains error")
 	}
 	if len(response.Choices) != 1 {
 		return "", receipt, fmt.Errorf("incomplete choice: expected 1, actual %d", len(response.Choices))
@@ -551,7 +557,7 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 	if content == "" {
 		return "", receipt, errors.New("missing content")
 	}
-	if strings.Contains(content, secret) || role == "evidence" && escapedSecret(content, secret) {
+	if escapedSecret(choice.Message.Content, secret) {
 		return "", receipt, errors.New("unsafe model output")
 	}
 	// Retain only bounded provider identifiers that do not contain the credential.
@@ -564,12 +570,9 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 	return content, receipt, nil
 }
 
-// strictJSON also rejects duplicate keys, which the standard decoder accepts.
-func strictJSON(text string, target any) error {
-	if !utf8.ValidString(text) {
-		return errors.New("invalid structured model output")
-	}
-	decoder := json.NewDecoder(strings.NewReader(text))
+// Reject ambiguous keys even in provider envelopes (which may include nulls
+// and mixed-case metadata). Structured model output additionally forbids both.
+func scanModelJSON(decoder *json.Decoder, strict bool) error {
 	var scan func(int) error
 	scan = func(depth int) error {
 		if depth > 64 {
@@ -585,10 +588,12 @@ func strictJSON(text string, target any) error {
 			for decoder.More() {
 				keyToken, err := decoder.Token()
 				key, ok := keyToken.(string)
-				if err != nil || !ok || seen[key] || key != strings.ToLower(key) {
+				// JSON decoding matches keys case-insensitively, including Unicode.
+				folded := strings.ToLower(strings.ToUpper(key))
+				if err != nil || !ok || seen[folded] || (strict && key != folded) {
 					return errors.New("invalid or duplicate JSON key")
 				}
-				seen[key] = true
+				seen[folded] = true
 				if err := scan(depth + 1); err != nil {
 					return err
 				}
@@ -604,17 +609,25 @@ func strictJSON(text string, target any) error {
 			_, err = decoder.Token()
 			return err
 		case nil:
-			return errors.New("unexpected JSON null")
-		default:
-			return nil
+			if strict {
+				return errors.New("unexpected JSON null")
+			}
 		}
+		return nil
 	}
-	if err := scan(0); err != nil {
+	return scan(0)
+}
+
+// strictJSON also rejects duplicate keys, which the standard decoder accepts.
+func strictJSON(text string, target any) error {
+	if !utf8.ValidString(text) || scanModelJSON(json.NewDecoder(strings.NewReader(text)), true) != nil {
 		return errors.New("invalid structured model output")
 	}
-	decoder = json.NewDecoder(strings.NewReader(text))
+	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil || decoder.Decode(new(any)) != io.EOF {
+	if err := decoder.Decode(target); errors.Is(err, errReviewVerification) {
+		return errReviewVerification
+	} else if err != nil || decoder.Decode(new(any)) != io.EOF {
 		return errors.New("invalid structured model output")
 	}
 	return nil
@@ -835,7 +848,33 @@ const reviewPrompt = `Independently fact-check the candidate document against ev
 Full: check comprehensive coverage of material session events and readable narrative. Variant: compare accepted backbone, allowing compression while preserving significant facts. Snarky: check affectionate wit, no cruel insults. Dramatic: check earned tension, no fabricated drama. Limerick: check exactly five nonempty lines per stanza, AABBA end rhyme, longer lines 1, 2, 5 and shorter 3, 4, no prose or headings. Cumulative: only the played aggregate and accepted full establish history; retain important past arcs and integrate actual new events. Teaser: check title, blank line and short player-safe hook based solely on accepted full; allow omission of details, but no spoilers, private boundaries crossed or invented future developments.
 Return ONLY JSON {"verdict":"clean|minor|major","findings":[{"severity":"minor|major","code":"...","description":"specific actionable problem","verified":true,"citations":[{"cue":1,"quote":"verbatim substring"}]}]}. Clean requires no findings. Major includes any factual, completeness, uncertainty, attribution, grounding, privacy, boundary, spoiler, material style or mechanical format failure, and any uncertainty about accuracy or safety. Minor is ONLY non-substantive spelling, punctuation, grammar or formatting (code spelling, punctuation, grammar, formatting), or harmless style polish (code style). Mark verified=true only if you independently checked that the issue cannot alter meaning, factual accuracy, safety or required format. Safe copy/style findings must have no evidence citations; evidence-linked issues are not eligible exceptions. Cite exact non-recap cue quotes whenever a finding concerns evidence; use [] if no relevant quote exists (e.g. unsupported claim or presentation defect). Do not quote imagined evidence. Verdict must reflect highest finding severity. Never relax these rules for operator style preferences.`
 
+type rejectedReview struct {
+	detail  string
+	content string
+}
+
+func (r *rejectedReview) Error() string { return r.detail }
+
+// Only diagnostics generated by local validation may enter the corrective prompt.
+var reviewCitationDetail = regexp.MustCompile(`^unsupported citation: (recap|unknown|non-verbatim) cue -?[0-9]{1,19} at finding index [0-9]{1,19}$`)
+
+func reviewCorrection(detail string) string {
+	switch detail {
+	case "malformed/schema: invalid review JSON", "malformed/schema: review findings missing", "malformed/schema: incomplete review finding", "malformed/schema: unknown finding severity", "review finding missing verification", "inconsistent review verdict":
+		return detail
+	default:
+		if reviewCitationDetail.MatchString(detail) {
+			return detail
+		}
+		return "invalid review structure"
+	}
+}
+
 func (m *Models) Review(ctx context.Context, input DocumentInput, document string) (Review, UsageReceipt, error) {
+	return m.review(ctx, input, document, "")
+}
+
+func (m *Models) review(ctx context.Context, input DocumentInput, document string, correction string) (Review, UsageReceipt, error) {
 	var review Review
 	if err := validateDocument(input); err != nil {
 		return review, UsageReceipt{}, err
@@ -847,19 +886,6 @@ func (m *Models) Review(ctx context.Context, input DocumentInput, document strin
 	// candidate only, never the writer's previous draft or review findings.
 	input.Previous, input.Feedback = "", nil
 	_, reviewer := m.documentRoutes(routeKind(input))
-	text, receipt, err := m.complete(ctx, "reviewer", ReviewPromptVersion, reviewer, reviewPrompt, struct {
-		Input     DocumentInput `json:"input"`
-		Candidate string        `json:"candidate"`
-	}{input, document}, true)
-	if err != nil {
-		return review, receipt, err
-	}
-	if err := strictJSON(text, &review); err != nil {
-		return Review{}, receipt, err
-	}
-	if _, err := EvaluateReview(review); err != nil {
-		return Review{}, receipt, err
-	}
 	// Review quotes must refer to verified evidence, never invented cue IDs.
 	known := map[int][]string{}
 	recap := map[int]bool{}
@@ -881,25 +907,73 @@ func (m *Models) Review(ctx context.Context, input DocumentInput, document strin
 			recap[cue.Number] = true
 		}
 		if full[cue.Number] {
-			return Review{}, receipt, errors.New("duplicate review source cue")
+			return Review{}, UsageReceipt{}, errors.New("duplicate review source cue")
 		}
 		full[cue.Number] = true
 		known[cue.Number] = []string{cue.Text}
 	}
-	for _, finding := range review.Findings {
+	prompt, version := reviewPrompt, ReviewPromptVersion
+	if correction != "" {
+		prompt += "\nPrevious review failed local validation: " + reviewCorrection(correction) + ". Return a fresh independent review of the same candidate and sources, with explicit findings, verification, and exact non-recap citations. Do not relax the review rules."
+		version += "-corrected"
+	}
+	text, receipt, err := m.complete(ctx, "reviewer", version, reviewer, prompt, struct {
+		Input     DocumentInput `json:"input"`
+		Candidate string        `json:"candidate"`
+	}{input, document}, true)
+	if err != nil {
+		return review, receipt, err
+	}
+	reject := func(detail string) (Review, UsageReceipt, error) {
+		return Review{}, receipt, &rejectedReview{detail: detail, content: text}
+	}
+	// Strip only a complete outer JSON fence, never prose or embedded fragments.
+	body := text
+	if line, rest, ok := strings.Cut(text, "\n"); ok && (strings.EqualFold(strings.TrimSpace(line), "```json") || strings.TrimSpace(line) == "```") {
+		if end := strings.LastIndex(rest, "\n"); end >= 0 && strings.TrimSpace(rest[end+1:]) == "```" {
+			body = strings.TrimSpace(rest[:end])
+		}
+	}
+	if err := strictJSON(body, &review); err != nil {
+		if errors.Is(err, errReviewVerification) {
+			return reject(errReviewVerification.Error())
+		}
+		return reject("malformed/schema: invalid review JSON")
+	}
+	review.Verdict = strings.ToLower(strings.TrimSpace(review.Verdict))
+	for i := range review.Findings {
+		review.Findings[i].Severity = strings.ToLower(strings.TrimSpace(review.Findings[i].Severity))
+	}
+	if _, err := EvaluateReview(review); err != nil {
+		if err.Error() == "inconsistent review verdict" {
+			return reject("inconsistent review verdict")
+		}
+		return reject("malformed/schema: " + err.Error())
+	}
+	for findingIndex, finding := range review.Findings {
 		for i, citation := range finding.Citations {
 			if recap[citation.Cue] {
-				return Review{}, receipt, errors.New("review citation not supported by evidence")
+				return reject(fmt.Sprintf("unsupported citation: recap cue %d at finding index %d", citation.Cue, findingIndex))
 			}
-			quote, err := recoverModelQuote(citation, known[citation.Cue], full[citation.Cue], reviewer)
+			sources, exists := known[citation.Cue]
+			if !exists {
+				return reject(fmt.Sprintf("unsupported citation: unknown cue %d at finding index %d", citation.Cue, findingIndex))
+			}
+			quote, err := recoverModelQuote(citation, sources, full[citation.Cue], reviewer)
 			if err != nil {
 				return Review{}, receipt, err
 			}
 			if quote == "" {
-				return Review{}, receipt, errors.New("review citation not supported by evidence")
+				return reject(fmt.Sprintf("unsupported citation: non-verbatim cue %d at finding index %d", citation.Cue, findingIndex))
 			}
 			finding.Citations[i].Quote = quote
 		}
+	}
+	// Normalization may introduce bytes absent from the original output.
+	encoded, err := json.Marshal(review)
+	secret, credentialErr := credential(reviewer)
+	if err != nil || credentialErr != nil || escapedSecret(string(encoded), secret) {
+		return Review{}, receipt, errors.New("unsafe model output")
 	}
 	return review, receipt, nil
 }
