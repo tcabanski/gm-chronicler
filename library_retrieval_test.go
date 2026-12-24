@@ -62,6 +62,133 @@ func TestLibraryRankedDomainsBeforeExpansions(t *testing.T) {
 	}
 }
 
+func TestLibraryQueryDiversity(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Synthetic diverse queries")
+	part := func(n int, heading, text string) SourcePart {
+		return SourcePart{Heading: heading, Locator: fmt.Sprint(n), Text: text, Start: n, End: n}
+	}
+	var parts []SourcePart
+	for i := 1; i <= 30; i++ {
+		// Broad matches dominate the aggregate score, even matching the
+		// creature's individual words (but not its complete name).
+		parts = append(parts, part(i, "Old harbor trade routes", "Old harbor trade routes: a drake near a glimmer."))
+	}
+	queries := []string{"old harbor trade routes", "ferry schedule", "market stalls", "warehouse stock", "river crossing"}
+	for _, q := range queries[1:] {
+		for i := 0; i < 2; i++ {
+			parts = append(parts, part(len(parts)+1, "Topics", q))
+		}
+	}
+	parts = append(parts, part(len(parts)+1, "Bestiary", "Glimmer Drake"), part(len(parts)+2, "Artifacts", "Silver Sigil"))
+	ref := libraryTestSource(t, a, c.ID, "reference", "current", 0, "", parts...)
+	other := libraryTestSource(t, a, c.ID, "reference", "current", 0, "", part(1, "Creatures", "Thornwisp"))
+	queries = append(queries, "Glimmer Drake", "GLIMMER-drake", "Silver Sigil", "Thornwisp")
+	hits, e := a.librarySearch([]libraryEntry{ref, other}, 2, queries)
+	if e != nil || len(hits) < 12 || len(hits) > 24 {
+		t.Fatal(hits, e)
+	}
+	seen := map[string]bool{}
+	for _, h := range hits {
+		key := h.ID + ":" + h.Locator
+		if seen[key] {
+			t.Fatal("Duplicate ranked/expanded excerpt", key)
+		}
+		seen[key] = true
+	}
+	for _, target := range []string{"Glimmer Drake", "Silver Sigil", "Thornwisp"} {
+		found := false
+		for _, h := range hits[:12] {
+			found = found || h.Text == target
+		}
+		if !found {
+			t.Fatal("Targeted query lost from ranked results", target)
+		}
+	}
+	if !strings.Contains(hits[0].Text, "Old harbor trade routes") {
+		t.Fatal("Lost global relevance", hits[0])
+	}
+}
+
+func TestLibraryQueryDiversityScope(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Synthetic scoped diversity")
+	other := libraryTestCampaign(t, a, "Other synthetic campaign")
+	part := func(n int, heading, text string) SourcePart {
+		return SourcePart{Heading: heading, Locator: fmt.Sprint(n), Text: text, Start: n, End: n}
+	}
+	var parts []SourcePart
+	for i := 1; i <= 15; i++ {
+		parts = append(parts, part(i, "Open", "Old harbor trade routes"))
+	}
+	parts = append(parts, part(16, "Bestiary", "Glimmer Drake eligible"), part(17, "Secret > Glimmer Drake", "Glimmer Drake excluded"), part(18, "", "Glimmer Drake excluded unknown heading"))
+	libraryTestSource(t, a, c.ID, "reference", "current", 0, "Secret", parts...)
+	libraryTestSource(t, a, c.ID, "reference", "current", 0, "Missing heading", part(1, "Glimmer Drake", "Glimmer Drake excluded unresolved restriction"))
+	for _, policy := range []struct {
+		role, scope string
+		number      int
+	}{
+		{"reference", "future", 0}, {"reference", "disabled", 0}, {"character", "current", 0},
+		{"history", "previous", 2}, {"transcript", "previous", 3}, {"ruling", "current", 0},
+	} {
+		libraryTestSource(t, a, c.ID, policy.role, policy.scope, policy.number, "", part(1, "Glimmer Drake", "Glimmer Drake excluded "+policy.role+policy.scope))
+	}
+	libraryTestSource(t, a, other.ID, "reference", "current", 0, "", part(1, "Glimmer Drake", "Glimmer Drake excluded other campaign"))
+	obsolete := libraryTestSource(t, a, c.ID, "reference", "current", 0, "", part(1, "Glimmer Drake", "Glimmer Drake excluded superseded"))
+	replacement := libraryTestSource(t, a, c.ID, "reference", "current", 0, "", part(1, "Open", "Replacement reference"))
+	retired := libraryTestSource(t, a, c.ID, "reference", "current", 0, "", part(1, "Glimmer Drake", "Glimmer Drake excluded retired"))
+	replacement.Relation, replacement.Target = "supersedes", obsolete.ID
+	retired.Retired = true
+	tx, e := a.db.Begin()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer tx.Rollback()
+	for _, s := range []libraryEntry{replacement, retired} {
+		s.Revision++
+		if e = libraryInsert(tx, c.ID, s); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e = tx.Commit(); e != nil {
+		t.Fatal(e)
+	}
+	r := Run{ID: randomID(), CampaignID: c.ID, Standalone: true, Private: true, Number: 2}
+	d := RunData{Settings: c.settings()}
+	if e := a.freezeResearch(r, &d); e != nil {
+		t.Fatal(e)
+	}
+	notes, e := a.researchNotes(r, d, []string{"Old harbor trade routes", "Glimmer Drake"})
+	if e != nil || len(notes) < 12 || len(notes) > 24 {
+		t.Fatal(notes, e)
+	}
+	found := false
+	for i, note := range notes {
+		if strings.Contains(note.Text, "excluded") {
+			t.Fatal("Ineligible excerpt surfaced", note)
+		}
+		found = found || i < 12 && note.Text == "Glimmer Drake eligible"
+	}
+	if !found {
+		t.Fatal("Eligible targeted match lost")
+	}
+}
+
+func TestLibraryQueryTermLimits(t *testing.T) {
+	var broad []string
+	for i := 0; i < 60; i++ {
+		broad = append(broad, fmt.Sprintf("w%d", i))
+	}
+	queries := []string{strings.Join(broad, " "), "Glimmer Drake", "glimmer-drake"}
+	for i := 0; i < 60; i++ {
+		queries = append(queries, fmt.Sprintf("term%d", i))
+	}
+	terms, phrases := librarySearchTerms(queries)
+	if len(strings.Split(terms, " OR ")) != 48 || len(phrases) != 48 || phrases[0] != "glimmer drake" || strings.Count(terms, `"glimmer drake"`) != 1 {
+		t.Fatal("Distinct phrase budget not preserved", terms, phrases)
+	}
+}
+
 func TestLibraryBaseMandatoryEndingsAndPinGuards(t *testing.T) {
 	a := privateTestApp(t)
 	c := libraryTestCampaign(t, a, "Mandatory and endings")

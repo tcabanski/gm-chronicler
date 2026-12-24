@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -107,6 +108,36 @@ func chronicleMode(data RunData, m *Models) (string, error) {
 		return "bootstrap", nil
 	}
 	return "", errors.New("Campaign chronicle missing for established history; omit this document or enable initialize_chronicle in models.toml for a new run")
+}
+
+// An unnumbered chronicle cannot be rewound reliably. If either frozen
+// history identifies a current or later session, withhold its voice window.
+func chronicleBeforeSession(data RunData, number int) bool {
+	if number <= 0 {
+		return false
+	}
+	for _, history := range []string{data.Aggregate, data.Chronicle.Text} {
+		text, err := sourceText([]byte(history))
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(text, "\n") {
+			h := historyHeading.FindStringSubmatch(line)
+			if h == nil {
+				continue
+			}
+			matches := teaserNumber.FindAllStringSubmatch(h[2], -1)
+			if m := historyNumber.FindStringSubmatch(h[2]); m != nil {
+				matches = append(matches, m)
+			}
+			for _, m := range matches {
+				if n, err := strconv.Atoi(m[1]); err != nil || n >= number {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 func chronicleParagraphs(text string) []string {
@@ -254,7 +285,7 @@ func publicationText(r Run, d Document) (string, error) {
 func chronicleInstructions(mode string) string {
 	switch mode {
 	case "continuation":
-		return "Chronicle continuation: the prior chronicle is read-only accepted history (a recent paragraph suffix, possibly with separate older matches, or absent if the latest paragraph exceeds the context budget). The candidate is ONLY the new passage to append. The accepted full recap is the sole source of new facts; evidence, cues and private context are for verification and boundaries only. Continue naturally from the prior ending and maintain its voice when supplied, resolve only threads changed this session, do not rewrite or repeat historical paragraphs, recap old arcs, or repeat endings. Do not imply the excerpt is the entire chronicle or infer no history from an empty excerpt. Review only the new passage, not omitted historical coverage."
+		return "Chronicle continuation: the prior chronicle is read-only accepted history (a recent paragraph suffix, possibly with separate older matches, or absent if the latest paragraph exceeds the context budget). The candidate is ONLY the new passage to append. The accepted full recap is the sole source of new facts; evidence, cues and private context are for verification and boundaries only. Use the prior chronicle as narrative voice and continuity context only, not evidence of new facts. Continue naturally from the prior ending and maintain its voice when supplied, resolve only threads changed this session, do not rewrite or repeat historical paragraphs, recap old arcs, or repeat endings. Do not imply the excerpt is the entire chronicle or infer no history from an empty excerpt. Review only the new passage, not omitted historical coverage."
 	case "initial":
 		return "First chronicle edition: there is no prior played history. Write only the new passage from the accepted full recap, the sole factual source. Do not invent an earlier history or add a second ending. Review only this passage."
 	case "bootstrap":

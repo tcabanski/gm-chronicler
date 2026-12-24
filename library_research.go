@@ -70,27 +70,47 @@ func libraryWords(text string) []string {
 func libraryPhrase(text string) string { return " " + strings.Join(libraryWords(text), " ") + " " }
 
 func libraryTerms(queries []string) string {
-	var terms []string
+	terms, _ := librarySearchTerms(queries)
+	return terms
+}
+
+func librarySearchTerms(queries []string) (string, []string) {
+	var terms, phrases []string
 	seen := map[string]bool{}
-	add := func(term string) {
-		if len(terms) < 48 && !seen[term] {
-			seen[term] = true
-			terms = append(terms, `"`+term+`"`)
+	add := func(term string) bool {
+		if len(terms) >= 48 || seen[term] {
+			return false
+		}
+		seen[term] = true
+		terms = append(terms, `"`+term+`"`)
+		return true
+	}
+	wordAllowed := func(term string) bool {
+		return len(term) <= 128 && len(term) >= 2 && !slices.Contains([]string{"the", "and", "or", "for", "with", "from", "that", "this", "what", "was", "were", "are", "about", "into", "who"}, term)
+	}
+	// Spend the existing term budget on distinct complete queries before word
+	// expansions, so a broad early query cannot exhaust it on its own.
+	for _, q := range queries {
+		words := libraryWords(q)
+		phrase := strings.Join(words, " ")
+		if len(phrase) <= 128 && (len(words) > 1 || wordAllowed(phrase)) && add(phrase) {
+			phrases = append(phrases, phrase)
+		}
+		if len(terms) == 48 {
+			break
 		}
 	}
 	for _, q := range queries {
-		words := libraryWords(q)
-		if phrase := strings.Join(words, " "); len(words) > 1 && len(phrase) <= 128 {
-			add(phrase)
+		if len(terms) == 48 {
+			break
 		}
-		for _, term := range words {
-			if len(term) > 128 || len(term) < 2 || slices.Contains([]string{"the", "and", "or", "for", "with", "from", "that", "this", "what", "was", "were", "are", "about", "into", "who"}, term) {
-				continue
+		for _, term := range libraryWords(q) {
+			if wordAllowed(term) {
+				add(term)
 			}
-			add(term)
 		}
 	}
-	return strings.Join(terms, " OR ")
+	return strings.Join(terms, " OR "), phrases
 }
 
 func mandatoryLibrarySource(s libraryEntry) bool { return s.Role == "correction" || s.Role == "ruling" }
@@ -132,6 +152,10 @@ type rankedLibraryHit struct {
 }
 
 func (a *App) libraryParts(s libraryEntry, query string, limit int) ([]rankedLibraryHit, error) {
+	return a.libraryRankedParts(s, query, limit, nil)
+}
+
+func (a *App) libraryRankedParts(s libraryEntry, query string, limit int, observe func(rankedLibraryHit)) ([]rankedLibraryHit, error) {
 	// First establish allowed row IDs. Never fetch restricted text or rank
 	// restricted sections. Bind literal terms, not raw FTS query syntax.
 	rows, e := a.db.Query(`SELECT rowid,heading FROM library_parts WHERE material=? AND text<>'' ORDER BY rowid`, s.Material)
@@ -209,6 +233,9 @@ func (a *App) libraryParts(s libraryEntry, query string, limit int) ([]rankedLib
 			// only if measured retrieval quality warrants it.
 			if query != "" {
 				h.score = libraryScore(query, h.Heading, h.Text)
+			}
+			if observe != nil {
+				observe(h)
 			}
 			out = append(out, h)
 		}
@@ -305,19 +332,57 @@ func eligibleLibraryEntries(entries []libraryEntry, before int) []libraryEntry {
 	return out
 }
 
+func libraryHitKey(h rankedLibraryHit) string { return fmt.Sprintf("%s:%d", h.ID, h.row) }
+
+func libraryPhraseMatch(phrase, head, body string) int {
+	weight := 0
+	if strings.Contains(head, phrase) {
+		weight += 2
+	}
+	if strings.Contains(body, phrase) {
+		weight++
+	}
+	return weight
+}
+
 func (a *App) librarySearch(entries []libraryEntry, before int, queries []string) ([]libraryHit, error) {
-	terms := libraryTerms(queries)
+	terms, phrases := librarySearchTerms(queries)
+	for i := range phrases {
+		phrases[i] = " " + phrases[i] + " "
+	}
 	if terms == "" {
 		return nil, nil
 	}
 	entries = eligibleLibraryEntries(slices.Clone(entries), before)
+	type phraseWinner struct {
+		hit     rankedLibraryHit
+		phrase  string
+		weight  int
+		matches int
+	}
+	winners := map[bool][]phraseWinner{false: make([]phraseWinner, len(phrases)), true: make([]phraseWinner, len(phrases))}
 	var ranked []rankedLibraryHit
 	for _, s := range entries {
 		// Mandatory directives are included in full in the base context.
 		if before > 0 && mandatoryLibrarySource(s) {
 			continue
 		}
-		hits, e := a.libraryParts(s, terms, 12)
+		domain := winners[playedRole(s.Role)]
+		// Observe eligible matches before the per-source top 12 trim. Keep only
+		// one best exact match per phrase/domain, not every matching excerpt.
+		hits, e := a.libraryRankedParts(s, terms, 12, func(h rankedLibraryHit) {
+			head, body := libraryPhrase(h.Heading), libraryPhrase(h.Text)
+			for i, phrase := range phrases {
+				weight := libraryPhraseMatch(phrase, head, body)
+				if weight > 0 {
+					winner := &domain[i]
+					winner.matches++
+					if weight > winner.weight || weight == winner.weight && compareLibraryHits(h, winner.hit) < 0 {
+						winner.hit, winner.phrase, winner.weight = h, phrase, weight
+					}
+				}
+			}
+		})
 		if e != nil {
 			return nil, e
 		}
@@ -331,33 +396,55 @@ func (a *App) librarySearch(entries []libraryEntry, before int, queries []string
 		ranked = append(ranked, hits...)
 	}
 	slices.SortStableFunc(ranked, compareLibraryHits)
-	// Reserve half the twelve ranked slots for each domain, then lend unused
-	// slots to the other. Expansions must never displace ranked matches.
-	var selected, remaining []rankedLibraryHit
+	// Keep six ranked slots per domain, lending unused slots to the other.
+	// Protect the top three global matches in each domain first; use the
+	// other three for uncovered exact queries (rarest eligible matches first),
+	// then fill by global score.
+	var selected []rankedLibraryHit
 	counts := map[bool]int{}
-	for _, h := range ranked {
+	seen := map[string]bool{}
+	addRanked := func(h rankedLibraryHit, limit int) {
 		history := playedRole(h.entry.Role)
-		if counts[history] < 6 {
+		key := libraryHitKey(h)
+		if len(selected) < 12 && counts[history] < limit && !seen[key] {
 			selected = append(selected, h)
+			seen[key] = true
 			counts[history]++
-		} else {
-			remaining = append(remaining, h)
 		}
 	}
-	selected = append(selected, remaining[:min(12-len(selected), len(remaining))]...)
+	for _, h := range ranked {
+		addRanked(h, 3)
+	}
+	for _, history := range []bool{false, true} {
+		domain := winners[history]
+		slices.SortStableFunc(domain, func(a, b phraseWinner) int { return a.matches - b.matches })
+		for _, winner := range domain {
+			if counts[history] >= 6 {
+				break
+			}
+			if winner.weight == 0 || slices.ContainsFunc(selected, func(h rankedLibraryHit) bool {
+				return playedRole(h.entry.Role) == history && libraryPhraseMatch(winner.phrase, libraryPhrase(h.Heading), libraryPhrase(h.Text)) > 0
+			}) {
+				continue
+			}
+			addRanked(winner.hit, 6)
+		}
+	}
+	for _, h := range ranked {
+		addRanked(h, 6)
+	}
+	for _, h := range ranked {
+		addRanked(h, 12)
+	}
 	slices.SortStableFunc(selected, compareLibraryHits)
 	var hits []libraryHit
-	seen := map[string]bool{}
-	counts = map[bool]int{}
 	for _, h := range selected {
-		seen[fmt.Sprintf("%s:%d", h.ID, h.row)] = true
-		counts[playedRole(h.entry.Role)]++
 		hits = append(hits, h.libraryHit)
 	}
 	var extras []rankedLibraryHit
 	extraCounts := map[bool]int{}
 	addExtra := func(h rankedLibraryHit) {
-		key := fmt.Sprintf("%s:%d", h.ID, h.row)
+		key := libraryHitKey(h)
 		history := playedRole(h.entry.Role)
 		if !seen[key] && extraCounts[history] < 24-len(selected) {
 			seen[key] = true

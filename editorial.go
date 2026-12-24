@@ -292,11 +292,9 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 				in.Prior = priorPlayed(data.Aggregate, r.Number)
 			}
 		case "continuation":
-			history := data.Chronicle.Text
-			if in.whole {
-				history = priorPlayed(data.Aggregate, r.Number)
+			if chronicleBeforeSession(data, r.Number) {
+				in.Prior, in.PriorRelevant = chronicleWindow(data.Chronicle.Text, in.Backbone, m.chronicleContextWords())
 			}
-			in.Prior, in.PriorRelevant = chronicleWindow(history, in.Backbone, m.chronicleContextWords())
 		}
 	}
 	if len(d.Review) > 0 {

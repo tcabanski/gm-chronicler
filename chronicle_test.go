@@ -208,6 +208,74 @@ func TestChronicleModelInputs(t *testing.T) {
 	}
 }
 
+func TestWholeChroniclePreSessionWindow(t *testing.T) {
+	const older = "Arannis earned the silver quill."
+	const recent = "The companions travelled onward."
+	const aggregate = "# 1: Earlier\nUnrelated aggregate detail."
+	const backbone = "Arannis opened the gate."
+	r := Run{Number: 3, Documents: []Document{{Kind: "full", State: "accepted", Text: backbone}}}
+	data := RunData{Analysis: &wholeAnalysis{Complete: true}, Chronicle: &ChronicleBase{Text: older + "\n\n" + strings.Repeat("travel ", 110) + "\n\n" + recent}, Aggregate: aggregate, AggregateHash: hash([]byte(aggregate))}
+	setData(&r, data)
+	limit := 100
+	calls := 0
+	m := modelFixture(t, func(w http.ResponseWriter, req *http.Request) {
+		calls++
+		var request struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
+		if json.NewDecoder(req.Body).Decode(&request) != nil {
+			t.Error("bad model request")
+			return
+		}
+		body := request.Messages[1].Content
+		if !strings.Contains(body, older) || !strings.Contains(body, recent) || !strings.Contains(body, backbone) || strings.Contains(body, "Unrelated aggregate detail") {
+			t.Error("wrong whole continuation sources", body)
+		}
+		if request.Model == "writer" {
+			modelResponse(w, "The party opened the gate.")
+		} else {
+			modelResponse(w, `{"verdict":"clean","findings":[]}`)
+		}
+	})
+	m.ChronicleContextWords = &limit
+	d := Document{Kind: "campaign so far", Text: "The party opened the gate."}
+	cues := []SourceCue{{Number: 1, Text: backbone}}
+	input := documentInput(r, d, cues, nil, m)
+	if input.Prior != recent || input.PriorRelevant != older || input.Backbone != backbone {
+		t.Fatal("wrong accepted chronicle window", input)
+	}
+	if _, _, err := m.Write(context.Background(), input); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.Review(context.Background(), input, d.Text); err != nil || calls != 2 {
+		t.Fatal("wrong review", calls, err)
+	}
+	for _, currentOrLater := range []string{"# 3: Current\nPoison.", "# #4: Future\nPoison.", "## Session 5: Future\nPoison."} {
+		for _, inChronicle := range []bool{false, true} {
+			unsafe := data
+			if inChronicle {
+				unsafe.Chronicle = &ChronicleBase{Text: data.Chronicle.Text + "\n\n" + currentOrLater}
+			} else {
+				unsafe.Aggregate += "\n\n" + currentOrLater
+				unsafe.AggregateHash = hash([]byte(unsafe.Aggregate))
+			}
+			setData(&r, unsafe)
+			if in := documentInput(r, d, cues, nil, m); in.Prior != "" || in.PriorRelevant != "" || in.Backbone != backbone {
+				t.Fatal("retrospective received unsafe history", in)
+			}
+		}
+	}
+	data.Chronicle = &ChronicleBase{}
+	data.Aggregate += "\n# 3: Current\nPoison.\n# 4: Future\nPoison."
+	data.AggregateHash = hash([]byte(data.Aggregate))
+	setData(&r, data)
+	m.InitializeChronicle = true
+	if in := documentInput(r, d, cues, nil, m); in.ChronicleMode != "bootstrap" || in.Prior != "Unrelated aggregate detail." {
+		t.Fatal("whole bootstrap lost aggregate cutoff", in)
+	}
+}
+
 func TestChronicleEditionPromptsAndLongerCorrections(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, marker string

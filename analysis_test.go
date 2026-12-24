@@ -10,11 +10,101 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/pelletier/go-toml/v2"
 )
 
 const cleanVerification = `{"drop":[],"replace":[],"add":[],"recap_add":[],"recap_remove":[],"memory":[]}`
+
+func TestWholeCueReferences(t *testing.T) {
+	t.Setenv("SYNTHETIC_CUE_KEY", "synthetic-secret-token")
+	route := ModelRoute{CredentialEnv: "SYNTHETIC_CUE_KEY"}
+	long := strings.Repeat("界", 200) + " The gate opened."
+	cues := []SourceCue{
+		{Number: 41, Opening: true, Text: "Previously we fled."},
+		{Number: 42, Text: "  The mage takes the lantern.\n"},
+		{Number: 43, Text: long},
+		{Number: 44, Text: " \t "},
+		{Number: 45, Text: "Old play.", Recap: true},
+		{Number: 46, Text: "synthetic-secret-token"},
+	}
+	parse := func(citations string) (analysisResult, error) {
+		var result analysisResult
+		err := strictAnalysisJSON(`{"facts":[{"fact":"A beat.","citations":`+citations+`}],"queries":[],"recap":[{"start":41,"end":41}],"memory":[]}`, &result)
+		return result, err
+	}
+	validate := func(result analysisResult, excerpts map[int][]string) error {
+		if err := normalizeAnalysisFacts(result.Facts, cues, route, excerpts); err != nil {
+			return err
+		}
+		_, err := analysisEvidence(result, cues)
+		return err
+	}
+	result, err := parse(`[{"cue":43},{"cue":42},{"cue":42}]`)
+	if err != nil || validate(result, nil) != nil {
+		t.Fatal("valid cue references rejected", err)
+	}
+	got := result.Facts[0].Citations
+	if len(got) != 2 || got[0] != (Citation{42, cues[1].Text}) || got[1] != (Citation{43, long[:510]}) || !utf8.ValidString(got[1].Quote) || cueAnchor(long) != got[1].Quote {
+		t.Fatal("anchors not exact, bounded, or deterministic", got)
+	}
+	for _, invalid := range []string{
+		`[]`, `[{"cue":0}]`, `[{"cue":40}]`, `[{"cue":44}]`, `[{"cue":45}]`, `[{"cue":46}]`,
+		`[{"cue":42},{"cue":41}]`, `[{"cue":42},{"cue":45}]`, `[{"cue":42,"quote":""}]`,
+		`[{"cue":42,"quote":"  "}]`, `[{"cue":42,"quote":null}]`, `[{"cue":42,"quote":false}]`, `[{"cue":42,"quote":"Old play."}]`,
+		`[{"cue":42},{"cue":42,"quote":"false"}]`, `[{"cue":42,"cue":43}]`, `[{"cue":42,"extra":1}]`,
+	} {
+		result, err := parse(invalid)
+		if err == nil && validate(result, nil) == nil {
+			t.Fatalf("accepted invalid citations %s", invalid)
+		}
+	}
+	for _, citations := range []string{`[{"cue":42}]`, `[{"cue":42,"quote":"lantern"}]`, `[{"cue":43,"quote":"The gate opened."}]`} {
+		result, err := parse(citations)
+		if err != nil || validate(result, map[int][]string{42: {"The mage takes the lantern."}}) == nil {
+			t.Fatalf("global accepted unavailable excerpt %s", citations)
+		}
+	}
+	result, _ = parse(`[{"cue":42,"quote":"The mage takes the lantern."}]`)
+	if err := validate(result, map[int][]string{42: {"The mage takes the lantern."}}); err != nil {
+		t.Fatal(err)
+	}
+	result, _ = parse(`[{"cue":42}]`)
+	if _, err := analysisEvidence(result, cues); err == nil {
+		t.Fatal("saved evidence accepted unresolved reference")
+	}
+	result.Facts[0].Fact = " "
+	if validate(result, nil) == nil {
+		t.Fatal("accepted blank fact")
+	}
+	base, _ := parse(`[{"cue":42}]`)
+	if err := validate(base, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{
+		`[{"index":1,"fact":{"fact":"Beat","citations":[{"cue":42,"quote":""}]}}]`,
+		`[{"index":1,"fact":{"fact":"Beat","citations":[{"cue":42,"quote":"Old play."}]}}]`,
+		`[{"index":1,"fact":{"fact":"Beat","citations":[{"cue":41}]}}]`,
+		`[{"index":42,"fact":{"fact":"Beat","citations":[{"cue":42}]}}]`,
+	} {
+		var patch analysisVerification
+		text := strings.Replace(cleanVerification, `"replace":[]`, `"replace":`+invalid, 1)
+		if strictAnalysisJSON(text, &patch) == nil && normalizeVerification(&patch, cues, route, nil) == nil {
+			if _, err := applyVerification(base, patch, cues, false); err == nil {
+				t.Fatalf("accepted invalid replacement %s", invalid)
+			}
+		}
+	}
+	for _, prompt := range []string{analystPrompt, verifierPrompt} {
+		if strings.Contains(prompt, `"quote":`) || !strings.Contains(prompt, `{"cue":42} ONLY`) {
+			t.Fatal("whole dialogue prompt does not request cue-only citations")
+		}
+	}
+	if !strings.Contains(reconcilePrompt, `"quote":"exact supplied excerpt"`) || !strings.Contains(verifierPrompt, "entire numbered turn") {
+		t.Fatal("missing excerpt or semantic support rules")
+	}
+}
 
 func TestWholeAnalysisCoverageAndCorrections(t *testing.T) {
 	cues := []SourceCue{{Number: 1, Opening: true, Speaker: "GM", Text: "Last time we fled."}, {Number: 2, Speaker: "Mage", Text: "I take the lantern."}, {Number: 3, Speaker: "GM", Text: "The gate opens."}, {Number: 4, Text: "Quiet pause."}}
@@ -49,6 +139,29 @@ func TestWholeAnalysisCoverageAndCorrections(t *testing.T) {
 	}
 }
 
+func TestFreshOptionalMemoryOnly(t *testing.T) {
+	cues := []SourceCue{{Number: 1, Opening: true, Text: "Earlier."}, {Number: 2, Text: "Current."}, {Number: 3, Text: " "}, {Number: 4, Text: "Recap.", Recap: true}}
+	base := analysisResult{Facts: []EvidenceFact{}, Recap: []analysisCueRange{}, Memory: []analysisMemoryLead{}}
+	var patch analysisVerification
+	if err := strictJSON(cleanVerification, &patch); err != nil {
+		t.Fatal(err)
+	}
+	patch.RecapAdd = []analysisCueRange{{1, 1}}
+	patch.Memory = []analysisMemoryLead{{"state", "bad", []int{1, 2}}, {"state", "bad", []int{3}}, {"state", "bad", []int{4}}, {"state", "good", []int{2}}}
+	if _, err := applyVerification(base, patch, cues, false); err == nil {
+		t.Fatal("strict saved validation accepted invalid memory")
+	}
+	var excluded int
+	result, err := applyVerificationWithMemory(base, patch, cues, false, &excluded)
+	if err != nil || excluded != 3 || len(result.Memory) != 1 || result.Memory[0].Text != "good" || len(patch.Memory) != 4 {
+		t.Fatal("fresh memory exclusion failed", result, excluded, err)
+	}
+	patch.Memory = nil
+	if _, err := applyVerificationWithMemory(base, patch, cues, false, &excluded); err == nil {
+		t.Fatal("missing required memory accepted")
+	}
+}
+
 func TestWholeAnalysisOverlapAndBudget(t *testing.T) {
 	m := &Models{WholeInputBytes: 9000, Evidence: ModelRoute{MaxTokens: 1000}, Verifier: &ModelRoute{MaxTokens: 1000}}
 	var cues []SourceCue
@@ -79,7 +192,7 @@ func TestWholeAnalysisOverlapAndBudget(t *testing.T) {
 	}
 	// Ranked research may force a second partition after the analyst has read
 	// larger windows. Every cited span must still fit at least one verifier call.
-	base := analysisInput{Context: []ContextNote{{Path: "Synthetic research", Text: strings.Repeat("reference ", 300)}}}
+	base := analysisInput{Context: []ContextNote{{Path: "Synthetic research", Text: strings.Repeat("reference ", 180)}}}
 	batch := analysisBatch{Range: analysisCueRange{1, 30}, Initial: analysisResult{Facts: []EvidenceFact{{"Crossing beat", []Citation{{4, "dialogue"}, {6, "dialogue"}}}}, Recap: []analysisCueRange{}}}
 	ranges, err := m.verificationRanges(base, batch, cues)
 	if err != nil || len(ranges) < 2 || ranges[0].Range.Start != 1 || ranges[len(ranges)-1].Range.End != 30 {
@@ -250,6 +363,9 @@ func TestWholeGenerate(t *testing.T) {
 	const privateLead = "SYNTHETIC_PRIVATE_LEAD"
 	const privateReview = "SYNTHETIC_PRIVATE_REVIEW"
 	const invalid = "SYNTHETIC_REJECTED_ANALYSIS"
+	const adjacent = "SYNTHETIC_PRIVATE_ADJACENT"
+	const chatter = "SYNTHETIC_IRRELEVANT_CHATTER"
+	const rejectedLead = "SYNTHETIC_INVALID_LEAD"
 	analyses, fullReviews := 0, 0
 	a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
 		var request struct {
@@ -273,22 +389,32 @@ func TestWholeGenerate(t *testing.T) {
 				t.Error("analyst missing full dialogue")
 			}
 			if analyses == 1 {
-				modelResponse(w, invalid)
+				modelResponse(w, `{"facts":[{"fact":"Beat 2 happened.","citations":[{"cue":2,"quote":"`+invalid+`"}]}],"recap":[],"queries":[],"memory":[]}`)
 				return
 			}
-			result := analysisResult{Facts: []EvidenceFact{}, Recap: []analysisCueRange{{1, 1}}, Queries: []string{"lantern"}, Memory: []analysisMemoryLead{{"thread", privateLead, []int{2}}}}
+			result := analysisResult{Facts: []EvidenceFact{}, Recap: []analysisCueRange{{1, 1}}, Queries: []string{"lantern"}, Memory: []analysisMemoryLead{{"thread", privateLead, []int{2}}, {"thread", privateLead, []int{2}}, {"thread", rejectedLead, []int{1, 2}}, {"state", rejectedLead, []int{2, 2}}, {"state", rejectedLead, []int{99}}, {"state", rejectedLead, []int{}}}}
 			for i := 2; i <= 7; i++ {
-				result.Facts = append(result.Facts, EvidenceFact{fmt.Sprintf("Beat %d happened.", i), []Citation{{i, fmt.Sprintf("Beat %d.", i)}}})
+				fact := fmt.Sprintf("Beat %d happened.", i)
+				if i <= 3 {
+					fact = fmt.Sprintf("Beat %d never happened.", i)
+				}
+				result.Facts = append(result.Facts, EvidenceFact{fact, []Citation{{i, ""}}})
 			}
 			b, _ := json.Marshal(result)
-			modelResponse(w, string(b))
+			modelResponse(w, strings.ReplaceAll(string(b), `,"quote":""`, ""))
 		case "verifier":
 			var input analysisInput
 			if json.Unmarshal([]byte(body), &input) != nil || len(input.Dialogue) != 8 || len(input.Facts) != 6 {
 				t.Error("verifier missing full independent input")
 			}
-			modelResponse(w, `{"drop":[],"replace":[],"add":[{"fact":"Beat 8 happened.","citations":[{"cue":8,"quote":"Beat 8."}]}],"recap_add":[],"recap_remove":[],"memory":[{"kind":"state","text":"`+privateLead+`","cues":[8]}]}`)
+			if !strings.Contains(input.Facts[0].Citations[0].Quote, adjacent) || !strings.Contains(input.Dialogue[2].Text, chatter) {
+				t.Error("verifier missing literal anchors or adjacent dialogue")
+			}
+			modelResponse(w, `{"drop":[2],"replace":[{"index":1,"fact":{"fact":"Beat 2 happened.","citations":[{"cue":2}]}}],"add":[{"fact":"Beat 3 happened.","citations":[{"cue":3}]},{"fact":"Beat 8 happened.","citations":[{"cue":8}]}],"recap_add":[],"recap_remove":[],"memory":[{"kind":"state","text":"`+privateLead+`","cues":[8]},{"kind":"state","text":"`+privateLead+`","cues":[8]},{"kind":"state","text":"`+rejectedLead+`"},{"kind":"state","text":"`+rejectedLead+`","cues":[1]},{"kind":"state","text":"`+rejectedLead+`","cues":[9]}]}`)
 		case "planner":
+			if strings.Contains(body, adjacent) || strings.Contains(body, chatter) || strings.Contains(body, "never happened") {
+				t.Error("private, irrelevant or rejected dialogue sent to outline")
+			}
 			var facts []outlineFact
 			if json.Unmarshal([]byte(body), &facts) != nil || len(facts) != 7 {
 				t.Error("planner did not receive verified facts only")
@@ -310,7 +436,7 @@ func TestWholeGenerate(t *testing.T) {
 				modelResponse(w, "The party left. Extra line.")
 				return
 			}
-			if len(in.Dialogue) != 0 || len(in.Evidence) != 0 {
+			if len(in.Dialogue) != 0 || len(in.Evidence) != 0 || strings.Contains(body, adjacent) || strings.Contains(body, chatter) {
 				t.Error("derived writer received unaccepted sources")
 			}
 			switch {
@@ -359,7 +485,14 @@ func TestWholeGenerate(t *testing.T) {
 	}
 	var source strings.Builder
 	for i := 1; i <= 8; i++ {
-		fmt.Fprintf(&source, "%d\n00:00:00,000 --> 00:00:01,000\nSpeaker: Beat %d.\n\n", i, i)
+		text := fmt.Sprintf("Beat %d.", i)
+		if i == 2 {
+			text += " " + adjacent
+		}
+		if i == 3 {
+			text += " " + chatter
+		}
+		fmt.Fprintf(&source, "%d\n00:00:00,000 --> 00:00:01,000\nSpeaker: %s\n\n", i, text)
 	}
 	if err = os.WriteFile(a.archivePath(r), []byte(source.String()), 0600); err != nil {
 		t.Fatal(err)
@@ -385,7 +518,10 @@ func TestWholeGenerate(t *testing.T) {
 	if err != nil || data.Analysis == nil || !data.Analysis.Complete || len(data.Analysis.Batches) != 1 || !strings.Contains(string(data.Memory), privateLead) {
 		t.Fatal("private verification audit not durable", err)
 	}
-	if strings.Contains(string(stored.Internal), invalid) || strings.Contains(string(stored.Internal), privateReview) {
+	if data.Analysis.ExcludedLeads != 9 || len(data.Analysis.Batches[0].Initial.Memory) != 1 || len(data.Analysis.VerifiedRanges[0].Correction.Memory) != 1 {
+		t.Fatal("optional leads were not excluded and counted", data.Analysis.ExcludedLeads)
+	}
+	if strings.Contains(string(stored.Internal), invalid) || strings.Contains(string(stored.Internal), privateReview) || strings.Contains(string(stored.Internal), rejectedLead) {
 		t.Fatal("unsafe rejected or reviewer text retained")
 	}
 	events, err := a.events(0, 1000)
@@ -393,7 +529,10 @@ func TestWholeGenerate(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(events)
-	for _, marker := range []string{privateLead, privateReview, invalid} {
+	if !strings.Contains(string(b), "Analyst excluded 5 optional provisional leads") || !strings.Contains(string(b), "Verifier excluded 4 optional provisional leads") {
+		t.Fatal("missing count-only exclusion events")
+	}
+	for _, marker := range []string{privateLead, privateReview, invalid, rejectedLead} {
 		if strings.Contains(string(b), marker) {
 			t.Fatal("private text leaked to event stream")
 		}
