@@ -56,8 +56,7 @@ func TestFormatPromptRequests(t *testing.T) {
 					}
 				}
 				for _, check := range []struct{ rubric, phrase string }{
-					{"Full:", "900–1050 body words (aim 950)"},
-					{"Full:", "1800 words as a loose guideline"},
+					{"Full:", "Judge completeness by changes to the story"},
 					{"Snarky:", "a sustained affectionate roast a player can perform aloud"},
 					{"Snarky:", "let the real consequences puncture it"},
 					{"Snarky:", "escalate through linked decisions, and call back to earlier setups"},
@@ -135,7 +134,7 @@ func TestFormatPromptRequests(t *testing.T) {
 						t.Errorf("incorrect verse guidance: %s", phrase)
 					}
 				}
-				measured := calls > 2 || (calls == 2 && tc.kind != "teaser")
+				measured := tc.kind != "full" && (calls > 2 || (calls == 2 && tc.kind != "teaser"))
 				if strings.Contains(system, "Estimated read-aloud time:") != (measured && tc.style != "limerick") || strings.Contains(system, "Advisory replacement budget:") != (calls == 2 && short && tc.style != "limerick") || strings.Contains(data, "Advisory replacement budget:") || strings.Contains(data, "Estimated read-aloud time:") {
 					t.Error("incorrect isolation of pacing measurements or replacement budget")
 				}
@@ -233,7 +232,11 @@ func TestFormatPromptRequests(t *testing.T) {
 				t.Fatalf("expected citation rejection: %v", err)
 			}
 			v, corrected, err := m.review(ctx, input, candidate, err.Error())
-			if err != nil || calls != 4 || receipt.PromptVersion != ReviewPromptVersion || corrected.PromptVersion != ReviewPromptVersion+"-corrected" || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
+			version := ReviewPromptVersion
+			if tc.kind == "full" {
+				version += "-full-v1"
+			}
+			if err != nil || calls != 4 || receipt.PromptVersion != version || corrected.PromptVersion != version+"-corrected" || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
 				t.Fatalf("review altered or correction failed: %+v, %v", v, err)
 			}
 			if tc.style == "snarky" && (v.Findings[0].Code != "voice" || len(v.Findings[0].Citations) != 0) {

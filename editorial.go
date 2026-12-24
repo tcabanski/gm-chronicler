@@ -339,13 +339,28 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 				return err
 			}
 		}
+		compression := in.compressionTargets()
+		if len(compression) != 0 {
+			ids := make([]int, 0, len(compression))
+			for _, target := range compression {
+				ids = append(ids, target.Section)
+			}
+			a.event(r.ID, "scene compression", fmt.Sprintf("Full revision %d rewrite %d: sections %v", d.Revision, d.Used, ids))
+		}
 		txt, u, e := m.write(context.Background(), in, plan, a.password)
 		a.usage(*r, u)
 		stage, detail := "review", d.Kind+": candidate saved, review reserved"
+		if len(compression) != 0 {
+			detail = "full: scene compression saved, review reserved"
+		}
 		if e != nil {
 			rejected, ok := e.(rejectedEdit)
 			if !ok {
 				return editorialFailure("Writer", u, e)
+			}
+			if len(compression) != 0 {
+				d.State = "held"
+				return a.reviewVerdict(r, d, "full: scene compression rejected; prior verdict retained", nil)
 			}
 			if in.whole {
 				// An unchanged candidate must not acquire a more favorable verdict
@@ -385,6 +400,9 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 	}
 }
 func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, directions ...string) error {
+	if d.Kind == "full" {
+		a.fullDraftMetrics(*r, *d)
+	}
 	d.Review, d.Findings = nil, nil
 	in := documentInput(*r, *d, cues, ev, m)
 	for _, direction := range directions {

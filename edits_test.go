@@ -72,6 +72,47 @@ func TestRejectEdits(t *testing.T) {
 	}
 }
 
+func TestSectionReplacements(t *testing.T) {
+	const original = "# Title\r\n\r\n## One\r\n\r\n Old one. \r\n\r\n## Two\n\n untouched text.  \r\n\r\n## Three\r\n\r\nOld three.\r\n"
+	targets := []compressionTarget{{1, "Old one.", "repetition"}, {3, "Old three.", "routine_sequence"}}
+	const valid = `{"sections":[{"id":3,"body":"New third."},{"id":1,"body":"New first."}]}`
+	want := strings.NewReplacer("Old one.", "New first.", "Old three.", "New third.").Replace(original)
+	if got, err := applySectionEdits(original, valid, targets, 4096); err != nil || got != want {
+		t.Fatalf("replacement changed unauthorized bytes: %q, %v", got, err)
+	}
+	for _, bad := range []string{
+		`{"sections":[{"id":1,"body":"Only one."}]}`,
+		`{"sections":[{"id":1,"body":"First."},{"id":1,"body":"Repeated."}]}`,
+		strings.Replace(valid, `"id":3`, `"id":2`, 1),
+		strings.Replace(valid, `"New third."`, `"  \n "`, 1),
+		strings.Replace(valid, `"New third."`, `"Old three."`, 1),
+		strings.Replace(valid, `"New third."`, `"New paragraph.\n  ## Injected heading"`, 1),
+		strings.Replace(valid, `"New third."`, `"Injected heading\n---"`, 1),
+		strings.Replace(valid, `"New third."`, `"<h2>Injected heading</h2>"`, 1),
+		strings.Replace(valid, `"New third."`, `"[ref]: https://example.invalid"`, 1),
+		strings.Replace(valid, `"New third."`, `"New.\rUnterminated"`, 1),
+		strings.Replace(valid, `"New third."`, `"New.","heading":"Injected"`, 1),
+		`{"edits":[{"before":"Old one.","after":"New."}]}`,
+	} {
+		if got, err := applySectionEdits(original, bad, targets, 4096); err == nil || got != "" {
+			t.Errorf("allowed bad replacement %s", bad)
+		}
+	}
+	for _, bad := range [][]compressionTarget{
+		{{1, "Old three.", "repetition"}},
+		{{1, "Old one.", "over word count"}},
+		{{1, "Old one.", "repetition"}, {1, "Old one.", "routine_sequence"}},
+		{{1, "Old one.", "repetition"}, {2, "untouched text.", "repetition"}, {3, "Old three.", "repetition"}},
+	} {
+		if validCompressionTargets(original, bad) {
+			t.Errorf("allowed unauthorized targets %+v", bad)
+		}
+	}
+	if got, err := applySectionEdits(original, valid, targets, 16); err == nil || got != "" {
+		t.Fatal("bypassed byte limit")
+	}
+}
+
 func TestTargetedWriterRequests(t *testing.T) {
 	for _, kind := range []string{"full", "variant", "cumulative", "teaser"} {
 		t.Run(kind, func(t *testing.T) {

@@ -11,7 +11,9 @@ import (
 	"testing"
 )
 
-const goodOutline = `{"scenes":[{"refs":[1,3],"weight":2},{"refs":[5,6],"weight":3}],"ending":6}`
+const firstAnchors = `[{"index":1,"priority":"essential"},{"index":3,"priority":"color"}]`
+const goodOutline = `{"density":"typical","scenes":[{"anchors":` + firstAnchors + `,"purpose":"decision","weight":2},{"anchors":[{"index":5,"priority":"supporting"},{"index":6,"priority":"essential"}],"purpose":"resumption","weight":3}],"ending":6}`
+const exceptionalOutline = `{"density":"exceptional","pivots":[1,2,3,6],"scenes":[{"anchors":[{"index":1,"priority":"essential"},{"index":2,"priority":"essential"}],"purpose":"decision","weight":2},{"anchors":[{"index":3,"priority":"essential"}],"purpose":"discovery","weight":4},{"anchors":[{"index":6,"priority":"essential"}],"purpose":"resumption","weight":1}],"ending":6}`
 
 func syntheticOutlineEvidence(n int) []Evidence {
 	e := Evidence{Coverage: []CueCoverage{{Cue: 1, Status: "recap"}}, Facts: []EvidenceFact{}}
@@ -25,23 +27,40 @@ func syntheticOutlineEvidence(n int) []Evidence {
 func TestOutlineControls(t *testing.T) {
 	facts := outlineFacts(syntheticOutlineEvidence(6))
 	plan := parseOutline(goodOutline, facts)
-	if plan == nil || plan.Scenes[0].TargetWords != 380 || plan.Scenes[1].TargetWords != 570 || plan.Ending != facts[5] || !reflect.DeepEqual(plan.Scenes[0].Anchors, []outlineFact{facts[0], facts[2]}) {
+	if plan == nil || plan.Scenes[0].TargetWords != 380 || plan.Scenes[1].TargetWords != 570 || plan.Ending != 6 || plan.Density != "typical" || !reflect.DeepEqual(plan.Scenes[0].Anchors, []sceneAnchor{{1, "essential"}, {3, "color"}}) {
 		t.Fatalf("wrong allocation: %+v", plan)
 	}
 	uneven := parseOutline(strings.Replace(goodOutline, `"weight":2`, `"weight":4`, 1), facts)
 	if uneven == nil || uneven.Scenes[0].TargetWords+uneven.Scenes[1].TargetWords != outlineTarget || uneven.Scenes[0].TargetWords != 542 {
 		t.Fatal("incorrect proportional rounding")
 	}
+	for tier, target := range map[string]int{"sparse": 650, "typical": 950, "dense": 1100, "exceptional": 1300} {
+		input := strings.Replace(goodOutline, `"typical"`, `"`+tier+`"`, 1)
+		if tier == "exceptional" {
+			input = exceptionalOutline
+		}
+		plan := parseOutline(input, facts)
+		if plan == nil || plan.TargetWords != target {
+			t.Fatalf("wrong target for %s: %+v", tier, plan)
+		}
+	}
 	for _, bad := range []string{
 		`not JSON`, `null`, `{}`, goodOutline + ` {}`,
 		`{"scenes":[{"refs":[1],"weight":1}],"ending":1}`,
-		strings.Replace(goodOutline, `[1,3]`, `[]`, 1),
-		strings.Replace(goodOutline, `[1,3]`, `[0,3]`, 1),
-		strings.Replace(goodOutline, `[1,3]`, `[1,1]`, 1),
-		strings.Replace(goodOutline, `[1,3]`, `[3,1]`, 1),
-		strings.Replace(goodOutline, `[1,3]`, `[1,5]`, 1),
-		strings.Replace(goodOutline, `[5,6]`, `[5,7]`, 1),
-		strings.Replace(goodOutline, `[1,3]`, `[1,2,3,4,5]`, 1),
+		strings.Replace(goodOutline, firstAnchors, `[]`, 1),
+		strings.Replace(goodOutline, `"index":1`, `"index":0`, 1),
+		strings.Replace(goodOutline, `"index":3`, `"index":1`, 1),
+		strings.Replace(goodOutline, `"index":1`, `"index":4`, 1),
+		strings.Replace(goodOutline, `"index":3`, `"index":5`, 1),
+		strings.Replace(goodOutline, `"index":6`, `"index":7`, 1),
+		strings.Replace(goodOutline, `"decision"`, `"free prose"`, 1),
+		strings.Replace(goodOutline, `"essential"`, `"incidental"`, 1),
+		strings.Replace(goodOutline, `"essential"`, `"supporting"`, 1),
+		strings.Replace(goodOutline, `"typical"`, `"exceptional"`, 1),
+		strings.Replace(exceptionalOutline, `[1,2,3,6]`, `[1,2,3,4]`, 1),
+		strings.Replace(exceptionalOutline, `[1,2,3,6]`, `[1,2,2,6]`, 1),
+		strings.Replace(exceptionalOutline, `"exceptional"`, `"dense"`, 1),
+		strings.Replace(goodOutline, `"ending":6`, `"ending":5`, 1),
 		strings.Replace(goodOutline, `"weight":2`, `"weight":0`, 1),
 		strings.Replace(goodOutline, `"weight":2`, `"weight":6`, 1),
 		strings.Replace(goodOutline, `"weight":2`, `"weight":2.5`, 1),
@@ -56,6 +75,10 @@ func TestOutlineControls(t *testing.T) {
 		if parseOutline(bad, facts) != nil {
 			t.Errorf("accepted invalid controls: %s", bad)
 		}
+	}
+	facts[2].cue = facts[5].cue + 1
+	if parseOutline(goodOutline, facts) != nil {
+		t.Fatal("accepted beats out of source chronology")
 	}
 }
 
@@ -92,7 +115,7 @@ func TestOutlineWorkflow(t *testing.T) {
 				prompt, data := payload.Messages[0].Content, payload.Messages[1].Content
 				if strings.HasPrefix(prompt, outlineVersion+"\n") {
 					calls = append(calls, "outline")
-					if !strings.HasPrefix(prompt, "outline-v2\n") || !strings.Contains(prompt, "Compress routine combat into key reversals") || !strings.Contains(prompt, "when tactics are the story, give narrative weight to the consequential sequence of tactical choices, risks, reversals and results") || !strings.Contains(prompt, "No roll-by-roll logs") {
+					if !strings.HasPrefix(prompt, "outline-v3\n") || !strings.Contains(prompt, "Compress routine combat into key reversals") || !strings.Contains(prompt, "Judge changes, not session duration, cue count, turns") || !strings.Contains(prompt, "No roll-by-roll logs") {
 						t.Error("outline request missing updated combat guidance or version")
 					}
 					if payload.Model != "writer" || payload.MaxTokens != 1200 || payload.ResponseFormat["type"] != "json_object" {
@@ -120,7 +143,7 @@ func TestOutlineWorkflow(t *testing.T) {
 					}
 					return
 				}
-				if strings.Contains(data, "REJECTED_OUTLINE_TEXT") || strings.Contains(data, `"weight":`) {
+				if strings.Contains(data, "REJECTED_OUTLINE_TEXT") || strings.Contains(data, "Synthetic full recap before/after") {
 					t.Error("raw outline leaked")
 				}
 				if payload.Model == "reviewer" {
@@ -128,7 +151,7 @@ func TestOutlineWorkflow(t *testing.T) {
 						Input     DocumentInput
 						Candidate string
 					}
-					if json.Unmarshal([]byte(data), &in) != nil || strings.Contains(data, "scene_plan") || strings.Contains(prompt, "advisory scene budgets") {
+					if json.Unmarshal([]byte(data), &in) != nil || strings.Contains(data, "scene_plan") || strings.Contains(prompt, "advisory scene budgets") || strings.Contains(prompt, "Synthetic full recap before/after") || strings.Contains(prompt, fullReviewDetailPrompt) != (in.Input.Kind == "full") {
 						t.Error("review received plan")
 					}
 					calls = append(calls, "review:"+routeKind(in.Input))
@@ -152,13 +175,16 @@ func TestOutlineWorkflow(t *testing.T) {
 				kind := routeKind(in.DocumentInput)
 				calls = append(calls, "write:"+kind)
 				initialFull := kind == "full" && in.Previous == ""
-				if (in.Plan != nil) != (initialFull && tc.wantPlan) || strings.Contains(prompt, "advisory scene budgets") != (initialFull && tc.wantPlan) {
+				if (in.Plan != nil) != (initialFull && tc.wantPlan) || strings.Contains(prompt, "advisory scene budgets") != (initialFull && tc.wantPlan) || strings.Contains(prompt, "Synthetic full recap before/after") != initialFull || strings.Contains(prompt, fullReviewDetailPrompt) {
 					t.Error("wrong plan routing")
 				}
+				if len(in.SourceCues) != 0 || len(in.Dialogue) != 0 || strings.Contains(data, "blue lantern") || strings.Contains(prompt, "Use full dialogue to corroborate") {
+					t.Error("legacy writer received raw dialogue, source cues or full-dialogue instructions")
+				}
+				if kind == "full" && !reflect.DeepEqual(in.Evidence, ev) {
+					t.Error("legacy full writer lost the frozen ledger")
+				}
 				if initialFull {
-					if !reflect.DeepEqual(in.Evidence, ev) || len(in.SourceCues) != 0 {
-						t.Error("writer lost evidence or received recap cues")
-					}
 					if tc.wantPlan && !reflect.DeepEqual(in.Plan, parseOutline(goodOutline, outlineFacts(ev))) {
 						t.Error("writer missing local budgets and anchors")
 					}
@@ -239,7 +265,21 @@ func TestOutlineWorkflow(t *testing.T) {
 				t.Fatal(err)
 			}
 			count = 0
+			var planDiagnostics, observations int
 			for _, event := range events {
+				switch event.Stage {
+				case "full outline":
+					planDiagnostics++
+					if tc.wantPlan && (!strings.Contains(event.Detail, `"index":3,"priority":"color"`) || !strings.Contains(event.Detail, `"purpose":"decision","weight":2,"target_words":380`)) ||
+						tc.name == "invalid" && !strings.Contains(event.Detail, `"status":"fallback"`) || tc.name == "tiny" && !strings.Contains(event.Detail, `"status":"not_requested"`) {
+						t.Errorf("incorrect plan diagnostics: %s", event.Detail)
+					}
+				case "full draft metrics":
+					observations++
+					if !strings.Contains(event.Detail, fmt.Sprintf(`"section_mismatch":%t`, tc.wantPlan)) || !strings.Contains(event.Detail, `"body_words":3,"target_words":950,"word_delta":-947`) {
+						t.Errorf("incorrect draft metrics: %s", event.Detail)
+					}
+				}
 				if strings.Contains(event.Detail, "REJECTED_OUTLINE_TEXT") || strings.Contains(event.Detail, "Synthetic beat") || strings.Contains(event.Detail, "scene_plan") || strings.Contains(event.Detail, `"refs"`) {
 					t.Error("outline leaked into activity")
 				}
@@ -251,8 +291,8 @@ func TestOutlineWorkflow(t *testing.T) {
 					}
 				}
 			}
-			if count != want {
-				t.Fatal("missing or duplicate outline receipt", count)
+			if count != want || planDiagnostics != 1 || observations != 3 {
+				t.Fatal("missing or duplicate outline receipts or private diagnostics", count, planDiagnostics, observations)
 			}
 			stored, err := a.load(r.ID)
 			if err != nil || strings.Contains(string(stored.Internal), "scene_plan") || strings.Contains(string(stored.Internal), "REJECTED_OUTLINE_TEXT") {

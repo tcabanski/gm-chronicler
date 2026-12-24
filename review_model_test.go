@@ -20,6 +20,33 @@ func reviewModelInput() DocumentInput {
 	}
 }
 
+func TestReviewSceneCompressionAuthorization(t *testing.T) {
+	const draft = "## One\n\nThey tried again.\n\n## Two\n\nThey left."
+	const finding = `{"severity":"minor","code":"scene_compression","description":"Keep the failed attempt but omit the already described retry in section 1.","verified":true,"citations":[],"sections":[{"section":1,"passage":"They tried again.","reason":"repetition"}]}`
+	for _, tc := range []struct{ kind, finding string }{
+		{"variant", finding},
+		{"full", strings.Replace(finding, `"section":1`, `"section":2`, 1)},
+		{"full", strings.Replace(finding, `"section":1`, `"section":3`, 1)},
+		{"full", strings.Replace(finding, `"repetition"`, `"over word count"`, 1)},
+		{"full", strings.Replace(finding, `"scene_compression"`, `"detail"`, 1)},
+		{"full", finding + "," + finding},
+	} {
+		m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			var req struct{ Messages []struct{ Content string } }
+			if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 || strings.Contains(req.Messages[0].Content, fullReviewSectionsPrompt) != (tc.kind == "full") {
+				t.Error("scene compression instructions escaped the full reviewer")
+			}
+			modelResponse(w, `{"verdict":"minor","findings":[`+tc.finding+`]}`)
+		})
+		in := reviewModelInput()
+		in.Kind, in.Backbone = tc.kind, draft
+		_, _, err := m.Review(context.Background(), in, draft)
+		if _, ok := err.(*rejectedReview); !ok || err.Error() != "malformed/schema: invalid scene compression finding" {
+			t.Fatalf("invalid compression finding got %v", err)
+		}
+	}
+}
+
 func TestReviewModelDiagnostics(t *testing.T) {
 	finding := func(citation string) string {
 		return `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROVIDER_TEXT","verified":true,"citations":` + citation + `}]}`
