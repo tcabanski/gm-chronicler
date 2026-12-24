@@ -26,7 +26,12 @@ func TestFormatPromptRequests(t *testing.T) {
 			input.Kind, input.Style, input.Backbone = tc.kind, tc.style, "Accepted full record."
 			input.Prior = "Played history."
 			input.Previous = "# Not counted here\r\n\r\nThe door opened.\r\n\r\nThey waited."
-			const candidate = "# Another title\n\nThe door opened.\n\nThey stayed there."
+			candidate := "# Another title\n\nThe door opened.\n\nThey stayed there."
+			const stanza = "They\nWaited\nBy\nThe\nDoor"
+			if tc.style == "limerick" {
+				input.Previous = stanza + "\r\n\r\nThen\nThey\nReached\nThe\nGate"
+				candidate = strings.Replace(input.Previous, "Waited", "Stayed", 1)
+			}
 			short := tc.kind == "variant"
 			calls := 0
 			var firstReviewData string
@@ -75,11 +80,9 @@ func TestFormatPromptRequests(t *testing.T) {
 					{"Snarky:", "In targeted edits, replace those weak passages in place rather than adding a joke appendix"},
 					{"Dramatic:", "concrete previously-on opener"},
 					{"Limerick:", "normally 5 stanzas and 150–165 body words"},
-					{"Limerick:", "Before writing, even during a targeted rewrite, silently outline five essential story beats"},
-					{"Limerick:", "Map one concise beat per stanza, with a witty fifth line that pays it off"},
-					{"Limerick:", "Use actual actions rather than invented thoughts; avoid repeated filler or padding for rhyme"},
-					{"Limerick:", "keep unaffected stanzas byte-for-byte"},
-					{"Limerick:", "not that a numerical stanza target was met"},
+					{"Limerick:", "natural 3/3/2/2/3 spoken stresses"},
+					{"Limerick:", "genuine AABBA end rhyme by ear"},
+					{"Limerick:", "funny fifth line earned by real action"},
 					{"Snarky:", "Full synthetic snark example (voice and pacing only, not campaign facts):"},
 					{"Snarky:", "All synthetic names, events and wording are teaching material only"},
 					{"Cumulative:", "standalone historical summary"},
@@ -129,7 +132,7 @@ func TestFormatPromptRequests(t *testing.T) {
 						t.Errorf("incorrect stage-specific prose guidance: %s", check.phrase)
 					}
 				}
-				for _, phrase := range []string{"150–165", "5 stanzas", "7 stanzas and 220 words", "exactly five nonempty lines"} {
+				for _, phrase := range []string{"150–165", "5 stanzas", "exactly five nonempty lines"} {
 					if strings.Contains(system, phrase) != (tc.style == "limerick") {
 						t.Errorf("incorrect verse guidance: %s", phrase)
 					}
@@ -148,7 +151,7 @@ func TestFormatPromptRequests(t *testing.T) {
 					}
 					blockLabel := "paragraph"
 					if tc.style == "limerick" {
-						blockLabel = "stanza"
+						blockLabel, words = "stanza", 10
 					}
 					if !strings.Contains(system, fmt.Sprintf("Measured body word count: %d ", words)) || !strings.Contains(system, "not story facts") || !strings.Contains(system, "balance necessary additions with cuts") || !strings.Contains(system, "Measured "+blockLabel+" count: 2 ") {
 						t.Error("wrong local measurements or edit budget")
@@ -179,10 +182,16 @@ func TestFormatPromptRequests(t *testing.T) {
 						t.Error("writer lost accepted backbone")
 					}
 					targeted := calls == 2 && tc.kind != "teaser"
-					if req.Model != "writer" || (req.ResponseFormat["type"] == "json_object") != targeted || strings.Contains(system, editPrompt) != targeted || !strings.Contains(system, WriterPromptVersion) {
+					patchPrompt := editPrompt
+					if tc.style == "limerick" {
+						patchPrompt = limerickEditPrompt
+					}
+					if req.Model != "writer" || (req.ResponseFormat["type"] == "json_object") != targeted || strings.Contains(system, patchPrompt) != targeted || !strings.Contains(system, WriterPromptVersion) {
 						t.Error("incorrect writer contract")
 					}
-					if targeted {
+					if tc.style == "limerick" && targeted {
+						modelResponse(w, stanzaPatch(stanza, strings.Replace(stanza, "Waited", "Stayed", 1)))
+					} else if targeted {
 						modelResponse(w, `{"edits":[{"before":"waited","after":"stayed"}]}`)
 					} else {
 						modelResponse(w, candidate)
@@ -340,7 +349,7 @@ func TestAdvisoryReplacementBudget(t *testing.T) {
 
 func TestTargetedCorrectionsMayExceedGuidelines(t *testing.T) {
 	const verse = "The party set out for the gate\nWith provisions to cover their fate\nThey carried a sack\nTo bring treasure back\nAnd arrived at the gate rather late."
-	const extra = "\n\nMira stayed back by the gate\nTo give her companions a wait\nShe held them a path\nThrough the enemy's wrath\nAnd escaped before it was late."
+	longStanza := strings.Replace(verse, "And arrived at the gate rather late.", "And Mira stayed back at the gate until all her companions escaped rather late.", 1)
 	for _, tc := range []struct {
 		kind, style, original, before, after string
 	}{
@@ -349,7 +358,7 @@ func TestTargetedCorrectionsMayExceedGuidelines(t *testing.T) {
 		{"variant", "", strings.Repeat("word ", 274) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
 		{"full", "", strings.Repeat("word ", 1800) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
 		{"cumulative", "", strings.Repeat("word ", 300) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
-		{"variant", "limerick", strings.Repeat(verse+"\n\n", 6) + strings.Replace(verse, "rather late.", "just in time.", 1), "just in time.", "rather late." + extra},
+		{"variant", "limerick", strings.Repeat(verse+"\n\n", 6) + strings.Replace(verse, "rather late.", "just in time.", 1), strings.Replace(verse, "rather late.", "just in time.", 1), longStanza},
 	} {
 		t.Run(tc.kind+"/"+tc.style, func(t *testing.T) {
 			patch, _ := json.Marshal(map[string]any{"edits": []map[string]string{{"before": tc.before, "after": tc.after}}})
@@ -366,7 +375,7 @@ func TestTargetedCorrectionsMayExceedGuidelines(t *testing.T) {
 			}
 			if tc.style == "limerick" {
 				words, stanzas := bodyMeasures(got)
-				if words <= 220 || stanzas != 8 || mechanicalFinding(Document{Kind: "limerick", Text: got}) != "" || mechanicalFinding(Document{Kind: "limerick", Text: got + "\nSixth line"}) == "" {
+				if words <= 165 || stanzas != 7 || mechanicalFinding(Document{Kind: "limerick", Text: got}) != "" || mechanicalFinding(Document{Kind: "limerick", Text: got + "\nSixth line"}) == "" {
 					t.Fatal("stanza count or five-line format guard changed")
 				}
 			}

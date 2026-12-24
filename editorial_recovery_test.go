@@ -65,7 +65,7 @@ func TestEditorialReviewRecovery(t *testing.T) {
 			return
 		}
 		prompt, body := payload.Messages[0].Content, payload.Messages[1].Content
-		if compressionNoop(t, w, prompt, body) {
+		if compressionNoop(t, w, prompt, body) || fixtureSelectLimerick(w, prompt) {
 			return
 		}
 		if strings.Contains(prompt+body, "PRIVATE_REJECTED") {
@@ -148,7 +148,7 @@ func TestEditorialReviewRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := json.Marshal(r.Documents)
-	if string(before) != string(after) || reviews["snarky"] != 2 || writers["limerick"] != 1 {
+	if string(before) != string(after) || reviews["snarky"] != 2 || writers["limerick"] != 3 {
 		t.Fatal("generate changed locked candidates")
 	}
 	// Simulate interrupted explicit review with stale accepted review data. The
@@ -205,7 +205,7 @@ func TestEditorialReviewRecovery(t *testing.T) {
 		}
 	}
 	var usage, failures int
-	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='model usage'`, r.ID).Scan(&usage); err != nil || usage != 20 {
+	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='model usage'`, r.ID).Scan(&usage); err != nil || usage != 23 {
 		t.Fatal("missing per-attempt usage", usage, err)
 	}
 	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='review failure'`, r.ID).Scan(&failures); err != nil || failures != 7 {

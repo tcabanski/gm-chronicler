@@ -181,6 +181,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 						t.Error("tentative compression not isolated from durable prior copy")
 					}
 					respond(w, tc.review)
+				case fixtureSelectLimerick(w, prompt):
 				case payload.Model == "reviewer" || payload.Model == "full-reviewer":
 					var v struct {
 						Input     DocumentInput
@@ -304,7 +305,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 				revision++
 			}
 			if accepted(*d) {
-				wantCalls = append(wantCalls, "snarky", "limerick", "campaign so far", "teaser")
+				wantCalls = append(wantCalls, "snarky", "limerick", "limerick", "limerick", "campaign so far", "teaser")
 			}
 			if calls := observed(); !slices.Equal(calls, wantCalls) || d.Max != min(tc.cap, 2) || d.Used != used || d.Revision != revision || len(d.History) != revision-1 || d.State != tc.state || d.Text != tc.want {
 				t.Fatalf("calls %v (want %v), full %+v", calls, wantCalls, d)

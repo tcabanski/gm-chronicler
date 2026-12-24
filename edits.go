@@ -31,7 +31,13 @@ func editJSON(response string) string {
 }
 
 func applyEdits(original, response string, maxBytes int64, compression ...bool) (string, error) {
-	compressing := len(compression) != 0 && compression[0]
+	return applyWriterEdits(original, response, maxBytes, len(compression) != 0 && compression[0], false)
+}
+
+var beforeStanza = regexp.MustCompile(`(?:^|\n)[\t \r]*\n\z`)
+var afterStanza = regexp.MustCompile(`^\r?\n(?:[\t \r]*\n|[\t \r]*\z)`)
+
+func applyWriterEdits(original, response string, maxBytes int64, compressing, stanzaEdits bool) (string, error) {
 	var patch struct {
 		Edits []struct {
 			Before string  `json:"before"`
@@ -68,6 +74,12 @@ func applyEdits(original, response string, maxBytes int64, compression ...bool) 
 		if compressing && (!compressionProse(strings.Trim(*edit.After, " \t")) || passageBreak.MatchString(before) || passageBreak.MatchString(*edit.After) || strings.TrimSpace(before) == "" || before == lineEndings(*edit.After) || (*edit.After != "" && strings.TrimSpace(*edit.After) == "")) {
 			return "", rejectedEdit("invalid compression passage")
 		}
+		if stanzaEdits && (strings.Count(before, "\n") != 4 || !fiveLines(before) ||
+			strings.Count(*edit.After, "\n") != 4 || !plainLimerick(*edit.After) ||
+			start != 0 && !beforeStanza.MatchString(original[:start]) ||
+			end != len(original) && !afterStanza.MatchString(original[end:])) {
+			return "", rejectedEdit("limerick edits must replace one whole five-line stanza with one five-line stanza")
+		}
 		spans = append(spans, span{start, end, lineEndings(*edit.After)})
 	}
 	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
@@ -81,7 +93,7 @@ func applyEdits(original, response string, maxBytes int64, compression ...bool) 
 		last = s.end
 	}
 	unchanged = unchanged || hasUntouchedProse(original[last:], compressing)
-	if !unchanged && (compressing || paragraphBreak.MatchString(strings.TrimSpace(original))) {
+	if !stanzaEdits && !unchanged && (compressing || paragraphBreak.MatchString(strings.TrimSpace(original))) {
 		return "", rejectedEdit("writer edits replace entire multi-paragraph draft")
 	}
 	if size > maxBytes {

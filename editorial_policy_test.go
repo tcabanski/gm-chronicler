@@ -34,7 +34,7 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) {
+				if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) || fixtureSelectLimerick(w, in.Messages[0].Content) {
 					return
 				}
 				switch in.Model {
@@ -178,7 +178,7 @@ func TestSuggestionEdition(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) {
+		if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) || fixtureSelectLimerick(w, in.Messages[0].Content) {
 			return
 		}
 		switch in.Model {
@@ -220,7 +220,7 @@ func TestSuggestionEdition(t *testing.T) {
 	if err := a.generate(&r); err != nil {
 		t.Fatal(err)
 	}
-	if !allAccepted(r) || !cleanEdition(r) || writers != 5 || reviews != 5 || r.Approved || len(r.Receipts) != 0 {
+	if !allAccepted(r) || !cleanEdition(r) || writers != 7 || reviews != 5 || r.Approved || len(r.Receipts) != 0 {
 		t.Fatal("suggestions blocked or changed edition workflow", writers, reviews, r.Documents)
 	}
 	for _, d := range r.Documents {
@@ -289,7 +289,7 @@ func TestEditRoundRejection(t *testing.T) {
 					return
 				}
 				body := []byte(in.Messages[1].Content)
-				if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) {
+				if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) || fixtureSelectLimerick(w, in.Messages[0].Content) {
 					return
 				}
 				switch in.Model {

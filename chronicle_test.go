@@ -344,7 +344,7 @@ func TestChronicleMissingHistoryHoldsOnlyOptional(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) {
+		if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) || fixtureSelectLimerick(w, in.Messages[0].Content) {
 			return
 		}
 		switch in.Model {

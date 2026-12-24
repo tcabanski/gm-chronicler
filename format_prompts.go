@@ -34,6 +34,24 @@ const proseReviewPrompt = `A missing fact is material only if without it listene
 
 const proseEditPrompt = `Exception for this targeted prose opener: only if the draft is above 240 words or to make room for a legitimate fix, limited neighboring compression of nonessential narration is permitted even if not separately flagged. Preserve everything else byte-for-byte. Above 240, silently plan the net change across all affected spans toward 200–240 words; compact several clauses or paragraphs in place as needed rather than adding text. Do not delete facts or payoffs merely for length; preserve essential corrections first.`
 
+const limerickExamples = `Compose the punchline first, then work backwards from the actual consequence to set it up. These original synthetic stanzas teach rhythm and payoff only. Never reuse their wording, names, actions or details as campaign facts or jokes:
+
+A baker set out a meat pie
+On a shelf he had mounted up high.
+The dog dragged a chair
+And climbed up from there.
+So much for a pie in the sky.
+
+A guard brought a goat to the gate
+And told it to sit there and wait.
+It chewed through his pass,
+Then went back to grass.
+The goat got in. Guess who was late?`
+
+const limerickEditPrompt = `Return ONLY JSON {"edits":[{"before":"exact unique whole stanza","after":"replacement whole stanza"}]}. Each edit replaces one affected stanza with exactly one five-line stanza; copy before from the original previous draft, excluding separators. Fix only legitimate findings or explicit operator corrections. No partial lines, insertion, deletion, splitting, merging, reordering or adding stanzas. Edits must be nonoverlapping and against the original; keep unaffected stanzas and separators byte-for-byte. Return {"edits":[]} if no edit is justified.`
+
+const limerickReviewPrompt = `Read the verse aloud. Flag concrete forced rhymes (name the end words), unnatural stresses, or awkward English (locate the phrase), and explain the defect so the affected stanza can be fixed. Check whether the fifth-line joke is earned by real action. An omitted detail matters only if skipping it misleads about the central action, agency, stakes, consequence or resumption point. Never flag incidental omissions or a numerical target by itself.`
+
 func isProseOpener(kind string) bool {
 	return kind == "snarky" || kind == "dramatic" || kind == "variant"
 }
@@ -63,7 +81,7 @@ In independent review, silently test the jokes as heard aloud: identify 2–3 ge
 	case "dramatic":
 		rubric = `Dramatic: build a concrete previously-on opener with earned stakes, rising tension and varied pace. Use restraint, specific observed details, decisive character agency and genuine cost; let quiet moments set up consequential turns. Carry real tension to the actual point of resumption without fabricated speeches, feelings, sensory details or cliffhangers.` + "\n" + shortVariantPrompt + "\n" + proseOpenerPrompt
 	case "limerick":
-		rubric = `Limerick: normally 5 stanzas and 150–165 body words; use fewer stanzas for sparse stories. For a truly pivotal exceptional beat, 7 stanzas and 220 words are flexible guidelines, not limits. Each stanza has exactly five nonempty lines, AABBA end rhyme (lines 1, 2, 5 rhyme; lines 3, 4 rhyme separately), longer rhythmic lines 1, 2, 5 and shorter lines 3, 4. Before writing, even during a targeted rewrite, silently outline five essential story beats in chronological order, including the payoff or actual resumption point. Adapt the beat count for sparse or exceptionally dense stories and never sacrifice essential facts to meet a count. Map one concise beat per stanza, with a witty fifth line that pays it off. Use actual actions rather than invented thoughts; avoid repeated filler or padding for rhyme. During rewrites, check the outline against the entire draft and keep unaffected stanzas byte-for-byte; repair only legitimate defects. In review, check that the selected beats form a coherent arc through the actual payoff, not that a numerical stanza target was met. Read aloud for natural rhyme and anapestic bounce; avoid forced facts, awkward breaks, inverted syntax for rhyme, headings, bullets or prose. Separate stanzas with a blank line.` + "\n" + shortVariantPrompt
+		rubric = `Limerick: choose roughly five memorable moments, normally 5 stanzas and 150–165 body words, advisory only. Skip incidental detail without misleading. Put accuracy and player safety first; retain meaningful agency, stakes and where play resumes. Read aloud for natural 3/3/2/2/3 spoken stresses and genuine AABBA end rhyme by ear (1, 2, 5 rhyme; 3 and 4 rhyme separately). Prefer a funny fifth line earned by real action and economical, idiomatic English over forced rhymes, filler, inverted syntax or bent facts. Each stanza has exactly five nonempty lines; separate stanzas with blank lines. No headings, bullets, fences or explanatory prose.` + "\n" + shortVariantPrompt
 	case "variant":
 		rubric = "Variant: a concise stand-alone prose retelling.\n" + shortVariantPrompt + "\n" + proseOpenerPrompt
 	case "campaign so far", "cumulative":

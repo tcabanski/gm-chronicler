@@ -438,6 +438,9 @@ func TestWholeGenerate(t *testing.T) {
 				modelResponse(w, "The party left.")
 			}
 		case "reviewer":
+			if fixtureSelectLimerick(w, request.Messages[0].Content) {
+				return
+			}
 			if strings.HasPrefix(request.Messages[0].Content, comparisonVersion+"\n") {
 				calls[len(calls)-1] = "compare"
 				var in compressionComparison

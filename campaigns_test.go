@@ -29,7 +29,7 @@ func localTestApp(t *testing.T) *App {
 			t.Error(err)
 			return
 		}
-		if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) {
+		if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) || fixtureSelectLimerick(w, in.Messages[0].Content) {
 			return
 		}
 		switch in.Model {
@@ -38,7 +38,9 @@ func localTestApp(t *testing.T) *App {
 		case "writer":
 			var d DocumentInput
 			_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
-			if d.Previous != "" && d.Kind != "teaser" {
+			if d.Style == "limerick" {
+				modelResponse(w, "A\nB\nC\nD\nE")
+			} else if d.Previous != "" && d.Kind != "teaser" {
 				modelResponse(w, `{"edits":[]}`)
 			} else {
 				modelResponse(w, "A synthetic recap.")

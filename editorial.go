@@ -198,7 +198,7 @@ func (a *App) generate(r *Run) error {
 			return nil
 		}
 		limit := m.RewriteLimit(kind)
-		if kind == "full" {
+		if kind == "full" || kind == "limerick" {
 			limit = min(limit, 2)
 		}
 		r.Documents = append(r.Documents, Document{Kind: kind, Max: limit, State: "drafting"})
@@ -215,7 +215,12 @@ func (a *App) generate(r *Run) error {
 		if e = a.checkpoint(r, "draft", kind+": initial writer reserved"); e != nil {
 			return errors.New("Writer reservation could not be saved")
 		}
-		if e = a.writeAndReview(r, d, m, cues, evidence, ""); e != nil {
+		if kind == "limerick" {
+			e = a.selectLimerick(r, d, m, cues, evidence)
+		} else {
+			e = a.writeAndReview(r, d, m, cues, evidence, "")
+		}
+		if e != nil {
 			return e
 		}
 		if kind == "full" {
@@ -371,19 +376,26 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 		if e = a.checkpoint(r, stage, detail); e != nil {
 			return errors.New("Review reservation could not be saved")
 		}
-		if e = a.reviewCandidate(r, d, m, cues, ev, direction); e != nil {
-			return e
-		}
-		// A locally rejected review is not feedback authorizing a rewrite.
-		if accepted(*d) || len(d.Review) == 0 || d.Used >= d.Max {
-			return nil
-		}
-		d.Used++
-		d.State = "revising"
-		if e = a.checkpoint(r, "rewrite", fmt.Sprintf("%s: rewrite %d reserved", d.Kind, d.Used)); e != nil {
-			return errors.New("Rewrite reservation could not be saved")
+		if reserved, err := a.reviewAndReserveRewrite(r, d, m, cues, ev, direction); err != nil || !reserved {
+			return err
 		}
 	}
+}
+
+func (a *App) reviewAndReserveRewrite(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, direction string) (bool, error) {
+	if err := a.reviewCandidate(r, d, m, cues, ev, direction); err != nil {
+		return false, err
+	}
+	// A locally rejected review is not feedback authorizing a rewrite.
+	if accepted(*d) || len(d.Review) == 0 || d.Used >= d.Max {
+		return false, nil
+	}
+	d.Used++
+	d.State = "revising"
+	if err := a.checkpoint(r, "rewrite", fmt.Sprintf("%s: rewrite %d reserved", d.Kind, d.Used)); err != nil {
+		return false, errors.New("Rewrite reservation could not be saved")
+	}
+	return true, nil
 }
 
 const compressorVersion = "compressor-v2"
