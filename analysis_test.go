@@ -362,6 +362,7 @@ func TestWholeGenerate(t *testing.T) {
 	var calls []string
 	const privateLead = "SYNTHETIC_PRIVATE_LEAD"
 	const privateReview = "SYNTHETIC_PRIVATE_REVIEW"
+	const privateSuggestion = "SYNTHETIC_PRIVATE_SUGGESTION"
 	const invalid = "SYNTHETIC_REJECTED_ANALYSIS"
 	const adjacent = "SYNTHETIC_PRIVATE_ADJACENT"
 	const chatter = "SYNTHETIC_IRRELEVANT_CHATTER"
@@ -429,14 +430,22 @@ func TestWholeGenerate(t *testing.T) {
 				if len(in.Dialogue) != 8 || !in.Dialogue[0].Recap || len(in.SourceCues) != 0 {
 					t.Error("full writer missing compact marked dialogue")
 				}
-				if in.Previous != "" {
-					modelResponse(w, `{"edits":[{"before":"Extra line.","after":""}]}`)
+				if strings.HasPrefix(request.Messages[0].Content, compressorVersion+"\n") {
+					calls[len(calls)-1] = "compressor"
+					if in.Previous != "The party left. They left without delay." || in.Feedback != nil || in.Dialogue[7].Text != "Beat 8." || len(in.Evidence) != 1 || len(in.Evidence[0].Facts) != 7 || strings.Contains(body, "scene_plan") {
+						t.Error("whole compressor lost verified evidence/dialogue or did not follow correction")
+					}
+					modelResponse(w, `{"edits":[{"before":" They left without delay.","after":""}]}`)
 					return
 				}
-				modelResponse(w, "The party left. Extra line.")
+				if in.Previous != "" {
+					modelResponse(w, `{"edits":[{"before":" Extra line.","after":""}]}`)
+					return
+				}
+				modelResponse(w, "The party left. They left without delay. Extra line.")
 				return
 			}
-			if len(in.Dialogue) != 0 || len(in.Evidence) != 0 || strings.Contains(body, adjacent) || strings.Contains(body, chatter) {
+			if in.Backbone != "The party left." || len(in.Dialogue) != 0 || len(in.Evidence) != 0 || strings.Contains(body, adjacent) || strings.Contains(body, chatter) {
 				t.Error("derived writer received unaccepted sources")
 			}
 			switch {
@@ -457,6 +466,13 @@ func TestWholeGenerate(t *testing.T) {
 			}
 			if in.Input.Kind == "full" {
 				fullReviews++
+				if fullReviews >= 2 {
+					if fullReviews == 3 && in.Candidate != "The party left." {
+						t.Error("independent review missed compressed copy")
+					}
+					modelResponse(w, `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"`+privateSuggestion+`","verified":true,"citations":[]}]}`)
+					return
+				}
 				if fullReviews == 1 {
 					modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"privacy","description":"`+privateReview+`","verified":true,"citations":[]}]}`)
 					return
@@ -507,7 +523,8 @@ func TestWholeGenerate(t *testing.T) {
 	if err = a.generate(&r); err != nil {
 		t.Fatal(err)
 	}
-	if !allAccepted(r) || analyses != 2 || fullReviews != 2 || len(calls) < 4 || !reflect.DeepEqual(calls[:4], []string{"evidence", "evidence", "verifier", "planner"}) {
+	wantCalls := []string{"evidence", "evidence", "verifier", "planner", "writer", "reviewer", "writer", "reviewer", "compressor", "reviewer"}
+	if !allAccepted(r) || analyses != 2 || fullReviews != 3 || findDoc(&r, "full").Used != 1 || len(calls) < len(wantCalls) || !reflect.DeepEqual(calls[:len(wantCalls)], wantCalls) {
 		t.Fatalf("unexpected generation: %v", calls)
 	}
 	stored, err := a.load(r.ID)
@@ -528,11 +545,24 @@ func TestWholeGenerate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	full := findDoc(&stored, "full")
+	matched := 0
+	for _, e := range events {
+		if e.Run == r.ID && e.Review != nil && e.Review.Kind == "full" && e.Review.Revision == full.Revision {
+			matched++
+			if e.Stage != "verdict" || e.Review.State != full.State || e.Review.Highest != "suggestion" || len(e.Review.Findings) != 1 || e.Review.Findings[0] != (EventFinding{Severity: "suggestion", Code: "editorial", Description: "See saved candidate review"}) {
+				t.Fatalf("incorrect or unredacted compressed verdict: %+v", e.Review)
+			}
+		}
+	}
+	if full.Revision != 3 || matched != 1 {
+		t.Fatalf("expected one verdict for compressed revision 3, got %d for revision %d", matched, full.Revision)
+	}
 	b, _ := json.Marshal(events)
 	if !strings.Contains(string(b), "Analyst excluded 5 optional provisional leads") || !strings.Contains(string(b), "Verifier excluded 4 optional provisional leads") {
 		t.Fatal("missing count-only exclusion events")
 	}
-	for _, marker := range []string{privateLead, privateReview, invalid, rejectedLead} {
+	for _, marker := range []string{privateLead, privateReview, privateSuggestion, invalid, rejectedLead} {
 		if strings.Contains(string(b), marker) {
 			t.Fatal("private text leaked to event stream")
 		}

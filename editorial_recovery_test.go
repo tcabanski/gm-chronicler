@@ -65,6 +65,9 @@ func TestEditorialReviewRecovery(t *testing.T) {
 			return
 		}
 		prompt, body := payload.Messages[0].Content, payload.Messages[1].Content
+		if compressionNoop(t, w, prompt, body) {
+			return
+		}
 		if strings.Contains(prompt+body, "PRIVATE_REJECTED") {
 			t.Error("rejected review fed back")
 		}
@@ -202,7 +205,7 @@ func TestEditorialReviewRecovery(t *testing.T) {
 		}
 	}
 	var usage, failures int
-	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='model usage'`, r.ID).Scan(&usage); err != nil || usage != 19 {
+	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='model usage'`, r.ID).Scan(&usage); err != nil || usage != 20 {
 		t.Fatal("missing per-attempt usage", usage, err)
 	}
 	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='review failure'`, r.ID).Scan(&failures); err != nil || failures != 7 {

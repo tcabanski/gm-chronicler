@@ -33,7 +33,7 @@ func TestReviewSceneCompressionAuthorization(t *testing.T) {
 	} {
 		m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
 			var req struct{ Messages []struct{ Content string } }
-			if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 || strings.Contains(req.Messages[0].Content, fullReviewSectionsPrompt) != (tc.kind == "full") {
+			if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 || strings.Contains(req.Messages[0].Content, "scene_compression") {
 				t.Error("scene compression instructions escaped the full reviewer")
 			}
 			modelResponse(w, `{"verdict":"minor","findings":[`+tc.finding+`]}`)
@@ -41,7 +41,7 @@ func TestReviewSceneCompressionAuthorization(t *testing.T) {
 		in := reviewModelInput()
 		in.Kind, in.Backbone = tc.kind, draft
 		_, _, err := m.Review(context.Background(), in, draft)
-		if _, ok := err.(*rejectedReview); !ok || err.Error() != "malformed/schema: invalid scene compression finding" {
+		if _, ok := err.(*rejectedReview); !ok || err.Error() != "malformed/schema: invalid review JSON" {
 			t.Fatalf("invalid compression finding got %v", err)
 		}
 	}

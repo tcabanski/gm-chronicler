@@ -29,6 +29,9 @@ func localTestApp(t *testing.T) *App {
 			t.Error(err)
 			return
 		}
+		if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) {
+			return
+		}
 		switch in.Model {
 		case "evidence":
 			modelResponse(w, `{"coverage":[{"cue":1,"status":"evidence"},{"cue":2,"status":"no_event"},{"cue":3,"status":"no_event"}],"facts":[{"fact":"Someone says hello.","citations":[{"cue":1,"quote":"Hello."}]}]}`)

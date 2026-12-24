@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -72,20 +73,54 @@ func TestRejectEdits(t *testing.T) {
 	}
 }
 
+func TestCompressionPassageBounds(t *testing.T) {
+	const original = "# Title\n\n## Arrival\n\nThey tried twice. They departed."
+	for _, bad := range []string{
+		`{"edits":[{"before":"They tried twice. They departed.","after":"They left."}]}`,
+		`{"edits":[{"before":"## Arrival","after":"## Ending"}]}`,
+		`{"edits":[{"before":"They tried twice.","after":"## Injected"}]}`,
+		`{"edits":[{"before":"They tried twice.","after":"[x](link)"}]}`,
+		`{"edits":[{"before":"They tried twice.","after":"  "}]}`,
+		`{"edits":[{"before":"They tried twice.","after":""},{"before":"They departed.","after":""}]}`,
+	} {
+		if got, err := applyEdits(original, bad, 4096, true); err == nil || got != "" {
+			t.Errorf("allowed bad compression %s", bad)
+		}
+	}
+}
+
+func TestCompressionPassageParagraphs(t *testing.T) {
+	const original = "They tried again.\r\nBefore dawn.\r\n \r\nThey left."
+	for _, bad := range []string{
+		`{"edits":[{"before":"again.\nBefore dawn.\n \nThey","after":"again. They"}]}`,
+		`{"edits":[{"before":"\n \nThey left.","after":"Gone."}]}`,
+		`{"edits":[{"before":"Before dawn.\n \n","after":"Dawn."}]}`,
+		`{"edits":[{"before":"They tried again.\nBefore dawn.","after":"Retry.\n\nDawn."}]}`,
+	} {
+		if got, err := applyEdits(original, bad, 4096, true); err == nil || got != "" {
+			t.Errorf("allowed paragraph boundary in %s", bad)
+		}
+	}
+	const good = `{"edits":[{"before":"They tried again.\nBefore dawn.","after":"They retried before dawn."}]}`
+	if got, err := applyEdits(original, good, 4096, true); err != nil || got != "They retried before dawn.\r\n \r\nThey left." {
+		t.Fatalf("wrapped paragraph: %q, %v", got, err)
+	}
+}
+
 func TestSectionReplacements(t *testing.T) {
-	const original = "# Title\r\n\r\n## One\r\n\r\n Old one. \r\n\r\n## Two\n\n untouched text.  \r\n\r\n## Three\r\n\r\nOld three.\r\n"
-	targets := []compressionTarget{{1, "Old one.", "repetition"}, {3, "Old three.", "routine_sequence"}}
+	const original = "# Title\r\n\r\n## One\r\n\r\n Old original one. \r\n\r\n## Two\n\n untouched text.  \r\n\r\n## Three\r\n\r\nOld original three.\r\n"
 	const valid = `{"sections":[{"id":3,"body":"New third."},{"id":1,"body":"New first."}]}`
-	want := strings.NewReplacer("Old one.", "New first.", "Old three.", "New third.").Replace(original)
-	if got, err := applySectionEdits(original, valid, targets, 4096); err != nil || got != want {
+	want := strings.NewReplacer("Old original one.", "New first.", "Old original three.", "New third.").Replace(original)
+	if got, ids, err := applySectionEdits(original, valid, 4096); err != nil || got != want || !slices.Equal(ids, []int{1, 3}) {
 		t.Fatalf("replacement changed unauthorized bytes: %q, %v", got, err)
 	}
 	for _, bad := range []string{
-		`{"sections":[{"id":1,"body":"Only one."}]}`,
+		`{"sections":null}`,
 		`{"sections":[{"id":1,"body":"First."},{"id":1,"body":"Repeated."}]}`,
-		strings.Replace(valid, `"id":3`, `"id":2`, 1),
+		`{"sections":[{"id":1,"body":"First."},{"id":2,"body":"Second."},{"id":3,"body":"Third."}]}`,
+		strings.Replace(valid, `"id":3`, `"id":4`, 1),
 		strings.Replace(valid, `"New third."`, `"  \n "`, 1),
-		strings.Replace(valid, `"New third."`, `"Old three."`, 1),
+		strings.Replace(valid, `"New third."`, `"Old original three."`, 1),
 		strings.Replace(valid, `"New third."`, `"New paragraph.\n  ## Injected heading"`, 1),
 		strings.Replace(valid, `"New third."`, `"Injected heading\n---"`, 1),
 		strings.Replace(valid, `"New third."`, `"<h2>Injected heading</h2>"`, 1),
@@ -94,21 +129,11 @@ func TestSectionReplacements(t *testing.T) {
 		strings.Replace(valid, `"New third."`, `"New.","heading":"Injected"`, 1),
 		`{"edits":[{"before":"Old one.","after":"New."}]}`,
 	} {
-		if got, err := applySectionEdits(original, bad, targets, 4096); err == nil || got != "" {
+		if got, _, err := applySectionEdits(original, bad, 4096); err == nil || got != "" {
 			t.Errorf("allowed bad replacement %s", bad)
 		}
 	}
-	for _, bad := range [][]compressionTarget{
-		{{1, "Old three.", "repetition"}},
-		{{1, "Old one.", "over word count"}},
-		{{1, "Old one.", "repetition"}, {1, "Old one.", "routine_sequence"}},
-		{{1, "Old one.", "repetition"}, {2, "untouched text.", "repetition"}, {3, "Old three.", "repetition"}},
-	} {
-		if validCompressionTargets(original, bad) {
-			t.Errorf("allowed unauthorized targets %+v", bad)
-		}
-	}
-	if got, err := applySectionEdits(original, valid, targets, 16); err == nil || got != "" {
+	if got, _, err := applySectionEdits(original, valid, 16); err == nil || got != "" {
 		t.Fatal("bypassed byte limit")
 	}
 }

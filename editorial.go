@@ -214,6 +214,11 @@ func (a *App) generate(r *Run) error {
 		if e = a.writeAndReview(r, d, m, cues, evidence, ""); e != nil {
 			return e
 		}
+		if kind == "full" {
+			if e = a.compressFull(r, d, m, cues, evidence); e != nil {
+				return e
+			}
+		}
 		if !accepted(*d) && !(optional(kind) && d.State == "held") {
 			return nil
 		}
@@ -339,28 +344,13 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 				return err
 			}
 		}
-		compression := in.compressionTargets()
-		if len(compression) != 0 {
-			ids := make([]int, 0, len(compression))
-			for _, target := range compression {
-				ids = append(ids, target.Section)
-			}
-			a.event(r.ID, "scene compression", fmt.Sprintf("Full revision %d rewrite %d: sections %v", d.Revision, d.Used, ids))
-		}
 		txt, u, e := m.write(context.Background(), in, plan, a.password)
 		a.usage(*r, u)
 		stage, detail := "review", d.Kind+": candidate saved, review reserved"
-		if len(compression) != 0 {
-			detail = "full: scene compression saved, review reserved"
-		}
 		if e != nil {
 			rejected, ok := e.(rejectedEdit)
 			if !ok {
 				return editorialFailure("Writer", u, e)
-			}
-			if len(compression) != 0 {
-				d.State = "held"
-				return a.reviewVerdict(r, d, "full: scene compression rejected; prior verdict retained", nil)
 			}
 			if in.whole {
 				// An unchanged candidate must not acquire a more favorable verdict
@@ -399,7 +389,144 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 		}
 	}
 }
+
+const compressorVersion = "compressor-v1"
+
+func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence) error {
+	var prior Review
+	if len(d.Review) == 0 || strictJSON(string(d.Review), &prior) != nil {
+		return nil // There is no independently reviewed copy to compress.
+	}
+	if _, err := EvaluateReview(prior); err != nil {
+		return nil
+	}
+	in := documentInput(*r, *d, cues, ev, m)
+	in.Feedback = nil
+	if in.whole || m.Verifier != nil {
+		in.Dialogue = documentDialogue(in)
+		in.Evidence = compactEvidence(in.Evidence)
+	}
+	in.SourceCues = nil
+	sections, layout := recapSections(d.Text)
+	sceneEdits := layout && len(sections) > 1
+	mode, patchPrompt := "passages", passageCompressionPrompt
+	if sceneEdits {
+		mode, patchPrompt = "scenes", sceneCompressionPrompt
+	}
+	prompt := writerPrompt + "\n" + fullCompressionPrompt + "\n" + patchPrompt
+	if custom := m.documentPrompt("full"); custom != "" {
+		prompt += "\nOperator format preferences (only consistent with mandatory rules):\n" + custom
+	}
+	original := *d
+	before, _ := bodyMeasures(d.Text, "full")
+	after := before
+	var ids []int
+	detail := func(outcome string) string {
+		return fmt.Sprintf("Full revision %d, %s: %s; words before=%d after=%d; sections %v", original.Revision, mode, outcome, before, after, ids)
+	}
+	// Keep the reviewed text but reserve the operation in a locked writer state.
+	// The tentative result is not saved as a reviewable or releasable candidate.
+	d.State = "revising"
+	if err := a.checkpoint(r, "scene compression", detail("writer reserved")); err != nil {
+		return errors.New("Compression reservation could not be saved")
+	}
+	finish := func(chosen Document, outcome string) error {
+		*d = chosen
+		if err := a.checkpoint(r, "scene compression", detail(outcome)); err != nil {
+			*d = original
+			d.State = "revising"
+			return errors.New("Compression outcome could not be saved; reconcile before continuing")
+		}
+		return nil
+	}
+	route := m.writerRoute("full", 0)
+	encoded, err := json.Marshal(in)
+	if err != nil || !a.analysisSafe(m, string(encoded)) || escapedSecret(prompt, a.password) || escapedSecret(route.Prompt, a.password) {
+		a.event(r.ID, "scene compression", detail("unsafe input; prior copy locked"))
+		return errors.New("Unsafe compression input")
+	}
+	response, u, err := m.complete(context.Background(), "compressor", compressorVersion, route, prompt, in, true)
+	a.usage(*r, u)
+	if err == nil && !a.analysisSafe(m, response) {
+		err = errors.New("unsafe model output")
+	}
+	if err != nil {
+		a.event(r.ID, "scene compression", detail("writer interrupted; prior copy locked"))
+		return editorialFailure("Compressor", u, err)
+	}
+	var text string
+	if sceneEdits {
+		text, ids, err = applySectionEdits(original.Text, response, m.MaxResponseBytes)
+	} else {
+		text, err = applyEdits(original.Text, response, m.MaxResponseBytes, true)
+		if layout && err == nil && text != original.Text {
+			ids = []int{1}
+		}
+	}
+	if err != nil {
+		return finish(original, "edits rejected; prior verdict retained")
+	}
+	if !a.analysisSafe(m, text) {
+		a.event(r.ID, "scene compression", detail("unsafe result; prior copy locked"))
+		return editorialFailure("Compressor", u, errors.New("unsafe model output"))
+	}
+	if text == original.Text {
+		return finish(original, "no-op; prior verdict retained")
+	}
+	after, _ = bodyMeasures(text, "full")
+	if err := a.checkpoint(r, "scene compression", detail("independent review reserved")); err != nil {
+		return errors.New("Compression review reservation could not be saved")
+	}
+	candidate := original
+	newCandidate(&candidate, text)
+	v, err := a.reviewDraft(r, &candidate, m, cues, ev, false)
+	if err != nil {
+		a.event(r.ID, "scene compression", detail("review interrupted; prior copy locked"))
+		return err
+	}
+	// ponytail: don't trade one set of warnings for another. A hold is never
+	// cleared by compression, and only an equally good or cleaner review wins.
+	switch {
+	case v == nil:
+		return finish(original, "independent review invalid; prior verdict retained")
+	case !accepted(original):
+		return finish(original, "prior hold retained after independent review")
+	case candidate.State != "accepted" || (prior.Verdict == "clean" && v.Verdict != "clean"):
+		return finish(original, "compressed candidate reviewed worse; prior verdict retained")
+	}
+	for _, f := range prior.Findings {
+		if protectedFinding(f.Code) {
+			return finish(original, "protected finding; prior verdict retained")
+		}
+	}
+	// Commit the new copy and its verdict together before reporting adoption.
+	*d = candidate
+	if err := a.reviewVerdict(r, d, d.Kind+": accepted after compression", v); err != nil {
+		*d = original
+		d.State = "revising"
+		a.event(r.ID, "scene compression", detail("verdict save failed; prior copy locked"))
+		return err
+	}
+	a.event(r.ID, "scene compression", detail("accepted after independent review"))
+	return nil
+}
+
 func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, directions ...string) error {
+	v, err := a.reviewDraft(r, d, m, cues, ev, true, directions...)
+	if err != nil {
+		return err
+	}
+	if v == nil {
+		return a.reviewVerdict(r, d, d.Kind+": held (review validation failed twice)", nil)
+	}
+	detail := d.Kind + ": " + d.State
+	if d.State == "accepted with warnings" {
+		detail += " at rewrite cap (" + m.acceptancePolicy(d.Kind) + ")"
+	}
+	return a.reviewVerdict(r, d, detail, v)
+}
+
+func (a *App) reviewDraft(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, corrective bool, directions ...string) (*Review, error) {
 	if d.Kind == "full" {
 		a.fullDraftMetrics(*r, *d)
 	}
@@ -413,7 +540,7 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 	if in.whole {
 		encoded, _ := json.Marshal([]any{in, d.Text})
 		if !a.analysisSafe(m, string(encoded)) {
-			return errors.New("unsafe review input")
+			return nil, errors.New("unsafe review input")
 		}
 	}
 	v, u, e := m.Review(context.Background(), in, d.Text)
@@ -421,7 +548,13 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 	for attempt := 1; e != nil; attempt++ {
 		rejected, ok := e.(*rejectedReview)
 		if !ok {
-			return editorialFailure("Independent review", u, e)
+			return nil, editorialFailure("Independent review", u, e)
+		}
+		if !corrective {
+			if !a.analysisSafe(m, rejected.content) {
+				return nil, editorialFailure("Independent review", u, errors.New("unsafe model output"))
+			}
+			return nil, nil // One review only; the prior copy and verdict remain authoritative.
 		}
 		name := fmt.Sprintf("review-rejected-%s-%s-%d-%d-%s.txt", hash([]byte(r.ID)), hash([]byte(d.Kind)), d.Revision, r.Version, randomID())
 		a.retainRejected(*r, m, "review", name, rejected.content)
@@ -429,22 +562,22 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 		if attempt == 2 {
 			d.State = "held"
 			d.Findings = []string{"Independent review rejected twice by local validation; explicitly review this saved candidate again. Last diagnostic: " + reviewCorrection(rejected.detail)}
-			return a.reviewVerdict(r, d, d.Kind+": held (review validation failed twice)", nil)
+			return nil, nil
 		}
 		if e = a.checkpoint(r, "review", d.Kind+": corrective review reserved"); e != nil {
-			return errors.New("Corrective review reservation could not be saved")
+			return nil, errors.New("Corrective review reservation could not be saved")
 		}
 		v, u, e = m.review(context.Background(), in, d.Text, rejected.detail)
 		a.usage(*r, u)
 	}
 	encoded, _ := json.Marshal(v)
 	if escapedSecret(string(encoded), a.password) {
-		return editorialFailure("Independent review", u, errors.New("unsafe model output"))
+		return nil, editorialFailure("Independent review", u, errors.New("unsafe model output"))
 	}
 	for _, route := range m.Routes() {
 		secret, err := credential(route)
 		if err != nil || escapedSecret(string(encoded), secret) {
-			return editorialFailure("Independent review", u, errors.New("unsafe model output"))
+			return nil, editorialFailure("Independent review", u, errors.New("unsafe model output"))
 		}
 	}
 	if in.whole {
@@ -481,9 +614,8 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 	}
 	if autoAccept(*d, m.acceptancePolicy(d.Kind), *r) {
 		d.State = "accepted with warnings"
-		return a.reviewVerdict(r, d, d.Kind+": accepted with warnings at rewrite cap ("+m.acceptancePolicy(d.Kind)+")", &v)
 	}
-	return a.reviewVerdict(r, d, d.Kind+": "+d.State, &v)
+	return &v, nil
 }
 
 func (a *App) reviewVerdict(r *Run, d *Document, detail string, v *Review) error {

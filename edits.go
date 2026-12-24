@@ -4,6 +4,7 @@ package main
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -11,6 +12,7 @@ import (
 )
 
 var paragraphBreak = regexp.MustCompile(`\n[ \t\r]*\n`)
+var passageBreak = regexp.MustCompile(`^[ \t]*[\r\n]|\n[ \t\r]*\n|[\r\n][ \t]*$`)
 
 // rejectedEdit describes only fixed local validation failures of completed edits.
 type rejectedEdit string
@@ -28,7 +30,8 @@ func editJSON(response string) string {
 	return response
 }
 
-func applyEdits(original, response string, maxBytes int64) (string, error) {
+func applyEdits(original, response string, maxBytes int64, compression ...bool) (string, error) {
+	compressing := len(compression) != 0 && compression[0]
 	var patch struct {
 		Edits []struct {
 			Before string  `json:"before"`
@@ -39,6 +42,9 @@ func applyEdits(original, response string, maxBytes int64) (string, error) {
 		return "", rejectedEdit("malformed/schema: invalid writer edits JSON")
 	}
 
+	if compressing && len(patch.Edits) == 0 {
+		return original, nil
+	}
 	lineEndings := matchingLineEndings(original)
 	type span struct {
 		start, end int
@@ -59,6 +65,9 @@ func applyEdits(original, response string, maxBytes int64) (string, error) {
 		if (start > 0 && original[start-1] == '\r' && original[start] == '\n') || (end < len(original) && original[end-1] == '\r' && original[end] == '\n') {
 			return "", rejectedEdit("writer edit splits line ending")
 		}
+		if compressing && (!compressionProse(strings.Trim(*edit.After, " \t")) || passageBreak.MatchString(before) || passageBreak.MatchString(*edit.After) || strings.TrimSpace(before) == "" || before == lineEndings(*edit.After) || (*edit.After != "" && strings.TrimSpace(*edit.After) == "")) {
+			return "", rejectedEdit("invalid compression passage")
+		}
 		spans = append(spans, span{start, end, lineEndings(*edit.After)})
 	}
 	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
@@ -68,11 +77,11 @@ func applyEdits(original, response string, maxBytes int64) (string, error) {
 			return "", rejectedEdit("overlapping writer edits")
 		}
 		size += int64(len(s.after)) - int64(s.end-s.start)
-		unchanged = unchanged || strings.TrimSpace(original[last:s.start]) != ""
+		unchanged = unchanged || hasUntouchedProse(original[last:s.start], compressing)
 		last = s.end
 	}
-	unchanged = unchanged || strings.TrimSpace(original[last:]) != ""
-	if !unchanged && paragraphBreak.MatchString(strings.TrimSpace(original)) {
+	unchanged = unchanged || hasUntouchedProse(original[last:], compressing)
+	if !unchanged && (compressing || paragraphBreak.MatchString(strings.TrimSpace(original))) {
 		return "", rejectedEdit("writer edits replace entire multi-paragraph draft")
 	}
 	if size > maxBytes {
@@ -90,6 +99,9 @@ func applyEdits(original, response string, maxBytes int64) (string, error) {
 	if strings.TrimSpace(result.String()) == "" {
 		return "", rejectedEdit("writer edits empty document")
 	}
+	if compressing && (!slices.Equal(structureLines(original), structureLines(result.String())) || (len(spans) != 0 && !fewerWords(original, result.String()))) {
+		return "", rejectedEdit("compression must shorten prose without changing structure")
+	}
 	return result.String(), nil
 }
 
@@ -106,14 +118,7 @@ func matchingLineEndings(original string) func(string) string {
 	}
 }
 
-const sceneCompressionCode = "scene_compression"
 const maxCompressedSections = 3
-
-type compressionTarget struct {
-	Section int    `json:"section"`
-	Passage string `json:"passage"`
-	Reason  string `json:"reason"`
-}
 
 type recapSection struct{ start, end int }
 
@@ -157,96 +162,78 @@ func recapSections(text string) ([]recapSection, bool) {
 	return sections, valid && len(sections) != 0 && len(sections) <= 8
 }
 
-func validCompressionTargets(text string, targets []compressionTarget) bool {
-	sections, valid := recapSections(text)
-	if !valid || len(targets) == 0 || len(targets) > maxCompressedSections || len(targets) >= len(sections) {
+func structureLines(text string) []string {
+	var lines []string
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.TrimSpace(line) != "" && !proseLine(line) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func hasUntouchedProse(text string, compressing bool) bool {
+	if !compressing {
+		return strings.TrimSpace(text) != ""
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		if proseLine(strings.TrimSpace(line)) && bodyWord.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func fewerWords(before, after string) bool {
+	return len(bodyWord.FindAllStringIndex(after, -1)) < len(bodyWord.FindAllStringIndex(before, -1))
+}
+
+func compressionProse(text string) bool {
+	if strings.ContainsAny(text, "`<>") || strings.Contains(text, "](") || strings.Contains(text, "] [") ||
+		strings.ContainsFunc(strings.ReplaceAll(text, "\r\n", "\n"), func(r rune) bool { return unicode.IsControl(r) && r != '\n' || unicode.In(r, unicode.Cf) }) {
 		return false
 	}
-	seen := map[int]bool{}
-	for _, t := range targets {
-		if t.Section < 1 || t.Section > len(sections) || seen[t.Section] || strings.TrimSpace(t.Passage) == "" {
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.TrimSpace(line) != "" && !proseLine(line) {
 			return false
 		}
-		switch t.Reason {
-		case "repetition", "routine_sequence", "disproportionate_detail":
-		default:
-			return false
-		}
-		s := sections[t.Section-1]
-		if !strings.Contains(text[s.start:s.end], matchingLineEndings(text)(t.Passage)) {
-			return false
-		}
-		seen[t.Section] = true
 	}
 	return true
 }
 
-func (in DocumentInput) compressionTargets() []compressionTarget {
-	if in.Kind != "full" || in.Rewrite == 0 || in.Feedback == nil {
-		return nil
-	}
-	for _, note := range in.Context {
-		if note.Path == "Operator correction directions" {
-			return nil
-		}
-	}
-	var targets []compressionTarget
-	for _, f := range in.Feedback.Findings {
-		switch {
-		case f.Code == sceneCompressionCode && f.Severity == "minor" && f.Verified && len(f.Citations) == 0 && strings.TrimSpace(f.Description) != "":
-			targets = append(targets, f.Sections...)
-		case f.Severity == "suggestion" && f.Code == "style" && f.Verified && len(f.Citations) == 0:
-			continue
-		default:
-			// Resolve actual factual, safety, format and other corrections first.
-			return nil
-		}
-	}
-	if validCompressionTargets(in.Previous, targets) {
-		return targets
-	}
-	return nil
-}
-
-func applySectionEdits(original, response string, targets []compressionTarget, maxBytes int64) (string, error) {
+func applySectionEdits(original, response string, maxBytes int64) (string, []int, error) {
 	var patch struct {
 		Sections []struct {
 			ID   int    `json:"id"`
 			Body string `json:"body"`
 		} `json:"sections"`
 	}
-	if strictJSON(editJSON(response), &patch) != nil || len(patch.Sections) != len(targets) || !validCompressionTargets(original, targets) {
-		return "", rejectedEdit("invalid scene replacements")
+	sections, valid := recapSections(original)
+	if strictJSON(editJSON(response), &patch) != nil || patch.Sections == nil || !valid || len(patch.Sections) > maxCompressedSections || len(patch.Sections) >= len(sections) {
+		return "", nil, rejectedEdit("invalid scene replacements")
 	}
 	replacements := map[int]string{}
-	for _, t := range targets {
-		replacements[t.Section] = ""
-	}
-	sections, _ := recapSections(original)
 	lineEndings := matchingLineEndings(original)
 	for _, edit := range patch.Sections {
-		if body, ok := replacements[edit.ID]; !ok || body != "" {
-			return "", rejectedEdit("unauthorized or duplicate scene replacement")
+		if edit.ID < 1 || edit.ID > len(sections) || replacements[edit.ID] != "" {
+			return "", nil, rejectedEdit("unauthorized or duplicate scene replacement")
 		}
 		body := lineEndings(strings.TrimSpace(edit.Body))
-		if body == "" || strings.ContainsAny(strings.ReplaceAll(body, "\r\n", "\n"), "\r\x00") {
-			return "", rejectedEdit("blank or invalid scene replacement")
-		}
-		for line := range strings.SplitSeq(body, "\n") {
-			if !proseLine(line) {
-				return "", rejectedEdit("scene replacement is not prose")
-			}
-		}
 		s := sections[edit.ID-1]
-		if body == original[s.start:s.end] {
-			return "", rejectedEdit("unchanged scene replacement")
+		if !bodyWord.MatchString(body) || !compressionProse(body) || !fewerWords(original[s.start:s.end], body) {
+			return "", nil, rejectedEdit("scene replacement must be shorter, nonblank prose")
 		}
 		replacements[edit.ID] = body
 	}
+	if len(replacements) == 0 {
+		return original, nil, nil
+	}
 	var result strings.Builder
+	var ids []int
 	last := 0
 	for i, s := range sections {
 		if body := replacements[i+1]; body != "" {
+			ids = append(ids, i+1)
 			result.WriteString(original[last:s.start])
 			result.WriteString(body)
 			last = s.end
@@ -254,7 +241,7 @@ func applySectionEdits(original, response string, targets []compressionTarget, m
 	}
 	result.WriteString(original[last:])
 	if int64(result.Len()) > maxBytes {
-		return "", rejectedEdit("scene replacements exceed document size limit")
+		return "", nil, rejectedEdit("scene replacements exceed document size limit")
 	}
-	return result.String(), nil
+	return result.String(), ids, nil
 }

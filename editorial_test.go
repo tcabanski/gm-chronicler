@@ -23,6 +23,9 @@ func TestDurableEditorialWorkflow(t *testing.T) {
 			t.Error("bad model input")
 			return
 		}
+		if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) {
+			return
+		}
 		switch in.Model {
 		case "evidence":
 			modelResponse(w, `{"coverage":[{"cue":1,"status":"evidence"}],"facts":[{"fact":"The party left.","citations":[{"cue":1,"quote":"We leave."}]}]}`)

@@ -34,6 +34,9 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 					t.Error(err)
 					return
 				}
+				if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) {
+					return
+				}
 				switch in.Model {
 				case "evidence":
 					var cues []SourceCue
@@ -175,6 +178,9 @@ func TestSuggestionEdition(t *testing.T) {
 			t.Error(err)
 			return
 		}
+		if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) {
+			return
+		}
 		switch in.Model {
 		case "evidence":
 			var cues []SourceCue
@@ -283,6 +289,9 @@ func TestEditRoundRejection(t *testing.T) {
 					return
 				}
 				body := []byte(in.Messages[1].Content)
+				if compressionNoop(t, w, in.Messages[0].Content, in.Messages[1].Content) {
+					return
+				}
 				switch in.Model {
 				case "evidence":
 					var cues []SourceCue

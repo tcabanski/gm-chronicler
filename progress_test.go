@@ -18,6 +18,9 @@ func TestOwnedClaimProgress(t *testing.T) {
 	if !ok || p.Stage != "writing" || p.State != "running" || p.Attempt != 2 || p.Sequence != 17 {
 		t.Fatalf("progress: %+v %v", p, ok)
 	}
+	if p, ok := progressFor(r, "scene compression"); !ok || p.Stage != "writing" {
+		t.Fatalf("compression progress: %+v %v", p, ok)
+	}
 	r.Version++
 	r.Status = "review"
 	q, ok := progressFor(r, "checkpoint")

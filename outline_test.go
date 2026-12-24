@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -113,6 +114,10 @@ func TestOutlineWorkflow(t *testing.T) {
 					return
 				}
 				prompt, data := payload.Messages[0].Content, payload.Messages[1].Content
+				if compressionNoop(t, w, prompt, data) {
+					calls = append(calls, "compress")
+					return
+				}
 				if strings.HasPrefix(prompt, outlineVersion+"\n") {
 					calls = append(calls, "outline")
 					if !strings.HasPrefix(prompt, "outline-v3\n") || !strings.Contains(prompt, "Compress routine combat into key reversals") || !strings.Contains(prompt, "Judge changes, not session duration, cue count, turns") || !strings.Contains(prompt, "No roll-by-roll logs") {
@@ -259,6 +264,9 @@ func TestOutlineWorkflow(t *testing.T) {
 			}
 			if count != want {
 				t.Fatalf("wrong number of outline calls: %v", calls)
+			}
+			if i := slices.Index(calls, "compress"); i < 1 || i+1 >= len(calls) || calls[i-1] != "review:full" || calls[i+1] != "write:snarky" {
+				t.Fatalf("compression not between full review and derivatives: %v", calls)
 			}
 			events, err := a.events(0, 200)
 			if err != nil {
