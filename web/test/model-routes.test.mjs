@@ -32,22 +32,23 @@ function editor(text) {
   return {input, markup:() => renderToStaticMarkup(form()), text:() => text, change:(name, value, group) => input(name, group).onChange({target:{value}})}
 }
 
-test('optional model routes and whole-session byte limit round trip without rewriting unknown TOML', () => {
-  const base = '# retain root comment\nunknown = 0xFFFF_FFFF_FFFF_FFFF\n[writer]\nmodel = "fixture" # retain inline comment\n'
+test('verifier and whole-session byte limit round trip without rewriting legacy planner TOML', () => {
+  const base = '# retain root comment\nunknown = 0xFFFF_FFFF_FFFF_FFFF\n[writer]\nmodel = "fixture" # retain inline comment\n\n[planner] # legacy\nmodel = "old-plan"\nadvanced_example = true\n'
   const e = editor(base)
-  const verifier = 'Evidence verifier (optional)', planner = 'Planner (optional)', limit = 'Whole-session input limit (bytes)'
+  const verifier = 'Evidence verifier (optional)', limit = 'Whole-session input limit (bytes)'
   assert.match(e.markup(), /Legacy evidence mode selected/)
+  assert.doesNotMatch(e.markup(), /planner/i)
   assert.equal(e.input('Model name', verifier).value, '')
   assert.equal(e.input(limit).value, '')
-  e.change('Model name', 'plan-fixture', planner)
-  assert.match(e.markup(), /Legacy evidence mode selected/)
   e.change('Model name', 'verify-fixture', verifier)
   assert.match(e.markup(), /Whole-session mode selected/)
-  assert.match(e.text(), /\[planner\]\nmodel = "plan-fixture"/)
+  assert.doesNotMatch(e.markup(), /planner/i)
   assert.match(e.text(), /\[verifier\]\nmodel = "verify-fixture"/)
-  e.change('Endpoint URL', 'https://example.invalid/v1/chat/completions', verifier)
-  e.change('Additional prompt', 'Keep facts.\nUse "quotes".', planner)
-  assert.equal(e.input('Additional prompt', planner).value, 'Keep facts.\nUse "quotes".')
+  const endpoint = 'https://example.invalid/v1/chat/completions'
+  e.change('Endpoint URL', endpoint, verifier)
+  assert.equal(e.input('Endpoint URL', verifier).value, endpoint)
+  e.change('Additional prompt', 'Keep facts.\nUse "quotes".', verifier)
+  assert.equal(e.input('Additional prompt', verifier).value, 'Keep facts.\nUse "quotes".')
   assert.ok(e.text().startsWith(base))
   e.change(limit, '123456')
   assert.ok(e.text().startsWith(`whole_input_bytes = 123456\n${base}`))
@@ -59,7 +60,7 @@ test('optional model routes and whole-session byte limit round trip without rewr
   }
   e.change(limit, '')
   assert.equal(e.input(limit)['aria-invalid'], undefined)
-  assert.ok(!e.text().includes('whole_input_bytes'))
+  assert.equal(e.text(), saved.replace('whole_input_bytes = 123456', ''))
   assert.ok(modelForm(e.text()))
 })
 

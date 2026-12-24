@@ -217,7 +217,7 @@ func TestModelTransportBoundaries(t *testing.T) {
 		}
 	}
 	m, err := LoadModels("models.example.toml")
-	if err != nil || m.RewriteLimit("variant") != 2 || m.Verifier == nil || m.Planner == nil || m.Correction == nil {
+	if err != nil || m.RewriteLimit("variant") != 2 || m.Verifier == nil || m.LegacyPlanner != nil || m.Correction == nil {
 		t.Fatalf("example config: %v", err)
 	}
 	for _, kind := range []string{"full", "snarky", "dramatic", "limerick", "campaign so far", "teaser"} {
@@ -229,7 +229,7 @@ func TestModelTransportBoundaries(t *testing.T) {
 			t.Fatalf("wrong example writer effort: %s", kind)
 		}
 	}
-	for _, route := range []ModelRoute{m.Evidence, *m.Verifier, *m.Planner, *m.Correction, m.Reviewer} {
+	for _, route := range []ModelRoute{m.Evidence, *m.Verifier, *m.Correction, m.Reviewer} {
 		if route.ReasoningEffort != "high" {
 			t.Fatal("wrong example control effort", route.Model)
 		}

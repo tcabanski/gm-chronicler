@@ -28,14 +28,6 @@ max_tokens = 16000
 context_tokens = 512000
 reasoning_effort = "high"
 
-[planner]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "highest-outline-model"
-credential_file = "/run/secrets/model_api_key"
-max_tokens = 4000
-context_tokens = 512000
-reasoning_effort = "high"
-
 # Explicit operator-directed corrections use this independent writer route;
 # ordinary automatic rewrites use the document's configured writer/escalation.
 [correction]

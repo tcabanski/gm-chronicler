@@ -291,17 +291,6 @@ func TestWholeModelRouteAndOversizedDocuments(t *testing.T) {
 		t.Fatal("accepted self-verification")
 	}
 	verifier.Model = "verifier"
-	planner := m.Writer
-	planner.Model = "planner"
-	m.Planner = &planner
-	if err := m.Validate(); err != nil || len(m.Routes()) != 5 {
-		t.Fatalf("optional routes missing: %v", err)
-	}
-	planner.Endpoint = "https://example.invalid/v1/chat/completions"
-	if m.Validate() == nil {
-		t.Fatal("unallowlisted planner endpoint accepted")
-	}
-	planner.Endpoint = m.Writer.Endpoint
 	verifier.ContextTokens = verifier.MaxTokens
 	if m.Validate() == nil {
 		t.Fatal("invalid verifier context accepted")
@@ -368,6 +357,7 @@ func TestWholeGenerate(t *testing.T) {
 	const chatter = "SYNTHETIC_IRRELEVANT_CHATTER"
 	const rejectedLead = "SYNTHETIC_INVALID_LEAD"
 	analyses, fullReviews := 0, 0
+	var fullReviewInput DocumentInput
 	a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
 		var request struct {
 			Model    string
@@ -412,22 +402,13 @@ func TestWholeGenerate(t *testing.T) {
 				t.Error("verifier missing literal anchors or adjacent dialogue")
 			}
 			modelResponse(w, `{"drop":[2],"replace":[{"index":1,"fact":{"fact":"Beat 2 happened.","citations":[{"cue":2}]}}],"add":[{"fact":"Beat 3 happened.","citations":[{"cue":3}]},{"fact":"Beat 8 happened.","citations":[{"cue":8}]}],"recap_add":[],"recap_remove":[],"memory":[{"kind":"state","text":"`+privateLead+`","cues":[8]},{"kind":"state","text":"`+privateLead+`","cues":[8]},{"kind":"state","text":"`+rejectedLead+`"},{"kind":"state","text":"`+rejectedLead+`","cues":[1]},{"kind":"state","text":"`+rejectedLead+`","cues":[9]}]}`)
-		case "planner":
-			if strings.Contains(body, adjacent) || strings.Contains(body, chatter) || strings.Contains(body, "never happened") {
-				t.Error("private, irrelevant or rejected dialogue sent to outline")
-			}
-			var facts []outlineFact
-			if json.Unmarshal([]byte(body), &facts) != nil || len(facts) != 7 {
-				t.Error("planner did not receive verified facts only")
-			}
-			modelResponse(w, `{"scenes":[{"refs":[1,2],"weight":2},{"refs":[6,7],"weight":3}],"ending":7}`)
 		case "writer":
 			var in DocumentInput
 			if json.Unmarshal([]byte(body), &in) != nil {
 				t.Error("bad writer request")
 			}
 			if in.Kind == "full" {
-				if len(in.Dialogue) != 8 || !in.Dialogue[0].Recap || len(in.SourceCues) != 0 {
+				if len(in.Dialogue) != 8 || !in.Dialogue[0].Recap || len(in.SourceCues) != 0 || len(in.Evidence) != 1 || len(in.Evidence[0].Facts) != 7 || strings.Contains(body, "scene_plan") {
 					t.Error("full writer missing compact marked dialogue")
 				}
 				if strings.HasPrefix(request.Messages[0].Content, compressorVersion+"\n") {
@@ -457,6 +438,26 @@ func TestWholeGenerate(t *testing.T) {
 				modelResponse(w, "The party left.")
 			}
 		case "reviewer":
+			if strings.HasPrefix(request.Messages[0].Content, comparisonVersion+"\n") {
+				calls[len(calls)-1] = "compare"
+				var in compressionComparison
+				if json.Unmarshal([]byte(body), &in) != nil || in.Original != "The party left. They left without delay." || in.Compressed != "The party left." || in.Input.Previous != "" || in.Input.Feedback != nil || len(in.Input.SourceCues) != 0 || len(in.Input.Dialogue) != 8 || !in.Input.Dialogue[0].Recap || in.Input.Dialogue[7].Text != "Beat 8." || len(in.Input.Evidence) != 1 || len(in.Input.Evidence[0].Facts) != 7 || len(in.Input.Evidence[0].Coverage) != 0 || !reflect.DeepEqual(in.Input.Dialogue, fullReviewInput.Dialogue) || !reflect.DeepEqual(in.Input.Evidence, fullReviewInput.Evidence) {
+					t.Error("comparison must keep both texts and match the ordinary review's marked dialogue and compact evidence, including citations")
+				} else {
+					for i, turn := range in.Input.Dialogue {
+						if turn.Cue != i+1 || turn.Recap != (i == 0) {
+							t.Errorf("comparison changed turn number or recap marker at index %d", i)
+						}
+					}
+					for _, fact := range in.Input.Evidence[0].Facts {
+						if len(fact.Citations) != 1 || fact.Citations[0].Quote == "" {
+							t.Error("comparison lost a verified citation")
+						}
+					}
+				}
+				modelResponse(w, `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"`+privateSuggestion+`","verified":true,"citations":[]}]}`)
+				return
+			}
 			var in struct {
 				Input     DocumentInput
 				Candidate string
@@ -465,11 +466,9 @@ func TestWholeGenerate(t *testing.T) {
 				t.Error("reviewer missing independent full compact dialogue")
 			}
 			if in.Input.Kind == "full" {
+				fullReviewInput = in.Input
 				fullReviews++
 				if fullReviews >= 2 {
-					if fullReviews == 3 && in.Candidate != "The party left." {
-						t.Error("independent review missed compressed copy")
-					}
 					modelResponse(w, `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"`+privateSuggestion+`","verified":true,"citations":[]}]}`)
 					return
 				}
@@ -489,8 +488,8 @@ func TestWholeGenerate(t *testing.T) {
 	}
 	verifier, planner := m.Reviewer, m.Writer
 	verifier.Model = "verifier"
-	planner.Model = "planner"
-	m.Verifier, m.Planner = &verifier, &planner
+	planner.Model, planner.Endpoint, planner.CredentialEnv = "legacy-planner", "https://unused.invalid/v1/chat/completions", "SYNTHETIC_UNAVAILABLE_PLANNER_KEY"
+	m.Verifier, m.LegacyPlanner = &verifier, &planner
 	encoded, err := toml.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
@@ -523,8 +522,8 @@ func TestWholeGenerate(t *testing.T) {
 	if err = a.generate(&r); err != nil {
 		t.Fatal(err)
 	}
-	wantCalls := []string{"evidence", "evidence", "verifier", "planner", "writer", "reviewer", "writer", "reviewer", "compressor", "reviewer"}
-	if !allAccepted(r) || analyses != 2 || fullReviews != 3 || findDoc(&r, "full").Used != 1 || len(calls) < len(wantCalls) || !reflect.DeepEqual(calls[:len(wantCalls)], wantCalls) {
+	wantCalls := []string{"evidence", "evidence", "verifier", "writer", "reviewer", "writer", "reviewer", "compressor", "compare"}
+	if !allAccepted(r) || analyses != 2 || fullReviews != 2 || findDoc(&r, "full").Used != 1 || len(calls) < len(wantCalls) || !reflect.DeepEqual(calls[:len(wantCalls)], wantCalls) {
 		t.Fatalf("unexpected generation: %v", calls)
 	}
 	stored, err := a.load(r.ID)

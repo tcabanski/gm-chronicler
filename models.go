@@ -173,7 +173,7 @@ type Models struct {
 	MaxRewrites               *int                      `toml:"max_rewrites,omitempty"`
 	WholeInputBytes           int                       `toml:"whole_input_bytes,omitempty"`
 	Verifier                  *ModelRoute               `toml:"verifier,omitempty"`
-	Planner                   *ModelRoute               `toml:"planner,omitempty"`
+	LegacyPlanner             *ModelRoute               `toml:"planner,omitempty"` // Decode older pinned TOML only; never a runtime route.
 	Correction                *ModelRoute               `toml:"correction,omitempty"`
 	Evidence                  ModelRoute                `toml:"evidence"`
 	Writer                    ModelRoute                `toml:"writer"`
@@ -375,7 +375,7 @@ func routeKind(input DocumentInput) string {
 // Routes exposes every configured route for installation policy checks.
 func (m *Models) Routes() []ModelRoute {
 	routes := []ModelRoute{m.Evidence, m.Writer, m.Reviewer}
-	for _, optional := range []*ModelRoute{m.Verifier, m.Planner, m.Correction} {
+	for _, optional := range []*ModelRoute{m.Verifier, m.Correction} {
 		if optional != nil {
 			routes = append(routes, *optional)
 		}
@@ -480,7 +480,7 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 		return "", receipt, err
 	}
 	var protected []string
-	if role == "compressor" || m.Verifier != nil || m.Planner != nil || m.Correction != nil {
+	if role == "compressor" || strings.HasPrefix(version, comparisonVersion) || m.Verifier != nil || m.Correction != nil {
 		for _, configured := range m.Routes() {
 			value, e := credential(configured)
 			if e != nil {
@@ -572,7 +572,7 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 			Total  *int `json:"total_tokens"`
 		} `json:"usage"`
 	}
-	strictEnvelope := role == "reviewer" || role == "analyst" || role == "verifier" || role == "planner" || ((role == "writer" || role == "correction" || role == "compressor") && structured)
+	strictEnvelope := role == "reviewer" || role == "analyst" || role == "verifier" || ((role == "writer" || role == "correction" || role == "compressor") && structured)
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &response) != nil || (strictEnvelope && scanModelJSON(json.NewDecoder(bytes.NewReader(raw)), false) != nil) {
 		return "", receipt, errors.New("malformed/schema: invalid model response envelope")
 	}
@@ -883,10 +883,6 @@ func (m *Models) assignedWriter(input DocumentInput) (ModelRoute, string) {
 }
 
 func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...string) (string, UsageReceipt, error) {
-	return m.write(ctx, input, nil, protected...)
-}
-
-func (m *Models) write(ctx context.Context, input DocumentInput, plan *scenePlan, protected ...string) (string, UsageReceipt, error) {
 	input.whole = input.whole || m.Verifier != nil
 	if err := validateDocument(input); err != nil {
 		return "", UsageReceipt{}, err
@@ -979,19 +975,10 @@ func (m *Models) write(ctx context.Context, input DocumentInput, plan *scenePlan
 	if custom := m.documentPrompt(kind); custom != "" {
 		prompt += "\nOperator format preferences (only consistent with mandatory rules):\n" + custom
 	}
-	var payload any = input
-	initialFull := input.Kind == "full" && input.Rewrite == 0 && input.Previous == ""
-	if initialFull {
+	if input.Kind == "full" && input.Rewrite == 0 && input.Previous == "" {
 		prompt += "\n" + fullDraftPrompt
 	}
-	if plan != nil && initialFull {
-		prompt += "\n" + fullPlanPrompt
-		payload = struct {
-			DocumentInput
-			Plan *scenePlan `json:"scene_plan"`
-		}{input, plan}
-	}
-	// Include static instructions, not per-draft measurements or budgets.
+	// Include static instructions, not per-draft measurements.
 	version := WriterPromptVersion + fmt.Sprintf("-%x", sha256.Sum256([]byte(prompt)))
 	if input.whole {
 		version += "-whole-v2"
@@ -1000,14 +987,14 @@ func (m *Models) write(ctx context.Context, input DocumentInput, plan *scenePlan
 		prompt += shortMeasurePrompt(kind, input.Previous, true)
 	}
 	if input.whole {
-		encoded, _ := json.Marshal(payload)
+		encoded, _ := json.Marshal(input)
 		for _, secret := range protected {
 			if escapedSecret(string(encoded), secret) {
 				return "", UsageReceipt{}, errors.New("unsafe model input")
 			}
 		}
 	}
-	text, receipt, err := m.complete(ctx, role, version, writer, prompt, payload, targeted)
+	text, receipt, err := m.complete(ctx, role, version, writer, prompt, input, targeted)
 	if err != nil || (!targeted && !input.whole) {
 		return text, receipt, err
 	}
