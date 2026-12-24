@@ -198,8 +198,11 @@ func (a *App) generate(r *Run) error {
 			return nil
 		}
 		limit := m.RewriteLimit(kind)
-		if kind == "full" || kind == "limerick" {
+		switch kind {
+		case "full":
 			limit = min(limit, 2)
+		case "limerick":
+			limit = min(limit, 1)
 		}
 		r.Documents = append(r.Documents, Document{Kind: kind, Max: limit, State: "drafting"})
 		d = findDoc(r, kind)
@@ -375,6 +378,9 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 		d.State = "in review"
 		if e = a.checkpoint(r, stage, detail); e != nil {
 			return errors.New("Review reservation could not be saved")
+		}
+		if d.Kind == "limerick" {
+			return a.reviewCandidate(r, d, m, cues, ev, direction)
 		}
 		if reserved, err := a.reviewAndReserveRewrite(r, d, m, cues, ev, direction); err != nil || !reserved {
 			return err
@@ -632,7 +638,7 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 			in.Context = append(in.Context, ContextNote{Path: "Operator correction directions", Text: direction})
 		}
 	}
-	if in.whole {
+	if in.whole || d.Kind == "limerick" {
 		encoded, _ := json.Marshal([]any{in, d.Text})
 		if !a.analysisSafe(m, string(encoded)) {
 			return errors.New("unsafe review input")
@@ -644,6 +650,9 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 		rejected, ok := e.(*rejectedReview)
 		if !ok {
 			return editorialFailure("Independent review", u, e)
+		}
+		if d.Kind == "limerick" && !a.analysisSafe(m, rejected.content) {
+			return editorialFailure("Independent review", u, errors.New("unsafe model output"))
 		}
 		name := fmt.Sprintf("review-rejected-%s-%s-%d-%d-%s.txt", hash([]byte(r.ID)), hash([]byte(d.Kind)), d.Revision, r.Version, randomID())
 		a.retainRejected(*r, m, "review", name, rejected.content)
@@ -686,9 +695,12 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 				f.Citations = []Citation{}
 			}
 		}
-		encoded, _ = json.Marshal(v)
 	}
-	d.Review = encoded
+	return a.saveCandidateReview(r, d, m, v)
+}
+
+func (a *App) saveCandidateReview(r *Run, d *Document, m *Models, v Review) error {
+	d.Review, _ = json.Marshal(v)
 	d.Findings = []string{}
 	for _, f := range v.Findings {
 		d.Findings = append(d.Findings, f.Severity+" / "+f.Code+": "+f.Description)
@@ -701,12 +713,23 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 		d.State = "held"
 		d.Findings = append(d.Findings, finding)
 	}
-	if autoAccept(*d, m.acceptancePolicy(d.Kind), *r) {
+	policy := m.acceptancePolicy(d.Kind)
+	advisory := d.Kind == "limerick" && v.Verdict == "minor" && len(limerickRepairs(v).Findings) == 0
+	decision := *d
+	if advisory {
+		// No repair is warranted; apply the existing end-of-budget policy without spending it.
+		decision.Max = decision.Used
+	}
+	if autoAccept(decision, policy, *r) {
 		d.State = "accepted with warnings"
 	}
 	detail := d.Kind + ": " + d.State
 	if d.State == "accepted with warnings" {
-		detail += " at rewrite cap (" + m.acceptancePolicy(d.Kind) + ")"
+		if advisory {
+			detail += " without stylistic rewrite (" + policy + ")"
+		} else {
+			detail += " at rewrite cap (" + policy + ")"
+		}
 	}
 	return a.reviewVerdict(r, d, detail, &v)
 }

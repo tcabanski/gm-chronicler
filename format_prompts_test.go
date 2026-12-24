@@ -51,7 +51,7 @@ func TestFormatPromptRequests(t *testing.T) {
 					t.Error("missing role separation or format rubric")
 				}
 				for _, phrase := range []string{"natural, idiomatic human language", "No em or en dashes", "relationships, clue chains and payoffs", "hero points", "An attempt or promise is not its fulfillment", "actual resumption point", "Length alone never warrants a finding, rewrite or hold", "Compress routine combat exchanges", "individual spell effects unless pivotal", "When tactics are the story, give them space", "preserve consequential choices, their sequence, named agency, stakes and outcomes", "strongest supported image", "Delete any weaker trailing sentence", "administrative healing footers", "Request specific cuts or compressions", "Never discard, weaken or postpone an essential correction"} {
-					if !strings.Contains(system, phrase) {
+					if strings.Contains(system, phrase) != (tc.style != "limerick" || phrase == "An attempt or promise is not its fulfillment") {
 						t.Errorf("missing story-first guidance: %s", phrase)
 					}
 				}
@@ -103,7 +103,8 @@ func TestFormatPromptRequests(t *testing.T) {
 					}
 				}
 				for _, phrase := range []string{"sole factual backbone", "never add details from source cues, evidence or context that are absent from it", "Players choose ONE version to read aloud, not multiple perspectives", "same story with the same emphasis as the accepted full", "preserve key decisions, named agency, stakes, consequences and actual resumption point", "Adapt compression, tone, rhythm and form, not story priorities", "Never seek different information, spotlight or ending just for variety", "the same payoff or exact quote across formats is a strength", "omitted secondary beats are not defects", "do not demand extra beats"} {
-					if strings.Contains(system, phrase) != short {
+					want := short && (tc.style != "limerick" || phrase == "sole factual backbone" || strings.HasPrefix(phrase, "never add details"))
+					if strings.Contains(system, phrase) != want {
 						t.Errorf("incorrect short variant guidance: %s", phrase)
 					}
 				}
@@ -202,7 +203,8 @@ func TestFormatPromptRequests(t *testing.T) {
 					t.Error("incorrect independent reviewer contract")
 				}
 				for _, phrase := range []string{"material loss of an essential beat", "Do not downgrade factual or safety problems", "privacy, spoiler, boundary, safety, personal_info, secret", "exact non-recap cue quotes", "Clean requires no findings", "Minor is ONLY"} {
-					if !strings.Contains(system, phrase) {
+					want := tc.style != "limerick" || (phrase != "material loss of an essential beat" && phrase != "Minor is ONLY")
+					if strings.Contains(system, phrase) != want {
 						t.Errorf("missing review rule: %s", phrase)
 					}
 				}
@@ -244,6 +246,8 @@ func TestFormatPromptRequests(t *testing.T) {
 			version := ReviewPromptVersion
 			if tc.kind == "full" {
 				version += "-full-v1"
+			} else if tc.style == "limerick" {
+				version += "-limerick-v1"
 			}
 			if err != nil || calls != 4 || receipt.PromptVersion != version || corrected.PromptVersion != version+"-corrected" || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
 				t.Fatalf("review altered or correction failed: %+v, %v", v, err)
