@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -178,19 +179,26 @@ func analysisContext(data RunData, m *Models, number int) analysisInput {
 }
 
 func priorPlayed(text string, number int) string {
-	parts, err := splitHistory("Session Notes.md", []byte(text), 0)
+	return renderPriorPlayed(text, number, false)
+}
+
+func renderPriorPlayed(text string, number int, sessionLabels bool) string {
+	parts, err := splitHistory("Session Notes.md", []byte(text), unspecifiedHistory)
 	if err != nil {
 		return ""
 	}
 	var numbers []int
 	for n := range parts {
-		if n > 0 && n < number {
+		if n < number {
 			numbers = append(numbers, n)
 		}
 	}
 	slices.Sort(numbers)
 	var prior []string
 	for _, n := range numbers {
+		if sessionLabels {
+			prior = append(prior, "## Prior played session "+strconv.Itoa(n))
+		}
 		for _, part := range parts[n] {
 			prior = append(prior, part.Text)
 		}

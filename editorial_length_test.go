@@ -35,7 +35,7 @@ func TestFinalLongerCorrectionGetsIndependentReview(t *testing.T) {
 			modelResponse(w, original)
 		case 3:
 			var in DocumentInput
-			if request.Model != "writer" || json.Unmarshal([]byte(payload), &in) != nil || in.Previous != original || in.Feedback == nil || !strings.Contains(prompt, "net reduction of 36 words") {
+			if request.Model != "writer" || json.Unmarshal([]byte(payload), &in) != nil || in.Previous != original || in.Feedback == nil || !strings.Contains(prompt, "reduction of 66 toward 210 words") {
 				t.Error("final targeted writer lost candidate, findings or advisory budget")
 			}
 			modelResponse(w, `{"edits":[{"before":"They fled.","after":"`+fact+`"}]}`)

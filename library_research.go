@@ -528,7 +528,7 @@ func (a *App) librarySearch(entries []libraryEntry, before int, queries []string
 
 func libraryNote(s libraryEntry, h libraryHit) ContextNote {
 	path := fmt.Sprintf("%s [id %s, revision %d; %s/%s", s.Name, s.ID, s.Revision, s.Role, s.Scope)
-	if s.Number > 0 {
+	if playedRole(s.Role) {
 		path += fmt.Sprintf("; session %d", s.Number)
 	}
 	if s.Role == "history" {

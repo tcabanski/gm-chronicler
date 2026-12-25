@@ -152,7 +152,7 @@ func TestChronicleRootDiscovery(t *testing.T) {
 func TestChronicleModelInputs(t *testing.T) {
 	const passage = "Arannis opened the gate."
 	const old = "Arannis rescued the envoy.\n\n" + "The companions travelled."
-	const aggregate = "AGGREGATE_ONLY"
+	const aggregate = "# 1: Earlier\nAGGREGATE_ONLY"
 	const private = "PRIVATE_BOUNDARIES"
 	r := Run{Number: 3, Documents: []Document{{Kind: "full", Text: passage, State: "accepted"}}}
 	data := RunData{Chronicle: &ChronicleBase{Text: old}, Aggregate: aggregate, AggregateHash: hash([]byte(aggregate)), Context: private + "\n--- Session Notes.md ---\n" + aggregate, Cast: []CastMember{{CharacterName: "Synthetic Hero"}}}
@@ -203,7 +203,7 @@ func TestChronicleModelInputs(t *testing.T) {
 	setData(&r, data)
 	m.InitializeChronicle = true
 	input = documentInput(r, d, cues, ev, m)
-	if input.ChronicleMode != "bootstrap" || input.Prior != aggregate || input.PriorRelevant != "" {
+	if input.ChronicleMode != "bootstrap" || input.Prior != "## Prior played session 1\n\nAGGREGATE_ONLY" || input.PriorRelevant != "" {
 		t.Fatal("wrong bootstrap seed", input)
 	}
 }
@@ -271,8 +271,142 @@ func TestWholeChroniclePreSessionWindow(t *testing.T) {
 	data.AggregateHash = hash([]byte(data.Aggregate))
 	setData(&r, data)
 	m.InitializeChronicle = true
-	if in := documentInput(r, d, cues, nil, m); in.ChronicleMode != "bootstrap" || in.Prior != "Unrelated aggregate detail." {
+	if in := documentInput(r, d, cues, nil, m); in.ChronicleMode != "bootstrap" || in.Prior != "## Prior played session 1\n\nUnrelated aggregate detail." {
 		t.Fatal("whole bootstrap lost aggregate cutoff", in)
+	}
+}
+
+func TestSessionZeroWholeHistoryInputs(t *testing.T) {
+	const played = "The party opened the gate."
+	data := RunData{
+		Analysis: &wholeAnalysis{Complete: true}, Chronicle: &ChronicleBase{},
+		Aggregate: "# Unnumbered\nNot played history.\n# #0: Welcome\nPrivate setup.\n## Summary\n" + played +
+			"\n### GM Notes\nPrivate notes.\n## Setup\nPrivate rules.\n# #1: Current\nCurrent event.\n# #2: Future\nFuture event.",
+	}
+	data.AggregateHash = hash([]byte(data.Aggregate))
+	m := &Models{InitializeChronicle: true}
+	for number, want := range []string{"", played} {
+		r := Run{Number: number, Documents: []Document{{Kind: "full", State: "accepted", Text: "Accepted current recap."}}}
+		setData(&r, data)
+		in := documentInput(r, Document{Kind: "campaign so far"}, nil, nil, m)
+		wantBootstrap := want
+		if number == 1 {
+			wantBootstrap = "## Prior played session 0\n\n" + played
+		}
+		if in.ChronicleMode != "bootstrap" || in.Prior != wantBootstrap || in.Backbone != "Accepted current recap." {
+			t.Fatalf("session %d: wrong bootstrap input: %#v", number, in)
+		}
+		if got := analysisContext(data, m, number).Prior; got != want {
+			t.Fatalf("session %d: wrong analyst history %q", number, got)
+		}
+	}
+}
+
+func TestChronicleBootstrapSerializedSources(t *testing.T) {
+	const aggregate = `# Archive
+NOT_PLAYED
+# 2: Turning Point
+The crew reached the harbor.
+## GM-only: Plans
+### Nested
+NOT_PLAYED
+## Setup
+NOT_PLAYED
+# #0: Departure
+## Summary
+The crew took the ferry.
+### Private notes
+NOT_PLAYED
+### Arrival
+The tide turned.
+# 1: Bridge (Teaser)
+NOT_PLAYED
+# 1: Bridge (Private account)
+NOT_PLAYED
+# 3: Current
+NOT_PLAYED
+# 4: Later
+NOT_PLAYED`
+	const prior = "## Prior played session 0\n\nThe crew took the ferry.\n\nThe tide turned.\n\n## Prior played session 2\n\nThe crew reached the harbor."
+	const full = "The crew chose to stay."
+	const dialogue = "Let's stay here."
+	if got := priorPlayed(aggregate, 3); got != "The crew took the ferry.\n\nThe tide turned.\n\nThe crew reached the harbor." {
+		t.Fatalf("wrong unlabeled prior: %q", got)
+	}
+	for _, whole := range []bool{false, true} {
+		data := RunData{Chronicle: &ChronicleBase{}, Aggregate: aggregate, Context: "RAW_RESEARCH", Consulted: []ContextNote{{Text: "RAW_RESEARCH"}}}
+		if whole {
+			data.Analysis = &wholeAnalysis{Complete: true}
+		}
+		r := Run{Number: 3, Documents: []Document{{Kind: "full", Text: full, State: "accepted"}}}
+		setData(&r, data)
+		calls := 0
+		m := modelFixture(t, func(w http.ResponseWriter, req *http.Request) {
+			calls++
+			var request struct {
+				Model    string
+				Messages []struct{ Content string }
+			}
+			if err := json.NewDecoder(req.Body).Decode(&request); err != nil || len(request.Messages) != 2 {
+				t.Error("invalid bootstrap request", err)
+				return
+			}
+			prompt, payload := request.Messages[0].Content, request.Messages[1].Content
+			if strings.Contains(payload, "NOT_PLAYED") || strings.Contains(payload, "RAW_RESEARCH") || strings.Contains(prompt, "100–175 body words") || strings.Contains(prompt, "Prior history is context only") || strings.Contains(prompt, "factual corrections require actual supporting dialogue") {
+				t.Error("bootstrap leaked rejected sources or inherited conflicting guidance")
+			}
+			for _, want := range []string{"roughly one paragraph per session", "field chronicle", "never merge distinct people or infer item custody", "sole source of new facts", "not a recap titled for one session", "Brondar Vellumdelve of Absalom", "not invented narrator experiences", "no title or session headings"} {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("missing bootstrap guidance: %q", want)
+				}
+			}
+			var input DocumentInput
+			switch request.Model {
+			case "reviewer":
+				var review struct {
+					Input     DocumentInput
+					Candidate string
+				}
+				if err := json.Unmarshal([]byte(payload), &review); err != nil || review.Candidate != full || !strings.Contains(payload, dialogue) {
+					t.Error("reviewer lost candidate or independent dialogue", err)
+				}
+				input = review.Input
+				modelResponse(w, `{"verdict":"clean","findings":[]}`)
+			case "writer":
+				if err := json.Unmarshal([]byte(payload), &input); err != nil {
+					t.Error(err)
+				}
+				if len(input.Evidence)+len(input.Dialogue)+len(input.SourceCues) != 0 || strings.Contains(payload, dialogue) {
+					t.Error("writer received other sources of current events")
+				}
+				modelResponse(w, full)
+			default:
+				t.Errorf("unexpected bootstrap model %q", request.Model)
+			}
+			if input.Title != "Campaign Summary So Far" || input.Prior != prior || input.PriorRelevant != "" || input.Backbone != full {
+				t.Error("bootstrap lost titled session boundaries or accepted backbone", input)
+			}
+		})
+		m.InitializeChronicle = true
+		d := Document{Kind: "campaign so far"}
+		in := documentInput(r, d, []SourceCue{{Number: 1, Text: dialogue}}, nil, m)
+		if _, _, err := m.Write(context.Background(), in); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := m.Review(context.Background(), in, full); err != nil {
+			t.Fatal(err)
+		}
+		for _, unsafe := range []string{"# Welcome\n## Summary\nUnnumbered draft.", "# #0 : Welcome\n## Summary\nMalformed zero.", "# 3: Current\nNot prior.\n# 4: Later\nNot prior.", "# 1: A\nFirst.\n# 1: B\nDuplicate."} {
+			data.Aggregate = unsafe
+			setData(&r, data)
+			in := documentInput(r, d, nil, nil, m)
+			if _, _, err := m.Write(context.Background(), in); err == nil || !strings.Contains(err.Error(), "verified numbered prior") {
+				t.Fatal("accepted unverified bootstrap history", err)
+			}
+		}
+		if calls != 2 {
+			t.Fatal("unexpected bootstrap model calls", calls)
+		}
 	}
 }
 
@@ -283,7 +417,7 @@ func TestChronicleEditionPromptsAndLongerCorrections(t *testing.T) {
 		aggregate          string
 		bounded            bool
 	}{
-		{"bootstrap", "bootstrap", "Explicit initial chronicle bootstrap", &ChronicleBase{}, "Played history.", false},
+		{"bootstrap", "bootstrap", "Explicit initial chronicle bootstrap", &ChronicleBase{}, "# 1: Earlier\nPlayed history.", false},
 		{"legacy", "", "standalone historical summary", nil, "Played history.", false},
 		{"legacy without history", "", "standalone historical summary", nil, "", false},
 		{"continuation", "continuation", "ONLY the new passage", &ChronicleBase{Text: "Played history."}, "", true},
@@ -308,10 +442,13 @@ func TestChronicleEditionPromptsAndLongerCorrections(t *testing.T) {
 				if !strings.Contains(prompt, tc.marker) || strings.Contains(prompt, "100–175 body words") != tc.bounded || strings.Contains(prompt, "around 300 words") != tc.bounded || strings.Contains(prompt, "no prior played history") != (tc.mode == "initial") || strings.Contains(prompt, "ONLY the new passage") != (tc.mode == "continuation") {
 					t.Error("wrong edition rubric", prompt)
 				}
-				if !strings.Contains(payload, full) || (tc.aggregate != "" && !strings.Contains(payload, tc.aggregate)) {
+				if !strings.Contains(payload, full) || (tc.aggregate != "" && !strings.Contains(payload, "Played history.")) {
 					t.Error("missing historical or current source", payload)
 				}
 				if in.Model == "writer" {
+					if !strings.Contains(prompt, "instead of a regenerated document") || strings.Contains(prompt, "Advisory replacement budget:") {
+						t.Error("chronicle corrections must remain targeted without prose recap budgets")
+					}
 					modelResponse(w, `{"edits":[{"before":"end.","after":"new end."}]}`)
 				} else {
 					modelResponse(w, `{"verdict":"clean","findings":[]}`)
@@ -319,7 +456,11 @@ func TestChronicleEditionPromptsAndLongerCorrections(t *testing.T) {
 			})
 			m.InitializeChronicle = true
 			input := documentInput(r, d, nil, nil, m)
-			if input.ChronicleMode != tc.mode || (tc.mode != "continuation" && input.Prior != tc.aggregate) {
+			wantPrior := tc.aggregate
+			if tc.mode == "bootstrap" {
+				wantPrior = "## Prior played session 1\n\nPlayed history."
+			}
+			if input.ChronicleMode != tc.mode || (tc.mode != "continuation" && input.Prior != wantPrior) {
 				t.Fatal("wrong edition input", input)
 			}
 			got, _, err := m.Write(context.Background(), input)

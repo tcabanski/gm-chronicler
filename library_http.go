@@ -76,6 +76,12 @@ func libraryError(w http.ResponseWriter, e error) {
 		problem(w, 400, "Library upload exceeds 512 MiB file limit plus form overhead")
 		return
 	}
+	for _, safe := range []error{errNoPlayedHistory, errPlayedNumberMismatch} {
+		if errors.Is(e, safe) {
+			problem(w, 400, safe.Error())
+			return
+		}
+	}
 	// Parser/database errors can contain private paths or excerpts. Do not echo them.
 	problem(w, 400, "Library request could not be completed; check source, scope and revision")
 }
@@ -121,7 +127,7 @@ func libraryPrivateLineage(q libraryQueryer, campaign string) (libraryPrivateSou
 
 func (p libraryPrivateSources) excludeIneligible(entries []libraryEntry, superseded map[string]bool) {
 	for _, s := range entries {
-		if !libraryEligible(s.librarySource, 0) || superseded[s.ID] || p.ids[s.ID] {
+		if !libraryEligible(s.librarySource, libraryUnbounded) || superseded[s.ID] || p.ids[s.ID] {
 			p.digests[s.Digest] = true
 		}
 	}
@@ -143,7 +149,7 @@ func (a *App) libraryList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sources := []libraryCatalogSource{}
-	superseded := librarySuperseded(entries, 0)
+	superseded := librarySuperseded(entries, libraryUnbounded)
 	private, e := libraryPrivateLineage(a.db, campaign)
 	if e != nil {
 		libraryError(w, e)
@@ -161,7 +167,7 @@ func (a *App) libraryList(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	var hits []libraryHit
 	if strings.TrimSpace(query) != "" {
-		hits, e = a.librarySearch(entries, 0, []string{query})
+		hits, e = a.librarySearch(entries, libraryUnbounded, []string{query})
 		if e != nil {
 			libraryError(w, e)
 			return
@@ -325,10 +331,13 @@ func (a *App) libraryUpload(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "Unexpected revision")
 		return
 	}
-	if s.Number == 0 && playedRole(s.Role) {
-		s.Number = sourceSessionNumber(s.Name, s.Role)
+	if fields["number"] == "" {
+		s.Number, _ = sourceSessionNumber(s.Name, s.Role)
 	}
-	if e = validateLibrarySource(s); e != nil || len(raw) == 0 {
+	if e = validateLibrarySource(s); errors.Is(e, errPlayedNumberMismatch) {
+		libraryError(w, e)
+		return
+	} else if e != nil || len(raw) == 0 {
 		problem(w, 400, "Invalid source assignment or empty file")
 		return
 	}
@@ -402,6 +411,10 @@ func (a *App) libraryUpload(w http.ResponseWriter, r *http.Request) {
 	parsed, e := libraryParse(s, raw)
 	if e != nil {
 		libraryError(w, e)
+		return
+	}
+	if playedRole(s.Role) && fields["number"] != "" && s.Number == 0 && len(parsed) != 0 && (len(parsed) != 1 || parsed[0] == nil) {
+		libraryError(w, errPlayedNumberMismatch)
 		return
 	}
 	if e = libraryStore(tx, campaign, s, raw, parsed, replace); e == nil {
@@ -601,7 +614,7 @@ func (a *App) libraryShare(w http.ResponseWriter, r *http.Request) {
 		libraryError(w, e)
 		return
 	}
-	private.excludeIneligible(entries, librarySuperseded(entries, 0))
+	private.excludeIneligible(entries, librarySuperseded(entries, libraryUnbounded))
 	if !private.shareable(s) {
 		problem(w, 400, "Only unrestricted, eligible book references may be shared")
 		return

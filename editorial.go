@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -287,15 +288,6 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 		in.Backbone = f.Text
 	}
 	if in.Kind == "cumulative" && data.Chronicle != nil {
-		if !in.whole && len(data.Cast) > 0 {
-			var cast strings.Builder
-			for _, member := range data.Cast {
-				if !member.Retired {
-					fmt.Fprintf(&cast, "%s: %s (GM: %t)\n", member.DiscordName, member.CharacterName, member.IsGM)
-				}
-			}
-			in.Context = append(in.Context, ContextNote{Path: "Frozen cast", Text: cast.String()})
-		}
 		m := &Models{}
 		if len(models) > 0 {
 			m = models[0]
@@ -304,14 +296,25 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 		in.Prior = ""
 		switch in.ChronicleMode {
 		case "bootstrap":
-			in.Prior = visibleHistory(data.Aggregate)
-			if in.whole {
-				in.Prior = priorPlayed(data.Aggregate, r.Number)
+			in.Title = "Campaign Summary So Far"
+			in.Prior = chronicleBootstrapHistory(data.Aggregate, r.Number)
+			if !in.whole {
+				// Keep cast and explicit control notes, not the legacy combined context.
+				in.Context = slices.Clone(data.CastContext)
 			}
 		case "continuation":
 			if chronicleBeforeSession(data, r.Number) {
 				in.Prior, in.PriorRelevant = chronicleWindow(data.Chronicle.Text, in.Backbone, m.chronicleContextWords())
 			}
+		}
+		if !in.whole && len(data.Cast) > 0 {
+			var cast strings.Builder
+			for _, member := range data.Cast {
+				if !member.Retired {
+					fmt.Fprintf(&cast, "%s: %s (GM: %t)\n", member.DiscordName, member.CharacterName, member.IsGM)
+				}
+			}
+			in.Context = append(in.Context, ContextNote{Path: "Frozen cast", Text: cast.String()})
 		}
 	}
 	if len(d.Review) > 0 {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFormatPromptRequests(t *testing.T) {
@@ -72,11 +73,8 @@ func TestFormatPromptRequests(t *testing.T) {
 					{"Snarky:", "Escalation."},
 					{"Snarky:", "Callback."},
 					{"Snarky:", "never borrow these lines or details in an output"},
-					{"Snarky:", "silently test the jokes as heard aloud"},
-					{"Snarky:", "2–3 genuinely funny, fact-anchored setups and payoffs across separate paragraphs"},
-					{"Snarky:", "Do not credit bare understatement, neutral combat laundry lists, stock asides or funny source quotes alone"},
-					{"Snarky:", "A straight summary with wry bookends fails the required voice (major, code voice)"},
-					{"Snarky:", "Locate flat passages and give precise actionable guidance"},
+					{"Snarky:", "Sustain fact-anchored setups and payoffs through the story"},
+					{"Snarky:", "For actual voice failures in review"},
 					{"Snarky:", "In targeted edits, replace those weak passages in place rather than adding a joke appendix"},
 					{"Dramatic:", "concrete previously-on opener"},
 					{"Limerick:", "normally 5 stanzas and 150–165 body words"},
@@ -109,25 +107,36 @@ func TestFormatPromptRequests(t *testing.T) {
 					}
 				}
 				prose := short && tc.style != "limerick"
-				for _, phrase := range []string{"190–210", "within 240", "Above 275", "2–4 paragraphs"} {
+				for _, phrase := range []string{"190–210", "one selective spoken arc", "2–4 short paragraphs"} {
 					if strings.Contains(system, phrase) != prose {
 						t.Errorf("incorrect prose guidance: %s", phrase)
 					}
 				}
+				restrained := prose || tc.kind == "full"
 				for _, check := range []struct {
 					phrase string
 					want   bool
 				}{
+					{"900–1100 narrative body words", tc.kind == "full" && calls == 1},
+					{"Compress sequences, not individual sentences.", tc.kind == "full" && calls == 1},
+					{"Keep the decision, reversal, and outcome.", tc.kind == "full" && calls == 1},
+					{"Preserve quiet roleplay and relationship changes", tc.kind == "full" && calls == 1},
 					{"45 words for the conflict, 95 for the turning point and key choice, and 60 for the outcome", prose && calls == 1},
 					{"single selective narrative", prose && calls == 1},
+					{"Credit who proposed the idea separately from who acted on it", restrained},
+					{"Give quiet stories, aftermath, recovery and the next actual choice room", restrained},
+					{"Slim incidental shopping", restrained},
+					{"2–3 genuinely funny", false},
+					{"Minor is ONLY for actual nonmaterial defects needing correction", restrained && calls > 2},
+					{"Minor is ONLY for actionable nonmaterial defects", !restrained && tc.style != "limerick" && calls > 2},
 					{"A missing fact is material only if without it listeners would misunderstand", prose && calls > 2},
 					{"Still correct actively wrong claims precisely", prose && calls > 2},
 					{"Do not demand equal spotlight, every attack or spell, every rescue, how each foe fell", prose && calls > 2},
 					{"name concrete expendable passages to cut or shorter replacements of roughly equivalent length", prose && calls > 2},
-					{"only if the draft is above 240 words or to make room for a legitimate fix", prose && calls == 2},
-					{"even if not separately flagged", prose && calls == 2},
-					{"silently plan the net change across all affected spans toward 200–240 words", prose && calls == 2},
-					{"Do not delete facts or payoffs merely for length", prose && calls == 2},
+					{"even if not separately flagged", restrained && calls == 2},
+					{"new claims, dangling pronouns, and false geographical or temporal links", restrained && calls == 2},
+					{"If there is no safe cut, make the essential correction anyway", restrained && calls == 2},
+					{"pair it with a concrete optional cut or economical substitution", restrained && calls > 2},
 				} {
 					if strings.Contains(system, check.phrase) != check.want || strings.Contains(data, check.phrase) {
 						t.Errorf("incorrect stage-specific prose guidance: %s", check.phrase)
@@ -139,10 +148,10 @@ func TestFormatPromptRequests(t *testing.T) {
 					}
 				}
 				measured := tc.kind != "full" && (calls > 2 || (calls == 2 && tc.kind != "teaser"))
-				if strings.Contains(system, "Estimated read-aloud time:") != (measured && tc.style != "limerick") || strings.Contains(system, "Advisory replacement budget:") != (calls == 2 && short && tc.style != "limerick") || strings.Contains(data, "Advisory replacement budget:") || strings.Contains(data, "Estimated read-aloud time:") {
+				if strings.Contains(system, "Estimated read-aloud time:") != (measured && tc.style != "limerick") || strings.Contains(system, "Advisory replacement budget:") != (calls == 2 && restrained) || strings.Contains(data, "Advisory replacement budget:") || strings.Contains(data, "Estimated read-aloud time:") {
 					t.Error("incorrect isolation of pacing measurements or replacement budget")
 				}
-				if strings.Contains(system, "Measured body word count:") != measured || strings.Contains(system, "Measured stanza count:") != (measured && tc.style == "limerick") || strings.Contains(system, "Measured paragraph count:") != (measured && tc.style != "limerick") || strings.Contains(data, "Measured") {
+				if strings.Contains(system, "Measured body word count:") != (measured || (tc.kind == "full" && calls == 2)) || strings.Contains(system, "Measured stanza count:") != (measured && tc.style == "limerick") || strings.Contains(system, "Measured paragraph count:") != (measured && tc.style != "limerick") || strings.Contains(data, "Measured") {
 					t.Error("incorrect measurement placement")
 				}
 				if measured {
@@ -245,7 +254,9 @@ func TestFormatPromptRequests(t *testing.T) {
 			v, corrected, err := m.review(ctx, input, candidate, err.Error())
 			version := ReviewPromptVersion
 			if tc.kind == "full" {
-				version += "-full-v1"
+				version += "-full-v2"
+			} else if short && tc.style != "limerick" {
+				version += "-prose-v1"
 			} else if tc.style == "limerick" {
 				version += "-limerick-v1"
 			}
@@ -328,18 +339,29 @@ func TestInitialAndTeaserWritesMayExceedGuidelines(t *testing.T) {
 	}
 }
 
+func TestTargetedCorrectionRespectsDeadline(t *testing.T) {
+	m := modelFixture(t, func(w http.ResponseWriter, req *http.Request) {
+		t.Error("expired correction reached the model")
+	})
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	input := reviewModelInput()
+	input.Previous = "The gate opened."
+	got, _, err := m.Write(ctx, input)
+	if got != "" || err == nil || !strings.Contains(err.Error(), "timeout:") {
+		t.Fatalf("expired correction became a candidate: %q, %v", got, err)
+	}
+}
+
 func TestAdvisoryReplacementBudget(t *testing.T) {
 	for _, tc := range []struct {
 		words, seconds  int
 		budget, example string
 	}{
-		{190, 95, "net headroom toward 240 (words): 50", "X + 50 back"},
-		{239, 120, "net headroom toward 240 (words): 1", "X + 1 back"},
-		{240, 120, "net headroom toward 240 (words): 0", "X + 0 back"},
-		{241, 121, "net reduction of 1 word toward 240", "replacement word count of X - 1,"},
-		{275, 138, "net reduction of 35 words", "replacement word count of X - 35,"},
-		{276, 138, "net reduction of 36 words", "replacement word count of X - 36,"},
-		{363, 182, "net reduction of 123 words", "replacement word count of X - 123,"},
+		{190, 95, "zero net growth", "at most X back"},
+		{210, 105, "zero net growth", "at most X back"},
+		{211, 106, "reduction of 1 toward 210 words", "X - 1 words back"},
+		{276, 138, "reduction of 66 toward 210 words", "X - 66 words back"},
 	} {
 		document := "# Excluded title\n\n" + strings.Repeat("word ", tc.words)
 		prompt := shortMeasurePrompt("snarky", document, true)
@@ -360,14 +382,31 @@ func TestTargetedCorrectionsMayExceedGuidelines(t *testing.T) {
 		{"variant", "snarky", strings.Repeat("word ", 274) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
 		{"variant", "dramatic", strings.Repeat("word ", 274) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
 		{"variant", "", strings.Repeat("word ", 274) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
-		{"full", "", strings.Repeat("word ", 1800) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
+		{"full", "", "# Ignored title\r\n\r\n## Ignored scene\r\n\r\n" + strings.Repeat("word ", 1800) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
 		{"cumulative", "", strings.Repeat("word ", 300) + "They fled.", "They fled.", "Mira held the gate while the others escaped."},
 		{"variant", "limerick", strings.Repeat(verse+"\n\n", 6) + strings.Replace(verse, "rather late.", "just in time.", 1), strings.Replace(verse, "rather late.", "just in time.", 1), longStanza},
 	} {
 		t.Run(tc.kind+"/"+tc.style, func(t *testing.T) {
 			patch, _ := json.Marshal(map[string]any{"edits": []map[string]string{{"before": tc.before, "after": tc.after}}})
 			calls := 0
-			m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) { calls++; modelResponse(w, string(patch)) })
+			m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				var request struct {
+					MaxTokens int `json:"max_tokens"`
+					Messages  []struct{ Content string }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) != 2 || request.MaxTokens != 1200 {
+					t.Error("invalid correction request or changed route budget", err)
+					return
+				}
+				if tc.kind == "full" {
+					prompt := request.Messages[0].Content
+					if !strings.Contains(prompt, "Measured body word count: 1802") || !strings.Contains(prompt, "reduction of 702 toward 1100 words") {
+						t.Error("full correction used the wrong prose count or budget")
+					}
+				}
+				modelResponse(w, string(patch))
+			})
 			m.MaxResponseBytes = 32768
 			in := DocumentInput{Kind: tc.kind, Style: tc.style, Title: "Synthetic", Backbone: "Mira held the gate while the others escaped.", Evidence: []Evidence{{}}, Previous: tc.original, Rewrite: 2}
 			if tc.kind == "cumulative" {

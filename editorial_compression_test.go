@@ -207,7 +207,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 					if in.Kind == "full" {
 						if in.Previous == "" {
 							calls = append(calls, "draft")
-							if len(in.SourceCues) != 0 || len(in.Dialogue) != 0 || len(in.Evidence) != 1 || len(in.Evidence[0].Facts) != 6 || strings.Contains(data, "scene_plan") || !strings.Contains(prompt, "900–1100 body words") {
+							if len(in.SourceCues) != 0 || len(in.Dialogue) != 0 || len(in.Evidence) != 1 || len(in.Evidence[0].Facts) != 6 || strings.Contains(data, "scene_plan") || !strings.Contains(prompt, "900–1100 narrative body words") {
 								t.Error("legacy full writer did not draft directly from all frozen facts")
 							}
 							modelResponse(w, tc.draft)

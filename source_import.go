@@ -180,16 +180,22 @@ func standardSourceSession(name string) bool {
 	return sourceSession.MatchString(name) && !sourceVariantName(name)
 }
 
-func sourceSessionNumber(name, role string) int {
-	if (role != "history" && role != "transcript") || !standardSourceSession(name) {
-		return 0
+func sourceSessionNumber(name, role string) (int, bool) {
+	if !playedRole(role) || sourceVariantName(name) {
+		return 0, false
 	}
 	match := sourceSession.FindStringSubmatch(name)
 	if match == nil {
-		return 0
+		return 0, false
 	}
 	n, _ := strconv.Atoi(match[1])
-	return n
+	return n, true
+}
+
+func legacyZeroTranscript(name string) bool {
+	n, numbered := sourceSessionNumber(name, "transcript")
+	title, suffix := strings.CutSuffix(strings.TrimPrefix(name, "0000 - "), ".notes-transcript.md")
+	return numbered && n == 0 && suffix && strings.TrimSpace(title) != "" && !historyNonPlayedTitle(title)
 }
 
 func sourceHistoryVariant(path, base string) bool {
@@ -203,7 +209,8 @@ func sourceHistoryVariant(path, base string) bool {
 
 func newSourceImport(path, role, description string) SourceImport {
 	name := filepath.Base(path)
-	return SourceImport{Name: name, Path: path, Role: role, Description: description, Number: sourceSessionNumber(name, role)}
+	number, _ := sourceSessionNumber(name, role)
+	return SourceImport{Name: name, Path: path, Role: role, Description: description, Number: number}
 }
 
 const maxSourceEntries = 20000

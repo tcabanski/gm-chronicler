@@ -60,6 +60,9 @@ type libraryHit struct {
 var libraryRoles = strings.Fields("adventure guide setting supplement adaptation ruling homebrew character hooks rules handout map method planning history transcript correction reference")
 
 func playedRole(role string) bool { return role == "history" || role == "transcript" }
+
+const libraryUnbounded = -1 // Catalog only; a run at session zero has no played predecessors.
+
 func libraryEligible(s librarySource, before int) bool {
 	if s.Retired || !slices.Contains([]string{"current", "previous", "reference"}, s.Scope) {
 		return false
@@ -68,7 +71,7 @@ func libraryEligible(s librarySource, before int) bool {
 		return false
 	}
 	if playedRole(s.Role) {
-		return s.Number > 0 && (before == 0 || s.Number < before)
+		return s.Number >= 0 && (before == libraryUnbounded || s.Number < before)
 	}
 	return s.Number == 0
 }
@@ -78,14 +81,14 @@ func libraryName(name string) bool {
 }
 
 func validateLibrarySource(s librarySource) error {
-	if !libraryName(s.Name) || !slices.Contains(libraryRoles, s.Role) || !slices.Contains([]string{"current", "previous", "future", "reference", "disabled"}, s.Scope) || s.Number < 0 || s.Number > 100000 || (!playedRole(s.Role) && s.Number != 0) || (s.Role == "transcript" && s.Number == 0) || len(s.Description) > 16384 || len(s.Restricted) > 16384 {
+	if !libraryName(s.Name) || !slices.Contains(libraryRoles, s.Role) || !slices.Contains([]string{"current", "previous", "future", "reference", "disabled"}, s.Scope) || s.Number < 0 || s.Number > 100000 || (!playedRole(s.Role) && s.Number != 0) || (s.Role == "transcript" && s.Number == 0 && !legacyZeroTranscript(s.Name)) || len(s.Description) > 16384 || len(s.Restricted) > 16384 {
 		return errors.New("Invalid source assignment")
 	}
 	if strings.EqualFold(s.Name, "Session Notes.md") && s.Role != "history" || strings.HasSuffix(strings.ToLower(s.Name), ".notes-transcript.md") && s.Role != "transcript" {
 		return errors.New("History filename requires its played role")
 	}
-	if n := sourceSessionNumber(s.Name, s.Role); n > 0 && s.Number != 0 && n != s.Number {
-		return errors.New("Filename and assigned session disagree")
+	if n, numbered := sourceSessionNumber(s.Name, s.Role); numbered && n != s.Number {
+		return errPlayedNumberMismatch
 	}
 	if !slices.Contains([]string{"", "modifies", "supplements", "supersedes", "converts", "continues", "references"}, s.Relation) || (s.Relation == "") != (s.Target == "") || (s.Target != "" && s.Target == s.ID) {
 		return errors.New("Invalid source relation")
@@ -196,6 +199,8 @@ func libraryIndex(tx *sql.Tx, digest, material string, raw []byte, parts []Sourc
 	return nil
 }
 
+var errNoPlayedHistory = errors.New("No played sessions found; use a numbered played heading or a numbered recap file")
+
 // History assignments retain the original file, but each index is restricted
 // to its own played session.
 func libraryParse(s librarySource, raw []byte) (map[int][]SourcePart, error) {
@@ -212,7 +217,14 @@ func libraryParse(s librarySource, raw []byte) (map[int][]SourcePart, error) {
 		if !slices.Contains([]string{".md", ".markdown", ".txt"}, strings.ToLower(filepath.Ext(s.Name))) {
 			return nil, errors.New("Played history must be a text file")
 		}
-		return splitHistory(s.Name, raw, s.Number)
+		number := s.Number
+		if _, numbered := sourceSessionNumber(s.Name, s.Role); number == 0 && !numbered {
+			number = unspecifiedHistory
+		}
+		return splitHistory(s.Name, raw, number)
+	}
+	if s.Role == "transcript" && s.Number == 0 {
+		return splitHistory(s.Name, raw, 0)
 	}
 	parts, e := indexMaterial(s.Name, raw)
 	return map[int][]SourcePart{s.Number: parts}, e
@@ -238,7 +250,7 @@ func libraryRefresh(tx *sql.Tx, campaign string, s librarySource, raw []byte) er
 		s.Role = old.Role
 		s.Number = old.Number
 		if s.Role == "history" {
-			s.Number = sourceSessionNumber(s.Name, s.Role)
+			s.Number, _ = sourceSessionNumber(s.Name, s.Role)
 		}
 	}
 	if found && unchanged {
@@ -252,8 +264,8 @@ func libraryRefresh(tx *sql.Tx, campaign string, s librarySource, raw []byte) er
 }
 
 func libraryStore(tx *sql.Tx, campaign string, s librarySource, raw []byte, parsed map[int][]SourcePart, replace bool) error {
-	if len(parsed) == 0 && (s.Path == "" || replace || s.Role != "history") {
-		return errors.New("No played sessions found")
+	if len(parsed) == 0 && (s.Path == "" || replace || !playedRole(s.Role)) {
+		return errNoPlayedHistory
 	}
 	if replace && (len(parsed) != 1 || parsed[s.Number] == nil) {
 		return errors.New("Replacement must preserve the assigned session")
@@ -267,7 +279,7 @@ func libraryStore(tx *sql.Tx, campaign string, s librarySource, raw []byte, pars
 			return e
 		}
 		if len(parsed) == 0 && !slices.ContainsFunc(current, func(old libraryEntry) bool { return old.Path == s.Path }) {
-			return errors.New("No played sessions found")
+			return errNoPlayedHistory
 		}
 		// Preserve removed sessions' policy for a later explicit refresh.
 		for _, old := range current {
@@ -288,11 +300,8 @@ func libraryStore(tx *sql.Tx, campaign string, s librarySource, raw []byte, pars
 	for _, n := range numbers {
 		entry := libraryEntry{librarySource: s, Digest: digest, Material: digest + ":material:" + strings.ToLower(filepath.Ext(s.Name))}
 		entry.Number = n
-		if s.Role == "history" {
-			if n <= 0 {
-				return errors.New("Invalid played session")
-			}
-			entry.Material = fmt.Sprintf("%s:history:%d", digest, n)
+		if s.Role == "history" || s.Role == "transcript" && n == 0 {
+			entry.Material = fmt.Sprintf("%s:%s:%d", digest, s.Role, n)
 		}
 		if !replace {
 			entry.ID = randomID()
@@ -339,13 +348,13 @@ func librarySuperseded(entries []libraryEntry, before int) map[string]bool {
 
 func libraryDiagnostics(entries []libraryEntry) ([]int, []string, int) {
 	seen := map[int]bool{}
-	superseded := librarySuperseded(entries, 0)
+	superseded := librarySuperseded(entries, libraryUnbounded)
 	byRole := map[string]libraryEntry{}
 	materials := map[string]libraryEntry{}
 	var conflicts []string
 	highest, duplicates := 0, 0
 	for _, s := range entries {
-		if !playedRole(s.Role) || !libraryEligible(s.librarySource, 0) || superseded[s.ID] {
+		if !playedRole(s.Role) || !libraryEligible(s.librarySource, libraryUnbounded) || superseded[s.ID] {
 			continue
 		}
 		seen[s.Number] = true

@@ -282,6 +282,10 @@ func publicationText(r Run, d Document) (string, error) {
 	return visibleHistory(text), err
 }
 
+func chronicleBootstrapHistory(aggregate string, current int) string {
+	return renderPriorPlayed(aggregate, current, true)
+}
+
 func chronicleInstructions(mode string) string {
 	switch mode {
 	case "continuation":
@@ -289,7 +293,7 @@ func chronicleInstructions(mode string) string {
 	case "initial":
 		return "First chronicle edition: there is no prior played history. Write only the new passage from the accepted full recap, the sole factual source. Do not invent an earlier history or add a second ending. Review only this passage."
 	case "bootstrap":
-		return "Explicit initial chronicle bootstrap: there is played history but no accepted chronicle text yet. The prior field is the played session aggregate, a regeneration seed ONLY for this initial edition. Condense that history and integrate the accepted full recap chronologically; the accepted full recap is the sole source of new facts. Never add prep, repeat endings or invent events. Review this initial edition against those accepted sources; continuation length targets do not apply."
+		return `Explicit initial chronicle bootstrap: this is the initial campaign-wide edition, not a recap titled for one session. The title is supplied separately; the edition body has no title or session headings. The numbered sections in prior are the only source of historical events, in session order; the accepted full recap is the sole source of new facts. Keep earlier play distinct from the current session. For a fresh draft, write a compact field chronicle in a vivid, observant, dryly affectionate voice, roughly one paragraph per session as a guide, not a quota. Use the session labels to keep the order straight; write connected prose, not a numbered session index. Carry forward decisive choices, their consequences and unresolved conflicts instead of reciting encounters. Name actors when needed; never merge distinct people or infer item custody, transfers, destinations or outcomes. Let voice come from diction and observed choices, not invented narrator experiences, lore or dialogue. Review historical claims against the corresponding prior section without citing current dialogue; review current claims against the accepted full recap. Never import prep or future events. Continuation length targets do not apply.`
 	default:
 		return "Legacy standalone campaign edition: synthesize the played session aggregate (prior, when available) and accepted full recap chronologically into a standalone historical summary, not just this session's events. Retain major earlier arcs and unresolved threads, updating only outcomes supported by the accepted full recap, the sole source of new facts. Avoid duplication and invented events. Review the whole edition against these accepted sources; continuation length targets do not apply."
 	}

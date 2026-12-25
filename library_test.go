@@ -618,6 +618,122 @@ func TestLibraryRediscoveryPolicy(t *testing.T) {
 	}
 }
 
+func TestLibrarySessionZero(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Synthetic")
+	base := "RPG/Campaigns/" + c.ObsidianFolder + "/"
+	aggregate := base + "Session Notes.md"
+	const zero = "# #0: Welcome\nLantern setup before summary.\n## Summary\nLantern gate opened.\n### GM Only\nLantern private plan.\n## Character Creation\nLantern setup notes.\n"
+	const later = "# #1: Arrival\n## Summary\nLantern current.\n# #2: Departure\nLantern later."
+	importPaths := func(paths ...string) *httptest.ResponseRecorder {
+		return localJSON(a, "/api/library/import", map[string]any{"campaign": c.ID, "paths": paths})
+	}
+	refresh := func(path, text string) {
+		t.Helper()
+		sourceFixture(t, a.cfg.Vault, path, text)
+		if w := importPaths(path); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	entries := func() []libraryEntry {
+		t.Helper()
+		got, err := libraryEntries(a.db, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	row := func(path string) librarySource {
+		t.Helper()
+		for _, s := range entries() {
+			if s.Path == path && s.Number == 0 {
+				return s.librarySource
+			}
+		}
+		t.Fatal("missing zero row")
+		return librarySource{}
+	}
+	research := func(number int, want ...string) {
+		t.Helper()
+		r := Run{CampaignID: c.ID, Standalone: true, Number: number}
+		d := RunData{Settings: c.settings()}
+		if err := a.freezeResearch(r, &d); err != nil {
+			t.Fatal(err)
+		}
+		notes, err := a.researchNotes(r, d, []string{"Lantern"})
+		var texts []string
+		for _, n := range notes {
+			texts = append(texts, n.Text)
+		}
+		slices.Sort(texts)
+		slices.Sort(want)
+		if err != nil || !slices.Equal(texts, want) {
+			t.Fatalf("session %d: got %q, want %q (%v)", number, texts, want, err)
+		}
+	}
+	refresh(aggregate, zero+later)
+	original := row(aggregate)
+	refresh(aggregate, zero+later)
+	if original.Role != "history" || original.Scope != "previous" || original.Parts != 1 || row(aggregate) != original || len(entries()) != 3 {
+		t.Fatal("session zero missing, misclassified, or duplicated on reimport")
+	}
+	if w := localRequest(a, "GET", "/api/library?campaign="+c.ID+"&q=Lantern", nil, "", a.csrf); w.Code != 200 || !strings.Contains(w.Body.String(), "Lantern gate opened.") || !strings.Contains(w.Body.String(), "Lantern later.") || strings.Contains(w.Body.String(), "Lantern setup") {
+		t.Fatal("wrong catalog search", w.Code, w.Body.String())
+	}
+	research(0)
+	research(1, "Lantern gate opened.")
+	research(2, "Lantern gate opened.", "Lantern current.")
+	for _, scope := range []string{"disabled", "future"} {
+		s := row(aggregate)
+		s.Scope = scope
+		body, _ := json.Marshal(map[string]any{"campaign": c.ID, "source": s})
+		if w := localRequest(a, "PUT", "/api/library", bytes.NewReader(body), "application/json", a.csrf); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		research(1)
+	}
+	refresh(aggregate, later)
+	retired := row(aggregate)
+	if retired.ID != original.ID || !retired.Retired || retired.Scope != "future" {
+		t.Fatal("zero row was not retired with its policy intact", retired)
+	}
+	retired.Scope = "previous"
+	if libraryEligible(retired, 1) {
+		t.Fatal("retired zero is still eligible")
+	}
+	refresh(aggregate, strings.Replace(zero, "gate opened", "gate shut", 1)+later)
+	if s := row(aggregate); s.ID != original.ID || s.Retired || s.Scope != "future" || len(entries()) != 3 {
+		t.Fatal("refreshed zero row did not retain its identity and policy", s)
+	}
+	research(1)
+
+	standalone := base + "Session Notes/0000 - Welcome.md"
+	transcript := base + "Transcripts/0000 - Welcome.notes-transcript.md"
+	refresh(standalone, "# Welcome\n## Summary\nLantern standalone.\n## Setup\nLantern setup.")
+	refresh(transcript, "# Transcript\nLantern recording.\n## GM Notes\nLantern private plan.")
+	refresh(transcript, "# Transcript\nLantern recording.\n## GM Notes\nLantern private plan.")
+	if row(standalone).Role != "history" || row(transcript).Role != "transcript" || len(entries()) != 5 {
+		t.Fatal("wrong standalone assignments")
+	}
+	research(0)
+	research(1, "Lantern recording.", "Lantern standalone.")
+
+	unknown := base + "Unnumbered.md"
+	sourceFixture(t, a.cfg.Vault, base+"Sources.md", "## History\n- [[Unnumbered]]\n")
+	sourceFixture(t, a.cfg.Vault, unknown, "# Welcome\n## Summary\nLantern unnumbered.")
+	if w := importPaths(unknown); w.Code != 400 || !strings.Contains(w.Body.String(), "No played sessions found") || strings.Contains(w.Body.String(), "Unnumbered") {
+		t.Fatal("wrong unnumbered diagnostic", w.Code, w.Body.String())
+	}
+	wrong := base + "Session Notes/0000 - Mismatch.md"
+	sourceFixture(t, a.cfg.Vault, wrong, "# #1: Synthetic name\nLantern mismatch.")
+	if w := importPaths(wrong); w.Code != 400 || !strings.Contains(w.Body.String(), "disagrees") || strings.Contains(w.Body.String(), "Synthetic name") || strings.Contains(w.Body.String(), "Mismatch.md") {
+		t.Fatal("wrong mismatch diagnostic", w.Code, w.Body.String())
+	}
+	if len(entries()) != 5 {
+		t.Fatal("rejected import stored an assignment")
+	}
+}
+
 func TestLibraryFreezeOnlyAssignedControls(t *testing.T) {
 	a := privateTestApp(t)
 	c := libraryTestCampaign(t, a, "Synthetic")
