@@ -1150,9 +1150,12 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 	prompt += "\n" + formatPrompt(kind, input.ChronicleMode)
 	if input.Kind == "full" {
 		prompt += "\n" + fullReviewDetailPrompt
-		version += "-full-v2"
+		version += "-full-v3"
 	} else {
 		prompt += shortMeasurePrompt(kind, document, false)
+		if input.Kind == "teaser" {
+			version += "-teaser-v1"
+		}
 	}
 	if input.whole {
 		if len(input.SourceCues) == 0 {

@@ -34,6 +34,17 @@ func TestFormatPromptRequests(t *testing.T) {
 				candidate = strings.Replace(input.Previous, "Waited", "Stayed", 1)
 			}
 			short := tc.kind == "variant"
+			version := ReviewPromptVersion
+			switch {
+			case tc.kind == "full":
+				version += "-full-v3"
+			case tc.kind == "teaser":
+				version += "-teaser-v1"
+			case tc.style == "limerick":
+				version += "-limerick-v1"
+			case short:
+				version += "-prose-v1"
+			}
 			calls := 0
 			var firstReviewData string
 			m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -118,6 +129,17 @@ func TestFormatPromptRequests(t *testing.T) {
 					want   bool
 				}{
 					{"900–1100 narrative body words", tc.kind == "full" && calls == 1},
+					{"Silently budget roughly 1000 words", tc.kind == "full" && calls == 1},
+					{"150 for setup, 650 across key scenes, 200 for aftermath", tc.kind == "full" && calls == 1},
+					{"not every ledger fact", tc.kind == "full" && calls == 1},
+					{"last confirmed player-visible state against the final verified facts", tc.kind == "full"},
+					{"time to rest or heal from actual recovery", tc.kind == "full"},
+					{"proposed from completed exchanges", tc.kind == "full"},
+					{"examination from identification", tc.kind == "full"},
+					{"unresolved choice or pause", tc.kind == "full"},
+					{"Flag only material end-state omissions or inaccuracies", tc.kind == "full" && calls > 2},
+					{"Do not present actions already completed in the accepted full recap as ongoing or pending", tc.kind == "teaser"},
+					{"Omit rather than invent; no new events or required coverage", tc.kind == "teaser"},
 					{"Compress sequences, not individual sentences.", tc.kind == "full" && calls == 1},
 					{"Keep the decision, reversal, and outcome.", tc.kind == "full" && calls == 1},
 					{"Preserve quiet roleplay and relationship changes", tc.kind == "full" && calls == 1},
@@ -208,7 +230,11 @@ func TestFormatPromptRequests(t *testing.T) {
 					}
 					return
 				}
-				if req.Model != "reviewer" || req.ResponseFormat["type"] != "json_object" || !strings.Contains(system, ReviewPromptVersion) || strings.Contains(system, editPrompt) {
+				wantVersion := version
+				if calls > 3 {
+					wantVersion += "-corrected"
+				}
+				if req.Model != "reviewer" || req.ResponseFormat["type"] != "json_object" || !strings.HasPrefix(system, wantVersion+"\n") || strings.Contains(system, editPrompt) {
 					t.Error("incorrect independent reviewer contract")
 				}
 				for _, phrase := range []string{"material loss of an essential beat", "Do not downgrade factual or safety problems", "privacy, spoiler, boundary, safety, personal_info, secret", "exact non-recap cue quotes", "Clean requires no findings", "Minor is ONLY"} {
@@ -252,14 +278,6 @@ func TestFormatPromptRequests(t *testing.T) {
 				t.Fatalf("expected citation rejection: %v", err)
 			}
 			v, corrected, err := m.review(ctx, input, candidate, err.Error())
-			version := ReviewPromptVersion
-			if tc.kind == "full" {
-				version += "-full-v2"
-			} else if short && tc.style != "limerick" {
-				version += "-prose-v1"
-			} else if tc.style == "limerick" {
-				version += "-limerick-v1"
-			}
 			if err != nil || calls != 4 || receipt.PromptVersion != version || corrected.PromptVersion != version+"-corrected" || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" {
 				t.Fatalf("review altered or correction failed: %+v, %v", v, err)
 			}
