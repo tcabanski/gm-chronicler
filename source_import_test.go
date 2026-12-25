@@ -35,6 +35,7 @@ func TestGatherSourcesScopedMetadata(t *testing.T) {
 ## History
 - [[Session Notes/0004 - Arrival]]
 - [[Session Notes/0005 - Prep]]
+## Planning
 - [[0004 - Root teaser]]
 ## References
 - [[RPG/Campaigns/Other/Record]]
@@ -46,7 +47,7 @@ func TestGatherSourcesScopedMetadata(t *testing.T) {
 - [[Materials/Unlinked]]
 `)
 	for _, name := range []string{
-		"RPG/Library/0003 - Voyage.pdf", importBase + "Materials/Travel guide.md", importBase + "Materials/Version.md", importBase + "Materials/Letter.png", importBase + "Session Notes.md", importBase + "Session Notes/0000 - Beginning.md", importBase + "Session Notes/0004 - Arrival.md", importBase + "Transcripts/0004 - Arrival.notes-transcript.md", importBase + "Session Notes/0005 - Prep.md", importBase + "Session Notes/0004 - Arrival backup.md", importBase + "Session Notes/0004 - Arrival teaser.md", importBase + "0004 - Root teaser.md", importBase + "Session Notes/notes.md", importBase + "Session Notes/Nested/0008 - Future.md", importBase + "Transcripts/0006 - Short.md", importBase + "Transcripts/0009 - Prep.notes-transcript.md", importBase + "Materials/Unlinked.md", "RPG/Campaigns/Other/Record.md", "RPG/Private/Secret.md", "Personal/Version.md",
+		"RPG/Library/0003 - Voyage.pdf", importBase + "Materials/Travel guide.md", importBase + "Materials/Version.md", importBase + "Materials/Letter.png", importBase + "Session Notes.md", importBase + "Session Notes/0000 - Beginning.md", importBase + "Session Notes/0004 - Arrival.md", importBase + "Transcripts/0004 - Arrival.notes-transcript.md", importBase + "Session Notes/0005 - Prep.md", importBase + "Session Notes/0004 - Arrival backup.md", importBase + "Session Notes/0004 - Arrival - Draft.md", importBase + "0004 - Root teaser.md", importBase + "Session Notes/notes.md", importBase + "Session Notes/Nested/0008 - Future.md", importBase + "Transcripts/0006 - Short.md", importBase + "Transcripts/0009 - Prep.notes-transcript.md", importBase + "Materials/Unlinked.md", "RPG/Campaigns/Other/Record.md", "RPG/Private/Secret.md", "Personal/Version.md",
 	} {
 		sourceFixture(t, vault, name, "[[Unlinked]]")
 	}
@@ -58,7 +59,7 @@ func TestGatherSourcesScopedMetadata(t *testing.T) {
 		role   string
 		number int
 	}{
-		"RPG/Library/0003 - Voyage.pdf": {"adventure", 0}, importBase + "Materials/Travel guide.md": {"guide", 0}, importBase + "Materials/Version.md": {"adaptation", 0}, importBase + "Materials/Letter.png": {"handout", 0}, importBase + "Session Notes.md": {"history", 0}, importBase + "Session Notes/0000 - Beginning.md": {"history", 0}, importBase + "Session Notes/0004 - Arrival.md": {"history", 4}, importBase + "Transcripts/0004 - Arrival.notes-transcript.md": {"transcript", 4},
+		"RPG/Library/0003 - Voyage.pdf": {"adventure", 0}, importBase + "Materials/Travel guide.md": {"guide", 0}, importBase + "Materials/Version.md": {"adaptation", 0}, importBase + "Materials/Letter.png": {"handout", 0}, importBase + "Session Notes.md": {"history", 0}, importBase + "Session Notes/0000 - Beginning.md": {"history", 0}, importBase + "Session Notes/0004 - Arrival.md": {"history", 4}, importBase + "Transcripts/0004 - Arrival.notes-transcript.md": {"transcript", 4}, importBase + "0004 - Root teaser.md": {"planning", 0},
 	}
 	for _, item := range items {
 		w, ok := want[item.Path]
@@ -76,6 +77,76 @@ func TestGatherSourcesScopedMetadata(t *testing.T) {
 		}
 	}
 	if len(want) > 0 {
+		t.Fatal("missing sources", want)
+	}
+}
+
+func TestGatherSourcesNumberedTitleBoundaries(t *testing.T) {
+	vault := t.TempDir()
+	const transcript = "Transcripts/0062 - A Secret Between Friends.notes-transcript.md"
+	const recap = "Session Notes/0085 - Private Audience.md"
+	const planned = "Session Notes/0093 - Clocktower.md"
+	const hidden = "Session Notes/0094 - Observatory.md"
+	const ordinary = "Materials/The Secret Garden.md"
+	const backup = "Backups/Journal.md"
+	sourceFixture(t, vault, importBase+"Sources.md", "- [["+ordinary+"]]\n- [["+backup+"]]\n## History\n- [["+planned+"]] role: planning\n- [["+recap+"]]\n## Private\n- [["+hidden+"]]\n")
+	for _, name := range []string{transcript, recap, planned, hidden, ordinary, backup,
+		"Transcripts/0062 - Private Notes.notes-transcript.md", "Session Notes/0085 - Planning.md",
+		"Session Notes/0085 - Passage - private.md", "Session Notes/0085 - Passage copy.md",
+		"Private/0085 - Passage.md"} {
+		sourceFixture(t, vault, importBase+name, "Not material for discovery.")
+	}
+	got, err := gatherSources(vault, "Synthetic")
+	if err != nil || len(got) != 3 || got[0].Path != importBase+ordinary || got[0].Role != "reference" ||
+		got[1].Path != importBase+recap || got[1].Role != "history" ||
+		got[2].Path != importBase+transcript || got[2].Role != "transcript" {
+		t.Fatalf("wrong discovery: %v (%v)", got, err)
+	}
+}
+
+func TestGatherSourcesDeclaredRolesAndCollisions(t *testing.T) {
+	vault := t.TempDir()
+	sourceFixture(t, vault, importBase+"Sources.md", `# Index
+- [[Material/Errata.md|Corrections]]
+- [Entry](Material/Treaty.md) — role: ruling
+- [[Material/Plan.md]] — proposed rulings
+
+## Corrections
+- [[Material/Ledger.md]]
+### Unclassified shelf
+- [[Material/Index.md]]
+- [[Material/Blank.md]] — role: unknown
+
+Private
+-------
+- [[Material/Unlinked.md]]
+
+## History
+- [[Session Notes/0071 - Assembly.md]]
+`)
+	want := map[string]string{
+		"Material/Errata.md": "reference", "Material/Treaty.md": "ruling", "Material/Plan.md": "reference",
+		"Material/Ledger.md": "correction", "Material/Index.md": "reference", "Material/Blank.md": "reference",
+		"Session Notes/0072 - Draft at Noon.md": "history",
+	}
+	for path := range want {
+		sourceFixture(t, vault, importBase+path, "Synthetic.")
+	}
+	for _, path := range []string{"Material/Unlinked.md", "Session Notes/0071 - Assembly.md", "Session Notes/0071 - Remarks.md"} {
+		sourceFixture(t, vault, importBase+path, "Unclassified.")
+	}
+	got, err := gatherSources(vault, "Synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range got {
+		path := strings.TrimPrefix(item.Path, importBase)
+		if want[path] != item.Role {
+			t.Fatalf("unexpected classification: %+v", item)
+		}
+		delete(want, path)
+	}
+	if len(want) != 0 {
 		t.Fatal("missing sources", want)
 	}
 }
@@ -198,7 +269,7 @@ func TestGatherSourcesSharedBooksAndRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		books + "Voyage.pdf": "adventure", books + "Campaign Summary.md": "adventure",
+		books + "Voyage.pdf": "reference", books + "Campaign Summary.md": "reference",
 		books + "Adventure Notes.md": "reference", "RPG/RPG Books/System/Reference/Book Errata Notes.md": "reference", importBase + "Correction discussion.md": "reference",
 		importBase + "Campaign Recap.md": "reference", importBase + "Materials/Confirmed.md": "correction",
 		importBase + "Transcripts/0042 - The Old Plan.notes-transcript.md": "transcript",
@@ -302,7 +373,7 @@ func TestGatherSourcesMissingIndexAndLimit(t *testing.T) {
 	if _, err := gatherSources(vault, "../Other"); err == nil {
 		t.Fatal("unsafe folder accepted")
 	}
-	prep := importBase + "Session Notes/0002 - Prep.md"
+	prep := importBase + "Session Notes/0002 - Recap (draft).md"
 	sourceFixture(t, vault, prep, "future")
 	if _, err := loadSourceImport(vault, SourceImport{filepath.Base(prep), prep, "", "history", 2}); err == nil {
 		t.Fatal("history variant loaded")

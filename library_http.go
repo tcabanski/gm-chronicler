@@ -362,8 +362,8 @@ func (a *App) libraryUpload(w http.ResponseWriter, r *http.Request) {
 			problem(w, 400, "Historical original is read-only")
 			return
 		}
-		if old.Role != s.Role && (playedRole(old.Role) || playedRole(s.Role)) || old.Number != s.Number {
-			problem(w, 400, "Replacement must preserve played session and role")
+		if old.Role != s.Role && (playedRole(old.Role) || playedRole(s.Role)) || old.Number != s.Number || scopedTranscript(old.librarySource) && !scopedTranscript(s) {
+			problem(w, 400, "Replacement must preserve played session, role, and transcript scoping")
 			return
 		}
 		s.Path = old.Path
@@ -374,7 +374,7 @@ func (a *App) libraryUpload(w http.ResponseWriter, r *http.Request) {
 			s.Relation = old.Relation
 			s.Target = old.Target
 		}
-		if old.Digest == digest && strings.EqualFold(filepath.Ext(old.Name), filepath.Ext(s.Name)) {
+		if old.Digest == digest && old.Material == libraryMaterial(digest, s) && strings.EqualFold(filepath.Ext(old.Name), filepath.Ext(s.Name)) {
 			s.Parts = old.Parts
 			s.Retired = old.Retired
 			if s == old.librarySource {

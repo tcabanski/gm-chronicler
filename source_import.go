@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,53 +24,27 @@ type SourceImport struct {
 }
 
 var (
-	sourceLinks     = regexp.MustCompile(`!?\[\[([^\]\n]+)\]\]|!?\[([^\]\n]+)\]\((<[^>\n]+>(?:\s+["'][^\n]*?["'])?|(?:[^()\n]|\([^()\n]*\))+)\)`)
-	sourceSession   = regexp.MustCompile(`^(\d{4}) - .+\.md$`)
-	sourceVariant   = regexp.MustCompile(`(?i)(^|[^a-z0-9])(backups?|bak|copy|draft|prep|preparation|planning|outline|future|upcoming|template|variants?|alternate|alternative|teaser|snarky|dramatic|limericks?)([^a-z0-9]|$)`)
-	sourcePrivate   = regexp.MustCompile(`(?i)(^|[^a-z0-9])(private|personal|secret|secrets|credentials|passwords|backup|backups|bak|trash)([^a-z0-9]|$)`)
-	sourceRoleWords = []struct {
-		role  string
-		words *regexp.Regexp
-	}{
-		{"adaptation", regexp.MustCompile(`\b(adaptations?|adapted)\b`)},
-		{"ruling", regexp.MustCompile(`\brulings?\b`)},
-		{"homebrew", regexp.MustCompile(`\b(homebrew|house rules?)\b`)},
-		{"guide", regexp.MustCompile(`\bguides?\b`)},
-		{"adventure", regexp.MustCompile(`\b(adventures?|modules?|campaign book)\b`)},
-		{"setting", regexp.MustCompile(`\b(settings?|world-building|worldbuilding|gazetteers?|lore)\b`)},
-		{"supplement", regexp.MustCompile(`\bsupplements?\b`)},
-		{"character", regexp.MustCompile(`\b(characters?|cast|npcs?)\b`)},
-		{"hooks", regexp.MustCompile(`\bhooks?\b`)},
-		{"rules", regexp.MustCompile(`\b(rules?|rulebooks?|mechanics)\b`)},
-		{"handout", regexp.MustCompile(`\bhandouts?\b`)},
-		{"map", regexp.MustCompile(`\bmaps?\b`)},
-		{"method", regexp.MustCompile(`\b(methods?|methodology|techniques?)\b`)},
-		{"planning", regexp.MustCompile(`\b(plans?|planning|prep|preparation|outlines?)\b`)},
-		{"reference", regexp.MustCompile(`\breferences?\b`)},
-	}
+	sourceLinks    = regexp.MustCompile(`!?\[\[([^\]\n]+)\]\]|!?\[([^\]\n]+)\]\((<[^>\n]+>(?:\s+["'][^\n]*?["'])?|(?:[^()\n]|\([^()\n]*\))+)\)`)
+	sourceNumbered = regexp.MustCompile(`^(\d{4}) - (.*)$`)
 )
 
-func sourceRole(text string) string {
-	text = strings.ToLower(text)
-	for _, r := range sourceRoleWords {
-		if r.words.MatchString(text) {
-			return r.role
-		}
-	}
-	return ""
-}
+const transcriptSuffix = ".notes-transcript.md"
 
-// Privileged roles require an explicit label/heading, not a word in an arbitrary title.
+// Role labels are declarations, not words to extract from link titles or prose.
 func declaredSourceRole(text string) string {
-	switch strings.ToLower(strings.TrimSpace(text)) {
-	case "history", "played history", "session notes", "campaign history":
+	label := strings.ToLower(strings.TrimSpace(text))
+	switch label {
+	case "played history", "session notes", "campaign history":
 		return "history"
-	case "transcript", "transcripts", "session transcripts":
+	case "session transcripts":
 		return "transcript"
-	case "correction", "corrections", "errata", "mandatory corrections", "mandatory correction":
+	case "errata", "mandatory corrections", "mandatory correction":
 		return "correction"
-	case "campaign book":
-		return "adventure"
+	}
+	for _, role := range libraryRoles {
+		if label == role || role != "history" && !strings.HasSuffix(role, "s") && label == role+"s" {
+			return role
+		}
 	}
 	return ""
 }
@@ -87,12 +62,21 @@ func sourceScoped(path, base string) bool {
 	if strings.EqualFold(parts[1], "Campaigns") && (parts[1] != "Campaigns" || len(parts) < 4 || (base != "" && !strings.HasPrefix(path, base+"/"))) {
 		return false
 	}
-	for _, part := range parts {
-		if strings.HasPrefix(part, ".") || sourcePrivate.MatchString(part) || strings.HasSuffix(part, "~") {
+	for _, part := range parts[:len(parts)-1] {
+		if protectedSourcePathPart(part) {
 			return false
 		}
 	}
-	return true
+	name := parts[len(parts)-1]
+	return !strings.HasPrefix(name, ".") && !strings.HasSuffix(name, "~") && !protectedSourceLabel(sourceFileTitle(name))
+}
+
+func protectedSourcePathPart(part string) bool {
+	return strings.HasPrefix(part, ".") || strings.HasSuffix(part, "~") || protectedSourceLabel(part)
+}
+
+func protectedSourceLabel(label string) bool {
+	return privateHistoryTitle(label) || backupFileTrailer(label)
 }
 
 func sourceImportRoot(vault string) (*os.Root, error) {
@@ -141,15 +125,18 @@ func sourceImportFile(root *os.Root, path string, read bool) ([]byte, error) {
 }
 
 func loadSourceImport(vault string, item SourceImport) ([]byte, error) {
-	if !sourceScoped(item.Path, "") || item.Name != filepath.Base(item.Path) || !supportedMaterial(item.Name) || ((item.Role == "history" || item.Role == "transcript") && sourceVariantName(item.Name)) {
+	if !sourceScoped(item.Path, "") || item.Name != filepath.Base(item.Path) || !supportedMaterial(item.Name) || playedRole(item.Role) && excludedSourceTitle(item.Name) {
 		return nil, errors.New("invalid source selection")
+	}
+	if n, ok := sourceSessionNumber(item.Name, item.Role); ok && n != item.Number {
+		return nil, errPlayedNumberMismatch
 	}
 	// ponytail: metadata does not carry a campaign ID. The caller selects from
 	// gatherSources; here enforce canonical RPG paths and reserved history folders.
 	parts := strings.Split(item.Path, "/")
 	if parts[1] == "Campaigns" {
 		for i := 3; i < len(parts)-1; i++ {
-			if sourceHistoryVariant(item.Path, strings.Join(parts[:i], "/")) {
+			if invalidStandardHistoryPath(item.Path, strings.Join(parts[:i], "/")) {
 				return nil, errors.New("invalid history source selection")
 			}
 		}
@@ -162,49 +149,67 @@ func loadSourceImport(vault string, item SourceImport) ([]byte, error) {
 	return sourceImportFile(root, item.Path, true)
 }
 
-func sourceVariantName(name string) bool {
-	if sourceVariant.MatchString(name) {
-		return true
-	}
-	// Old and Plan can be ordinary title words; reject explicit status labels.
-	title := strings.TrimSuffix(strings.TrimSuffix(name, ".md"), ".notes-transcript")
-	for _, segment := range historyTitleBoundary.Split(title, -1) {
-		if strings.EqualFold(strings.TrimSpace(segment), "old") || strings.EqualFold(strings.TrimSpace(segment), "plan") {
-			return true
-		}
-	}
-	return false
-}
-
-func standardSourceSession(name string) bool {
-	return sourceSession.MatchString(name) && !sourceVariantName(name)
-}
-
 func sourceSessionNumber(name, role string) (int, bool) {
-	if !playedRole(role) || sourceVariantName(name) {
+	if !playedRole(role) || !strings.HasSuffix(name, ".md") {
 		return 0, false
 	}
-	match := sourceSession.FindStringSubmatch(name)
-	if match == nil {
+	match := sourceNumbered.FindStringSubmatch(sourceFileStem(name))
+	if match == nil || strings.TrimSpace(match[2]) == "" {
 		return 0, false
 	}
 	n, _ := strconv.Atoi(match[1])
 	return n, true
 }
 
-func legacyZeroTranscript(name string) bool {
-	n, numbered := sourceSessionNumber(name, "transcript")
-	title, suffix := strings.CutSuffix(strings.TrimPrefix(name, "0000 - "), ".notes-transcript.md")
-	return numbered && n == 0 && suffix && strings.TrimSpace(title) != "" && !historyNonPlayedTitle(title)
+func scopedTranscript(s librarySource) bool {
+	return s.Role == "transcript" && strings.HasSuffix(strings.ToLower(s.Name), transcriptSuffix)
 }
 
-func sourceHistoryVariant(path, base string) bool {
+func transcriptFileNumber(name string) (int, bool) {
+	n, numbered := sourceSessionNumber(name, "transcript")
+	return n, numbered && strings.HasSuffix(name, transcriptSuffix)
+}
+
+func legacyZeroTranscript(name string) bool {
+	n, numbered := transcriptFileNumber(name)
+	return numbered && n == 0 && !excludedSourceTitle(name)
+}
+
+func sourceFileStem(name string) string {
+	if supportedMaterial(name) {
+		name = strings.TrimSuffix(name, filepath.Ext(name))
+	}
+	return strings.TrimSuffix(name, ".notes-transcript")
+}
+
+func sourceFileTitle(name string) string {
+	stem := sourceFileStem(name)
+	if m := sourceNumbered.FindStringSubmatch(stem); m != nil {
+		return m[2]
+	}
+	return stem
+}
+
+// Legacy backup trailers are reserved filename metadata.
+func backupFileTrailer(title string) bool {
+	title = strings.ToLower(strings.TrimSpace(title))
+	i := strings.LastIndexByte(title, ' ')
+	return i >= 0 && slices.Contains([]string{"backup", "backups", "bak", "copy"}, title[i+1:])
+}
+
+func excludedSourceTitle(name string) bool {
+	title := sourceFileTitle(name)
+	return protectedSourceLabel(title) || excludedHistoryTitle(title)
+}
+
+func invalidStandardHistoryPath(path, base string) bool {
 	rel := strings.TrimPrefix(path, base+"/")
 	if !strings.HasPrefix(rel, "Session Notes/") && !strings.HasPrefix(rel, "Transcripts/") {
 		return false
 	}
 	name := filepath.Base(path)
-	return filepath.Dir(rel) != "Session Notes" && filepath.Dir(rel) != "Transcripts" || !standardSourceSession(name) || strings.HasPrefix(rel, "Transcripts/") != strings.HasSuffix(name, ".notes-transcript.md")
+	_, numbered := sourceSessionNumber(name, "history")
+	return filepath.Dir(rel) != "Session Notes" && filepath.Dir(rel) != "Transcripts" || !numbered || excludedSourceTitle(name) || strings.HasPrefix(rel, "Transcripts/") != strings.HasSuffix(name, transcriptSuffix)
 }
 
 func newSourceImport(path, role, description string) SourceImport {
@@ -260,6 +265,9 @@ func localSourcePaths(root *os.Root, base string) ([]string, error) {
 				continue
 			}
 			if entry.IsDir() {
+				if protectedSourcePathPart(entry.Name()) {
+					continue
+				}
 				if err := walk(path, depth+1); err != nil {
 					return err
 				}
@@ -317,6 +325,7 @@ func gatherSources(vault, folder string) ([]SourceImport, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	quarantined := make(map[string]bool)
 	for _, dir := range []string{"Session Notes", "Transcripts"} {
 		parent, _, err := releaseParent(campaign, filepath.Join(dir, "placeholder"), false)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -330,20 +339,31 @@ func gatherSources(vault, folder string) ([]SourceImport, error) {
 		if err != nil {
 			return nil, err
 		}
+		var candidates []SourceImport
+		counts := make(map[int]int)
 		for _, entry := range entries {
 			name := entry.Name()
 			role := "history"
-			if strings.HasSuffix(name, ".notes-transcript.md") {
+			if strings.HasSuffix(name, transcriptSuffix) {
 				role = "transcript"
 			}
 			path := filepath.Join(base, dir, name)
-			if (dir == "Transcripts") != (role == "transcript") || !standardSourceSession(name) || !sourceScoped(path, base) {
+			if invalidStandardHistoryPath(path, base) || !sourceScoped(path, base) {
 				continue
 			}
 			if !entry.Type().IsRegular() {
 				return nil, fmt.Errorf("unsafe history source %q", path)
 			}
-			add(newSourceImport(path, role, ""))
+			item := newSourceImport(path, role, "")
+			counts[item.Number]++
+			candidates = append(candidates, item)
+		}
+		for _, item := range candidates {
+			if counts[item.Number] != 1 {
+				quarantined[item.Path] = true // No authority to pick among competing files.
+				continue
+			}
+			add(item)
 		}
 	}
 	index := filepath.Join(base, "Sources.md")
@@ -372,12 +392,14 @@ func gatherSources(vault, folder string) ([]SourceImport, error) {
 		return local, err
 	}
 	fragments := map[int][]string{}
-	var headings [6]string
-	var privateHeadings [6]bool
+	blocked := make(map[string]bool)
+	section := ""
+	var privateHeadings, planningHeadings [6]bool
 	fence, comment := "", ""
 	front, first := false, true
 	remainingLinks := 2000
-	for _, line := range strings.Split(text, "\n") {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
 		line = strings.TrimSpace(line)
 		if first && line != "" {
 			first, front = false, line == "---"
@@ -389,67 +411,50 @@ func gatherSources(vault, folder string) ([]SourceImport, error) {
 			front = line != "---" && line != "..."
 			continue
 		}
-		if comment != "" {
-			if _, rest, ok := strings.Cut(line, comment); ok {
-				line, comment = rest, ""
-			} else {
-				continue
-			}
-		}
-		for _, pair := range [][2]string{{"<!--", "-->"}, {"%%", "%%"}} {
-			for {
-				before, rest, ok := strings.Cut(line, pair[0])
-				if !ok {
-					break
-				}
-				_, rest, ok = strings.Cut(rest, pair[1])
-				if !ok {
-					line, comment = before, pair[1]
-					break
-				}
-				line = before + rest
-			}
-		}
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
-			if fence == "" {
-				fence = line[:3]
-			} else if strings.HasPrefix(line, fence) {
+		if fence != "" {
+			if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
 				fence = ""
 			}
 			continue
 		}
-		if fence != "" {
+		if comment == "" && (strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~")) {
+			fence = line[:len(line)-len(strings.TrimLeft(line, line[:1]))]
 			continue
 		}
-		if level := len(line) - len(strings.TrimLeft(line, "#")); level > 0 && level <= 6 && len(line) > level && line[level] == ' ' {
-			headings[level-1] = declaredSourceRole(line[level:])
-			if headings[level-1] == "" {
-				headings[level-1] = sourceRole(line[level:])
+		visible := strings.TrimSpace(materialVisibleLine(line, &comment))
+		level, label := 0, ""
+		if h := historyHeading.FindStringSubmatch(visible); h != nil {
+			level, label = len(h[1]), materialClosingHashes.ReplaceAllString(h[2], "")
+		} else if visible != "" && i+1 < len(lines) && materialSetext.MatchString(lines[i+1]) {
+			level, label = 2, visible
+			if strings.HasPrefix(strings.TrimSpace(lines[i+1]), "=") {
+				level = 1
 			}
-			privateHeadings[level-1] = sourcePrivate.MatchString(line[level:])
-			clear(headings[level:])
+		}
+		if level > 0 {
+			section = declaredSourceRole(label)
+			privateHeadings[level-1] = excludedHistoryTitle(label) && section != "planning" || visible != line
+			planningHeadings[level-1] = section == "planning"
 			clear(privateHeadings[level:])
-		}
-		private := false
-		for _, p := range privateHeadings {
-			private = private || p
-		}
-		if private {
+			clear(planningHeadings[level:])
 			continue
 		}
-		section := ""
-		for _, role := range headings {
-			if role != "" {
-				section = role
-			}
+		if visible == "" {
+			continue
 		}
+		if historyHTML.MatchString(visible) {
+			return nil, errors.New("raw HTML in source index; use Markdown links and sections")
+		}
+		private := slices.Contains(privateHeadings[:], true)
+		planning := slices.Contains(planningHeadings[:], true)
+		line = visible
 		links := sourceLinks.FindAllStringSubmatch(line, remainingLinks+1)
 		if len(links) > remainingLinks {
 			return nil, errors.New("source index exceeds link limit")
 		}
 		remainingLinks -= len(links)
-		lineDescription := strings.Trim(strings.TrimSpace(sourceLinks.ReplaceAllString(line, "")), "-–—*:| \t")
+		declaration := strings.Trim(sourceLinks.ReplaceAllString(line, ""), "-–—*| \t")
+		lineDescription := strings.Trim(declaration, ": \t")
 		for _, match := range links {
 			link, alias := match[1], ""
 			wiki := link != ""
@@ -472,24 +477,36 @@ func gatherSources(vault, folder string) ([]SourceImport, error) {
 			if err != nil {
 				return nil, err
 			}
-			if path == "" || path == index || sourceHistoryVariant(path, base) {
+			if path == "" || path == index || quarantined[path] || invalidStandardHistoryPath(path, base) {
+				continue
+			}
+			if private {
+				blocked[path] = true
 				continue
 			}
 			description := lineDescription
 			if description == "" {
 				description = strings.TrimSpace(alias)
 			}
-			role := declaredSourceRole(alias)
-			if role == "" {
-				role = declaredSourceRole(lineDescription)
+			role := section
+			label, explicit := strings.CutPrefix(strings.ToLower(declaration), "role:")
+			if explicit {
+				role = strings.TrimSpace(label)
+				if privateHistoryTitle(role) || excludedHistoryTitle(role) && role != "planning" {
+					blocked[path] = true
+					continue
+				}
+				if len(links) != 1 || !slices.Contains(libraryRoles, role) {
+					role = ""
+				}
 			}
-			if role == "" {
-				role = section
+			if planning {
+				role = "planning"
 			}
-			if role == "" {
-				role = sourceRole(description)
-			}
-			if role == "history" || role == "transcript" {
+			if playedRole(role) {
+				if excludedSourceTitle(filepath.Base(path)) {
+					continue
+				}
 				switch strings.ToLower(filepath.Ext(path)) {
 				case ".md", ".markdown", ".txt":
 					if !strings.HasPrefix(path, base+"/") {
@@ -500,15 +517,11 @@ func gatherSources(vault, folder string) ([]SourceImport, error) {
 				}
 			}
 			if role == "" {
-				role = sourceRole(filepath.Base(path))
-			}
-			if role == "" {
-				role = sourceRole(filepath.Dir(path))
-			}
-			if role == "" {
 				role = "reference"
 			}
-			if (role == "history" || role == "transcript") && sourceVariantName(filepath.Base(path)) {
+			if i, ok := seen[path]; ok && playedRole(out[i].Role) && !playedRole(role) && (section != "" || explicit || planning) {
+				// A contradictory declaration cannot refresh an existing played assignment.
+				blocked[path] = true
 				continue
 			}
 			add(newSourceImport(path, role, description))
@@ -520,6 +533,9 @@ func gatherSources(vault, folder string) ([]SourceImport, error) {
 		}
 	}
 	// Join once per file and bound copies of descriptions shared by many links.
+	if front || fence != "" || comment != "" {
+		return nil, errors.New("unterminated source index frontmatter, comment or code fence")
+	}
 	descriptionBytes := 0
 	for i, refs := range fragments {
 		label := strings.Join(refs, " ")
@@ -529,6 +545,7 @@ func gatherSources(vault, folder string) ([]SourceImport, error) {
 		}
 		out[i].Description = strings.TrimSpace(out[i].Description + " " + label)
 	}
+	out = slices.DeleteFunc(out, func(item SourceImport) bool { return blocked[item.Path] })
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil
 }

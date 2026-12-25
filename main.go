@@ -307,14 +307,16 @@ func openApp(c Config) (*App, error) {
 	for i := range runs {
 		r := &runs[i]
 		if r.Status == "running" || r.Status == "releasing" {
-			// Only the final verified-analysis checkpoint precedes every writer
-			// reservation. An interrupted call or any reserved document is not replayable.
+			// Research boundaries and the final verified ledger have no in-flight request.
 			if r.Status == "running" && len(r.Documents) == 0 && !unknownReceipt(*r) && !hasEffects(*r) && !r.Approved {
 				data, err := runData(*r)
-				if err == nil && data.Analysis != nil && data.Analysis.Complete {
+				if err == nil && data.Analysis != nil && (data.Analysis.Complete || data.Analysis.ResearchResume) {
 					models, modelErr := a.pinnedModelSettings(*r)
-					if cues, err := a.cues(*r); err == nil && modelErr == nil && models.Verifier != nil && finishedAnalysis(data, cues) {
+					if cues, err := a.cues(*r); err == nil && modelErr == nil && models.Verifier != nil && (finishedAnalysis(data, cues) || data.Analysis.canResumeResearch(cues)) {
 						r.Status, r.Reason = "ready", "Verified analysis saved; explicitly generate to continue with drafting"
+						if data.Analysis.ResearchResume {
+							r.Reason = "Private research checkpoint saved; explicitly generate to continue"
+						}
 						if e = a.save(r, "checkpoint", r.Reason); e != nil {
 							db.Close()
 							return nil, e

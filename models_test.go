@@ -301,13 +301,14 @@ func TestEvidenceAndReviewPolicy(t *testing.T) {
 func TestSuggestionReviewPolicy(t *testing.T) {
 	suggestion := ReviewFinding{Severity: "suggestion", Code: "style", Description: "Optional wording", Verified: true, Citations: []Citation{}}
 	for _, tc := range []struct {
-		severity, code string
-		decision       ReviewDecision
+		severity string
+		code     FindingCode
+		decision ReviewDecision
 	}{
 		{"suggestion", "style", ReviewAccept},
 		{"minor", "spelling", ReviewAccept},
 		{"minor", "style", ReviewAccept},
-		{"minor", "pacing", ReviewRewrite},
+		{"minor", "writing", ReviewRewrite},
 		{"major", "fact", ReviewRewrite},
 		{"major", "privacy", ReviewRewrite},
 	} {
@@ -319,7 +320,7 @@ func TestSuggestionReviewPolicy(t *testing.T) {
 		}
 	}
 	invalid := []ReviewFinding{}
-	for _, code := range []string{"fact", "factual", "omission", "privacy", "spoiler", "boundary", "safety", "personal_info", "secret", "mechanical", "unresolved_source", "unknown", "spelling", "formatting", ""} {
+	for _, code := range []FindingCode{"fact", "factual", "omission", "privacy", "spoiler", "boundary", "safety", "personal_info", "secret", "mechanical", "unresolved_source", "unknown", "spelling", "formatting", ""} {
 		f := suggestion
 		f.Code = code
 		invalid = append(invalid, f)

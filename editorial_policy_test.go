@@ -18,10 +18,10 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 		name, policy, code, state string
 		cap, drafts               int
 	}{
-		{"default", "", "factual", "accepted with warnings", -1, 3},
-		{"safety", "", " Personal_Info ", "held", -1, 3},
-		{"strict", "hold", "factual", "held", -1, 3},
-		{"explicit cap", "accept_with_warnings", "factual", "accepted with warnings", 0, 1},
+		{"default", "", "fact", "accepted with warnings", -1, 3},
+		{"safety", "", "personal_info", "held", -1, 3},
+		{"strict", "hold", "fact", "held", -1, 3},
+		{"explicit cap", "accept_with_warnings", "fact", "accepted with warnings", 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fullReviews := 0
@@ -89,7 +89,7 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			d := findDoc(&r, "full")
-			if d.State != tc.state || d.Revision != tc.drafts || d.Used != tc.drafts-1 || fullReviews != tc.drafts || len(d.Findings) != 3 || eligibleException(*d) {
+			if d.State != tc.state || d.Revision != 1 || d.Used != tc.drafts-1 || fullReviews != 1 || len(d.Findings) != 3 || eligibleException(*d) {
 				t.Fatalf("unexpected cap result: %+v, reviews %d", d, fullReviews)
 			}
 			if allAccepted(r) != (tc.state == "accepted with warnings") || r.Approved || len(r.Receipts) != 0 || cleanEdition(r) {
@@ -122,16 +122,24 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			wantVerdicts := 1
+			if tc.drafts > 1 {
+				wantVerdicts++
+			}
 			var count int
 			for _, e := range events {
 				if e.Review != nil && e.Review.Kind == "full" {
 					count++
 					v := e.Review
 					wantState := "held"
-					if count == tc.drafts {
+					if count == wantVerdicts {
 						wantState = tc.state
 					}
-					if v.Revision != count || v.State != wantState || v.Highest != "major" || len(v.Findings) != 3 || v.Findings[0].Severity != "major" || v.Findings[0].Description != fmt.Sprintf("Finding %d", count) || v.Findings[1].Severity != "minor" || v.Findings[1].Description != "Copy edit" || v.Findings[2].Severity != "suggestion" || v.Findings[2].Description != "Optional wording" || !strings.Contains(e.Detail, wantState) {
+					wantDescription := "Finding 1"
+					if tc.name == "safety" {
+						wantDescription = "Remove private or unsafe material; retain only player-visible facts."
+					}
+					if v.Revision != 1 || v.State != wantState || v.Highest != "major" || len(v.Findings) != 3 || v.Findings[0].Severity != "major" || v.Findings[0].Code != tc.code || v.Findings[0].Description != wantDescription || v.Findings[1].Severity != "minor" || v.Findings[1].Description != "Copy edit" || v.Findings[2].Severity != "suggestion" || v.Findings[2].Description != "Optional wording" || !strings.Contains(e.Detail, wantState) {
 						t.Fatalf("bad historical verdict: %+v", e)
 					}
 					encoded, _ := json.Marshal(e)
@@ -142,7 +150,7 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 					}
 				}
 			}
-			if count != tc.drafts || events[len(events)-2].Detail != "Legacy verdict" || events[len(events)-2].Review != nil || events[len(events)-1].Detail != fake || events[len(events)-1].Review != nil {
+			if count != wantVerdicts || events[len(events)-2].Detail != "Legacy verdict" || events[len(events)-2].Review != nil || events[len(events)-1].Detail != fake || events[len(events)-1].Review != nil {
 				t.Fatal("wrong history or legacy decoding")
 			}
 			// Both authenticated endpoints use the same typed event projection.
@@ -340,7 +348,7 @@ func TestEditRoundRejection(t *testing.T) {
 						if d.Candidate != original || d.Input.Previous != "" || d.Input.Feedback != nil {
 							t.Error("review not independent or candidate changed")
 						}
-						modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"factual","description":"Synthetic finding","verified":false,"citations":[]}]}`)
+						modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Synthetic finding","verified":false,"citations":[]}]}`)
 					} else {
 						modelResponse(w, `{"verdict":"clean","findings":[]}`)
 					}
@@ -388,7 +396,7 @@ func TestEditRoundRejection(t *testing.T) {
 			}
 			wantReviews, wantRejections := 1, 0
 			if tc.name == "automatic invalid" {
-				wantReviews, wantRejections = 3, 2
+				wantReviews, wantRejections = 1, 2
 				if writers != 3 || d.Used != 2 || d.State != "accepted with warnings" || !allAccepted(r) || cleanEdition(r) {
 					t.Fatal("safe rejection stalled or exceeded cap", writers, d, r.Status)
 				}
@@ -430,7 +438,11 @@ func TestEditRoundRejection(t *testing.T) {
 					}
 				}
 			}
-			if verdicts != wantReviews || rejections != wantRejections {
+			wantVerdicts := wantReviews
+			if tc.name == "automatic invalid" {
+				wantVerdicts++ // Final verdict for the retained revision, without another review call.
+			}
+			if verdicts != wantVerdicts || rejections != wantRejections {
 				t.Fatal("wrong history", verdicts, rejections)
 			}
 			before := writers
@@ -443,12 +455,18 @@ func TestEditRoundRejection(t *testing.T) {
 }
 
 func TestWarningHardGates(t *testing.T) {
-	for _, code := range []string{"privacy", " SPOILER ", "boundary", "safety", "personal_info", "secret", "PII", "personal-information", "player_boundaries", "gm-secret", "privacy_violation", "unsafe", "mechanical", "invalid_format", "factual"} {
+	for _, code := range []FindingCode{"privacy", "spoiler", " SPOILER ", "boundary", "safety", "personal_info", "secret", "PII", "personal-information", "player_boundaries", "gm-secret", "privacy_violation", "unsafe", "mechanical", "invalid_format", "fact"} {
 		v := Review{Verdict: "major", Findings: []ReviewFinding{{Severity: "major", Code: code, Description: "Synthetic problem", Citations: []Citation{}}}}
 		b, _ := json.Marshal(v)
 		d := Document{Kind: "full", State: "held", Text: "Draft", Used: 2, Max: 2, Review: b, Findings: []string{"Synthetic problem"}}
-		if autoAccept(d, "accept_with_warnings") != (code == "factual") || autoAccept(d, "accept_minor") || autoAccept(d, "accept_eligible") {
+		if autoAccept(d, "accept_with_warnings") != (code == "fact") || autoAccept(d, "accept_minor") || autoAccept(d, "accept_eligible") {
 			t.Error("incorrect warning decision", code)
+		}
+		if code == "privacy_violation" {
+			var legacy Review
+			if err := strictJSON(string(b), &legacy); err != nil || legacy.Findings[0].Code != code || documentInput(Run{}, d, nil, nil).Feedback != nil {
+				t.Fatal("legacy review became unreadable or was reused as feedback", err)
+			}
 		}
 		d.Kind = "limerick"
 		if autoAccept(d, "accept_with_warnings") {
@@ -459,7 +477,7 @@ func TestWarningHardGates(t *testing.T) {
 			"", `{}`, `{"verdict":"clean","findings":[]}`,
 			`{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"Optional wording","verified":true,"citations":[]}]}`,
 			`{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"Unverified","verified":false,"citations":[]}]}`,
-			`{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"factual","description":"Actual defect","verified":true,"citations":[]}]}`,
+			`{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"fact","description":"Actual defect","verified":true,"citations":[]}]}`,
 		} {
 			d.Review = json.RawMessage(invalid)
 			if autoAccept(d, "accept_with_warnings") {

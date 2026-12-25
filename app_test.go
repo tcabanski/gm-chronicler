@@ -173,7 +173,7 @@ func TestProtectedReviewAndVerse(t *testing.T) {
 	if fiveLines("one\ntwo\nthree\nfour") || !fiveLines("one\ntwo\nthree\nfour\nfive") {
 		t.Fatal("verse shape")
 	}
-	if eligibleException(Document{Review: json.RawMessage(`{"verdict":"minor","findings":[{"severity":"minor","code":"invented_fact","verified":true}]}`), Findings: []string{"invented fact"}}) {
+	if eligibleException(Document{Review: json.RawMessage(`{"verdict":"minor","findings":[{"severity":"minor","code":"fact","verified":true}]}`), Findings: []string{"invented fact"}}) {
 		t.Fatal("material exception accepted")
 	}
 	if accepted(Document{Kind: "full", State: "omitted"}) {

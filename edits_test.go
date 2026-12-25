@@ -147,7 +147,7 @@ func TestTargetedWriterRequests(t *testing.T) {
 			input := DocumentInput{Kind: kind, Title: "Synthetic", Backbone: "Accepted player text", Previous: original, Prior: "Played history", Rewrite: 1,
 				Evidence: []Evidence{{Facts: []EvidenceFact{{Fact: "The party left."}}}}, SourceCues: []SourceCue{{Text: "PRIVATE source"}},
 				Context:  []ContextNote{{Path: "GM", Text: "PRIVATE context"}, {Path: "Operator correction directions", Text: "Correct the action only."}},
-				Feedback: &Review{Findings: []ReviewFinding{{Description: "Replace fled with left."}}}}
+				Feedback: &Review{Verdict: "major", Findings: []ReviewFinding{{Severity: "major", Code: "fact", Description: "Replace fled with left.", Verified: true, Citations: []Citation{}}}}}
 			m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				var req struct {

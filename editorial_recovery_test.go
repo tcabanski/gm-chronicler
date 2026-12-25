@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -217,6 +218,129 @@ func TestEditorialReviewRecovery(t *testing.T) {
 	}
 }
 
+func TestFindingCodeControlsAcrossSessions(t *testing.T) {
+	for i, session := range []struct {
+		kind, source, candidate, severity, code, state, malformed, diagnostic string
+	}{
+		{"full", "We diverted the flood into a reservoir.", "The flood reached the village.", "major", "fact", "accepted with warnings", `"code":"grammar+PROVIDER_CODE",`, invalidFindingCode},
+		{"snarky", "We paid the ferryman with a button.", "A button bought a crossing.", "suggestion", "style", "accepted", `"code":"style","code":"privacy",`, "malformed/schema: invalid review JSON"},
+		{"limerick", "The choir woke the guard.", "The choir began\nThe guard dropped a pan\nHe rose with a start\nHand over heart\nAnd out of the doorway he ran", "minor", "style", "accepted with warnings", `"code":"privacy",`, invalidFindingCode},
+	} {
+		t.Run(session.kind, func(t *testing.T) {
+			for _, valid := range []bool{true, false} {
+				calls := 0
+				var originalInput string
+				a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
+					calls++
+					var payload struct{ Messages []struct{ Content string } }
+					if err := json.NewDecoder(req.Body).Decode(&payload); err != nil || len(payload.Messages) != 2 {
+						t.Error("invalid reviewer request", err)
+						return
+					}
+					prompt, input := payload.Messages[0].Content, payload.Messages[1].Content
+					if !strings.Contains(prompt, findingCodeInstructions()) || !strings.Contains(input, session.source) || strings.Contains(prompt+input, "PROVIDER_") {
+						t.Error("review lost its code contract or source, or echoed rejected output")
+					}
+					if calls == 1 {
+						originalInput = input
+					} else if input != originalInput || !strings.Contains(prompt, "Previous review failed local validation:") {
+						t.Error("correction is not an independent retry of the same input")
+					}
+					code, description := fmt.Sprintf(`"code":%q,`, session.code), "Independent reason"
+					if !valid {
+						code, description = session.malformed, "PROVIDER_REASON"
+					}
+					modelResponse(w, fmt.Sprintf(`{"verdict":%q,"findings":[{"severity":%q,%s"description":%q,"verified":true,"citations":[]}]}`, session.severity, session.severity, code, description))
+				}, 1)
+				r.Number = i + 10
+				if session.kind != "full" {
+					r.Documents = append(r.Documents, Document{Kind: "full", Text: session.source, State: "accepted"})
+				}
+				r.Documents = append(r.Documents, Document{Kind: session.kind, Text: session.candidate, Revision: 1, State: "in review"})
+				d := findDoc(&r, session.kind)
+				m, err := a.pinnedModels(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cue := SourceCue{Number: 1, Text: session.source}
+				evidence := Evidence{Facts: []EvidenceFact{{Fact: session.source, Citations: []Citation{{1, session.source}}}}}
+				if err := a.reviewCandidate(&r, d, m, []SourceCue{cue}, []Evidence{evidence}); err != nil {
+					t.Fatal(err)
+				}
+				if valid {
+					if calls != 1 || d.State != session.state || !strings.Contains(string(d.Review), "Independent reason") {
+						t.Fatalf("valid classification did not retain its reason and decision: %d calls, %+v", calls, d)
+					}
+				} else {
+					if calls != 2 || d.State != "held" || len(d.Review) != 0 || len(d.Findings) != 1 || !strings.Contains(d.Findings[0], session.diagnostic) || accepted(*d) || eligibleException(*d, r) || autoAccept(*d, "accept_with_warnings", r) {
+						t.Fatalf("malformed classification escaped the hold: %d calls, %+v", calls, d)
+					}
+					if files, err := filepath.Glob(filepath.Join(a.cfg.State, "review-rejected-*.txt")); err != nil || len(files) != 0 {
+						t.Fatalf("malformed classification was retained: %v, %v", files, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestProtectedReviewStaysHeldAndOutOfWriterFeedback(t *testing.T) {
+	const source, candidate = "We closed the shutters.", "They closed the shutters."
+	const private = "PROVIDER_PRIVATE_DESCRIPTION"
+	writes := 0
+	a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
+		var call struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(req.Body).Decode(&call); err != nil || len(call.Messages) != 2 {
+			t.Error("invalid model request", err)
+			return
+		}
+		if call.Model == "reviewer" {
+			modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"privacy","description":"`+private+`","verified":true,"citations":[]},{"severity":"minor","code":"writing","description":"Tighten the opening.","verified":true,"citations":[]}]}`)
+			return
+		}
+		writes++
+		var in DocumentInput
+		system, payload := call.Messages[0].Content, call.Messages[1].Content
+		if err := json.Unmarshal([]byte(payload), &in); err != nil || !strings.HasPrefix(system, WriterPromptVersion+"-") || strings.Contains(system+payload, private) {
+			t.Error("unexpected or unredacted writer request")
+		}
+		if writes == 1 {
+			if in.Feedback == nil || in.Feedback.Verdict != "minor" || len(in.Feedback.Findings) != 1 || in.Feedback.Findings[0].Code != "writing" || !strings.Contains(system, "retain only player-visible facts") {
+				t.Error("writer did not receive only ordinary feedback and a generic privacy instruction")
+			}
+		} else if in.Feedback != nil {
+			t.Error("writer received malformed feedback")
+		}
+		modelResponse(w, `{"edits":[]}`)
+	}, 1)
+	r.Documents = append(r.Documents, Document{Kind: "full", Text: candidate, Revision: 1, State: "in review"})
+	d := findDoc(&r, "full")
+	m, err := a.pinnedModels(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cues := []SourceCue{{Number: 1, Text: source}}
+	evidence := []Evidence{{Facts: []EvidenceFact{{Fact: source, Citations: []Citation{{1, source}}}}}}
+	if err := a.reviewCandidate(&r, d, m, cues, evidence); err != nil {
+		t.Fatal(err)
+	}
+	if d.State != "held" || len(d.Findings) != 2 || !strings.Contains(d.Findings[0], "privacy") || strings.Contains(string(d.Review)+strings.Join(d.Findings, ""), private) {
+		t.Fatalf("protected finding was not held and redacted: %+v", d)
+	}
+	d.Used = 1
+	in := documentInput(r, *d, cues, evidence, m)
+	if _, _, err := m.Write(context.Background(), in); err != nil || writes != 1 {
+		t.Fatal("writer was not called", err)
+	}
+	in.Feedback.Findings[0].Code = "writing+privacy"
+	if _, _, err := m.Write(context.Background(), in); err != nil || writes != 2 {
+		t.Fatal("writer was not called after discarding malformed feedback", err)
+	}
+}
+
 func TestEditorialStopsOnUncertainty(t *testing.T) {
 	for _, tc := range []struct {
 		name, role, category   string
@@ -259,7 +383,7 @@ func TestEditorialStopsOnUncertainty(t *testing.T) {
 					} else if tc.checkpoint {
 						modelResponse(w, `{"verdict":"clean","findings":[]}`)
 					} else if tc.name == "review password" {
-						modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"factual","description":"synthetic-password-only","verified":true,"citations":[]}]}`)
+						modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"synthetic-password-only","verified":true,"citations":[]}]}`)
 					} else {
 						fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"refusal":"PRIVATE_PROVIDER_ERROR"}}]}`)
 					}

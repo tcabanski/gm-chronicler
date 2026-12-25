@@ -4,6 +4,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -57,8 +58,16 @@ func TestLibraryRankedDomainsBeforeExpansions(t *testing.T) {
 		t.Fatal("Operator search omitted ruling", hits, e)
 	}
 	terms := libraryTerms([]string{"Black Gate", "Alice", "Bobby"})
-	if libraryScore(terms, "", "Black Gate with Alice and Bobby") >= libraryScore(terms, "", "Black and Alice by a gate") {
-		t.Fatal("Phrase and participant match did not rank higher")
+	contrast := libraryTestSource(t, a, c.ID, "reference", "current", 0, "", part(1, "Black and Alice by a gate"), part(2, "Black Gate with Alice and Bobby"))
+	ranked, e := a.libraryParts(contrast, terms, 2)
+	if e != nil || len(ranked) != 2 || ranked[0].Locator != "2" || ranked[0].score >= ranked[1].score {
+		t.Fatal("Phrase and participant match did not rank higher", ranked, e)
+	}
+	other := libraryTestCampaign(t, a, "Unrelated ranking data")
+	libraryTestSource(t, a, other.ID, "reference", "current", 0, "", part(1, strings.Repeat("Black Gate Alice Bobby. ", 50)))
+	again, e := a.libraryParts(contrast, terms, 2)
+	if e != nil || !slices.Equal(ranked, again) {
+		t.Fatal("Unrelated campaign changed pinned ranking", again, e)
 	}
 }
 
@@ -105,8 +114,8 @@ func TestLibraryQueryDiversity(t *testing.T) {
 			t.Fatal("Targeted query lost from ranked results", target)
 		}
 	}
-	if !strings.Contains(hits[0].Text, "Old harbor trade routes") {
-		t.Fatal("Lost global relevance", hits[0])
+	if !strings.Contains(hits[0].Text, "Silver Sigil") || !slices.ContainsFunc(hits[:12], func(h libraryHit) bool { return strings.Contains(h.Text, "Old harbor trade routes") }) {
+		t.Fatal("BM25 did not favor the rare match or preserve the broad query", hits[:12])
 	}
 }
 

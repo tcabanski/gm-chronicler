@@ -136,7 +136,7 @@ func indexSourcePDF(raw []byte) ([]SourcePart, error) {
 			return nil, errors.New("PDF exceeds line limit")
 		}
 		for j, line := range strings.Split(page, "\n") {
-			if err := b.line(line, j+1, materialPrintedHeading(line), strings.TrimSpace(line)); err != nil {
+			if err := b.line(line, j+1, 0, ""); err != nil {
 				return nil, err
 			}
 		}

@@ -62,6 +62,9 @@ func TestReviewModelDiagnostics(t *testing.T) {
 		{"missing verification", strings.Replace(finding(`[]`), `"verified":true,`, "", 1), "review finding missing verification"},
 		{"null verification", strings.Replace(finding(`[]`), `"verified":true`, `"verified":null`, 1), "malformed/schema: invalid review JSON"},
 		{"missing citations", strings.Replace(finding(`[]`), `,"citations":[]`, "", 1), "malformed/schema: incomplete review finding"},
+		{"null code", strings.Replace(finding(`[]`), `"code":"fact"`, `"code":null`, 1), "malformed/schema: invalid review JSON"},
+		{"nonstring code", strings.Replace(finding(`[]`), `"code":"fact"`, `"code":["fact","style"]`, 1), "malformed/schema: invalid review JSON"},
+		{"protected minor", strings.ReplaceAll(strings.Replace(finding(`[]`), `"code":"fact"`, `"code":"privacy"`, 1), `"major"`, `"minor"`), invalidFindingCode},
 		{"inconsistent verdict", strings.Replace(finding(`[]`), `"verdict":"major"`, `"verdict":"clean"`, 1), "inconsistent review verdict"},
 		{"unknown severity", strings.Replace(finding(`[]`), `"severity":"major"`, `"severity":"PROVIDER_TEXT"`, 1), "malformed/schema: unknown finding severity"},
 		{"suggestion factual code", `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"fact","description":"PROVIDER_TEXT","verified":true,"citations":[]}]}`, "malformed/schema: invalid suggestion finding"},
@@ -108,7 +111,7 @@ func TestReviewModelCorrectedPayload(t *testing.T) {
 			modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"OLD_PROVIDER_OUTPUT","verified":true,"citations":[{"cue":99,"quote":"invented"}]}]}`)
 			return
 		}
-		modelResponse(w, "```JSON\r\n"+`{"verdict":" MAJOR ","findings":[{"severity":" Major ","code":" Spelling ","description":"Observed issue","verified":false,"citations":[{"cue":2,"quote":"we opened the first door..."}]}]}`+"\r\n```")
+		modelResponse(w, "```JSON\r\n"+`{"verdict":" MAJOR ","findings":[{"severity":" Major ","code":"spelling","description":"Observed issue","verified":false,"citations":[{"cue":2,"quote":"we opened the first door..."}]}]}`+"\r\n```")
 	})
 	route := m.Reviewer
 	route.Model, route.ReasoningEffort, route.MaxTokens, route.Prompt = "override-reviewer", "high", 1000, "Operator preference"
@@ -119,7 +122,7 @@ func TestReviewModelCorrectedPayload(t *testing.T) {
 		t.Fatalf("expected initial rejection: %v", err)
 	}
 	v, second, err := m.review(context.Background(), input, "Candidate", err.Error())
-	if err != nil || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" || v.Findings[0].Code != " Spelling " || v.Findings[0].Verified || len(v.Findings[0].Citations) != 1 || v.Findings[0].Citations[0] != (Citation{2, "We opened the first door"}) {
+	if err != nil || v.Verdict != "major" || len(v.Findings) != 1 || v.Findings[0].Severity != "major" || v.Findings[0].Code != "spelling" || v.Findings[0].Verified || len(v.Findings[0].Citations) != 1 || v.Findings[0].Citations[0] != (Citation{2, "We opened the first door"}) {
 		t.Fatalf("normalization changed meaning: %+v, %v", v, err)
 	}
 	if first.PromptVersion == second.PromptVersion || !strings.Contains(second.PromptVersion, "corrected") || second.TotalTokens == nil || *second.TotalTokens != 80 || len(systems) != 2 || users[0] != users[1] {

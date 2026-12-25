@@ -114,8 +114,6 @@ func sourceImage(raw []byte, format string, maxSide, maxPixels int) (image.Confi
 var materialATX = regexp.MustCompile(`^ {0,3}(#{1,6})[\t ]+(.+?)\s*$`)
 var materialSetext = regexp.MustCompile(`^ {0,3}(=+|-+)\s*$`)
 var materialClosingHashes = regexp.MustCompile(`[ \t]+#+$`)
-var materialChapter = regexp.MustCompile(`(?i)^(chapter|part|appendix)\s+(?:[0-9]+|[ivxlcdm]+|[a-z]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b`)
-var materialKey = regexp.MustCompile(`^(?:(?:[A-Z]{1,3}[0-9]{1,4}[a-z]?|[0-9]{1,3}|[A-Z])[.:)]\s+|[A-Z]{1,3}[0-9]{1,4}[a-z]?(?:\s*[-–]\s*|\s+))\S.*$`)
 var materialWiki = regexp.MustCompile(`!?\[\[([^\[\]\n]+)\]\]`)
 var materialCommentMarker = regexp.MustCompile(`<!--|%%`)
 
@@ -149,24 +147,6 @@ func (h *materialHeadings) label() string {
 		}
 	}
 	return strings.Join(items, " > ")
-}
-
-func materialPrintedHeading(line string) int {
-	line = strings.TrimSpace(line)
-	if len(line) == 0 || len(line) > 160 {
-		return 0
-	}
-	if materialChapter.MatchString(line) {
-		return 1
-	}
-	if materialKey.MatchString(line) {
-		return 3
-	}
-	// ponytail: untagged print documents have no heading semantics; only use strong visual/text clues, never change the extracted text.
-	if strings.ToUpper(line) == line && strings.ToLower(line) != line && len(strings.Fields(line)) <= 12 && !strings.ContainsAny(line, ".!?;") {
-		return 2
-	}
-	return 0
 }
 
 type materialBlocks struct {
@@ -309,8 +289,6 @@ func indexSourceText(raw []byte, markdown bool) ([]SourcePart, error) {
 					}
 				}
 			}
-		} else {
-			level, title = materialPrintedHeading(line), strings.TrimSpace(line)
 		}
 		if err := b.line(line, i+1, level, title); err != nil {
 			return nil, err

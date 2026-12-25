@@ -13,14 +13,14 @@ import (
 )
 
 func TestFormatPromptRequests(t *testing.T) {
-	for _, tc := range []struct{ kind, style, rubric, marker string }{
-		{"full", "", "Full:", "quiet roleplay"},
-		{"variant", "", "Variant:", "stand-alone prose"},
-		{"variant", "snarky", "Snarky:", "sustained affectionate"},
-		{"variant", "dramatic", "Dramatic:", "earned stakes"},
-		{"variant", "limerick", "Limerick:", "AABBA"},
-		{"cumulative", "", "Cumulative:", "carry forward open obligations"},
-		{"teaser", "", "Teaser:", "spoiler-free short hook"},
+	for _, tc := range []struct{ kind, style, rubric string }{
+		{"full", "", "Full:"},
+		{"variant", "", "Variant:"},
+		{"variant", "snarky", "Snarky:"},
+		{"variant", "dramatic", "Dramatic:"},
+		{"variant", "limerick", "Limerick:"},
+		{"cumulative", "", "Cumulative:"},
+		{"teaser", "", "Teaser:"},
 	} {
 		t.Run(tc.rubric, func(t *testing.T) {
 			input := reviewModelInput()
@@ -59,114 +59,59 @@ func TestFormatPromptRequests(t *testing.T) {
 					return
 				}
 				system, data := req.Messages[0].Content, req.Messages[1].Content
-				if req.Messages[0].Role != "system" || req.Messages[1].Role != "user" || !strings.Contains(system, tc.marker) {
+				if req.Messages[0].Role != "system" || req.Messages[1].Role != "user" {
 					t.Error("missing role separation or format rubric")
 				}
-				for _, phrase := range []string{"natural, idiomatic human language", "No em or en dashes", "relationships, clue chains and payoffs", "hero points", "An attempt or promise is not its fulfillment", "actual resumption point", "Length alone never warrants a finding, rewrite or hold", "Compress routine combat exchanges", "individual spell effects unless pivotal", "When tactics are the story, give them space", "preserve consequential choices, their sequence, named agency, stakes and outcomes", "strongest supported image", "Delete any weaker trailing sentence", "administrative healing footers", "Request specific cuts or compressions", "Never discard, weaken or postpone an essential correction"} {
-					if strings.Contains(system, phrase) != (tc.style != "limerick" || phrase == "An attempt or promise is not its fulfillment") {
-						t.Errorf("missing story-first guidance: %s", phrase)
-					}
-				}
-				for _, obsolete := range []string{"Vary endings", "Compress entire combats", "never rounds of combat", "weary correspondent", "distinct comic angle"} {
-					if strings.Contains(system, obsolete) {
-						t.Errorf("conflicting editorial guidance: %s", obsolete)
-					}
-				}
-				for _, check := range []struct{ rubric, phrase string }{
-					{"Full:", "Judge completeness by changes to the story"},
-					{"Snarky:", "a sustained affectionate roast a player can perform aloud"},
-					{"Snarky:", "let the real consequences puncture it"},
-					{"Snarky:", "escalate through linked decisions, and call back to earlier setups"},
-					{"Snarky:", "short punchlines at sentence or paragraph ends"},
-					{"Snarky:", "Never mock players or sensitive subjects, invent events or dialogue, or pad for a joke"},
-					{"Snarky:", "Synthetic craft contrasts only, not campaign facts"},
-					{"Snarky:", "Setup/reversal."},
-					{"Snarky:", "Escalation."},
-					{"Snarky:", "Callback."},
-					{"Snarky:", "never borrow these lines or details in an output"},
-					{"Snarky:", "Sustain fact-anchored setups and payoffs through the story"},
-					{"Snarky:", "For actual voice failures in review"},
-					{"Snarky:", "In targeted edits, replace those weak passages in place rather than adding a joke appendix"},
-					{"Dramatic:", "concrete previously-on opener"},
-					{"Limerick:", "normally 5 stanzas and 150–165 body words"},
-					{"Limerick:", "natural 3/3/2/2/3 spoken stresses"},
-					{"Limerick:", "genuine AABBA end rhyme by ear"},
-					{"Limerick:", "funny fifth line earned by real action"},
-					{"Snarky:", "Full synthetic snark example (voice and pacing only, not campaign facts):"},
-					{"Snarky:", "All synthetic names, events and wording are teaching material only"},
-					{"Cumulative:", "standalone historical summary"},
-					{"Cumulative:", "Brondar Vellumdelve of Absalom"},
-					{"Cumulative:", "continuation length targets do not apply"},
-					{"Teaser:", "50–80 body words, flexible up to 100"},
-					{"Teaser:", "meaningful decision to anticipate"},
-					{"Teaser:", "distinct evocative plain subtitle only"},
-					{"Teaser:", "Never include Session N, #N, or a campaign prefix"},
-				} {
-					if strings.Contains(system, check.phrase) != (check.rubric == tc.rubric) {
-						t.Errorf("incorrect format-specific guidance: %s", check.phrase)
-					}
-				}
-				for _, label := range []string{"Full:", "Variant:", "Snarky:", "Dramatic:", "Limerick:", "Cumulative:", "Teaser:"} {
-					if strings.Contains(system, label) != (label == tc.rubric) {
-						t.Errorf("unexpected rubric presence: %s", label)
-					}
-				}
-				for _, phrase := range []string{"sole factual backbone", "never add details from source cues, evidence or context that are absent from it", "Players choose ONE version to read aloud, not multiple perspectives", "same story with the same emphasis as the accepted full", "preserve key decisions, named agency, stakes, consequences and actual resumption point", "Adapt compression, tone, rhythm and form, not story priorities", "Never seek different information, spotlight or ending just for variety", "the same payoff or exact quote across formats is a strength", "omitted secondary beats are not defects", "do not demand extra beats"} {
-					want := short && (tc.style != "limerick" || phrase == "sole factual backbone" || strings.HasPrefix(phrase, "never add details"))
-					if strings.Contains(system, phrase) != want {
-						t.Errorf("incorrect short variant guidance: %s", phrase)
-					}
-				}
 				prose := short && tc.style != "limerick"
-				for _, phrase := range []string{"190–210", "one selective spoken arc", "2–4 short paragraphs"} {
-					if strings.Contains(system, phrase) != prose {
-						t.Errorf("incorrect prose guidance: %s", phrase)
-					}
-				}
 				restrained := prose || tc.kind == "full"
 				for _, check := range []struct {
-					phrase string
-					want   bool
+					block string
+					want  bool
 				}{
-					{"900–1100 narrative body words", tc.kind == "full" && calls == 1},
-					{"Silently budget roughly 1000 words", tc.kind == "full" && calls == 1},
-					{"150 for setup, 650 across key scenes, 200 for aftermath", tc.kind == "full" && calls == 1},
-					{"not every ledger fact", tc.kind == "full" && calls == 1},
-					{"last confirmed player-visible state against the final verified facts", tc.kind == "full"},
-					{"time to rest or heal from actual recovery", tc.kind == "full"},
-					{"proposed from completed exchanges", tc.kind == "full"},
-					{"examination from identification", tc.kind == "full"},
-					{"unresolved choice or pause", tc.kind == "full"},
-					{"Flag only material end-state omissions or inaccuracies", tc.kind == "full" && calls > 2},
-					{"Do not present actions already completed in the accepted full recap as ongoing or pending", tc.kind == "teaser"},
-					{"Omit rather than invent; no new events or required coverage", tc.kind == "teaser"},
-					{"Compress sequences, not individual sentences.", tc.kind == "full" && calls == 1},
-					{"Keep the decision, reversal, and outcome.", tc.kind == "full" && calls == 1},
-					{"Preserve quiet roleplay and relationship changes", tc.kind == "full" && calls == 1},
-					{"45 words for the conflict, 95 for the turning point and key choice, and 60 for the outcome", prose && calls == 1},
-					{"single selective narrative", prose && calls == 1},
-					{"Credit who proposed the idea separately from who acted on it", restrained},
-					{"Give quiet stories, aftermath, recovery and the next actual choice room", restrained},
-					{"Slim incidental shopping", restrained},
-					{"2–3 genuinely funny", false},
-					{"Minor is ONLY for actual nonmaterial defects needing correction", restrained && calls > 2},
-					{"Minor is ONLY for actionable nonmaterial defects", !restrained && tc.style != "limerick" && calls > 2},
-					{"A missing fact is material only if without it listeners would misunderstand", prose && calls > 2},
-					{"Still correct actively wrong claims precisely", prose && calls > 2},
-					{"Do not demand equal spotlight, every attack or spell, every rescue, how each foe fell", prose && calls > 2},
-					{"name concrete expendable passages to cut or shorter replacements of roughly equivalent length", prose && calls > 2},
-					{"even if not separately flagged", restrained && calls == 2},
-					{"new claims, dangling pronouns, and false geographical or temporal links", restrained && calls == 2},
-					{"If there is no safe cut, make the essential correction anyway", restrained && calls == 2},
-					{"pair it with a concrete optional cut or economical substitution", restrained && calls > 2},
+					{storyPrinciples, true},
+					{proseCraft, tc.style != "limerick"},
+					{shortVariantPrompt, prose},
+					{limerickAccuracyPrompt, tc.style == "limerick"},
+					{proseOpenerPrompt, prose},
+					{chronicleInstructions(""), tc.kind == "cumulative"},
+					{fullDraftPrompt, tc.kind == "full" && calls == 1},
+					{fullReviewDetailPrompt, tc.kind == "full" && calls > 2},
+					{narrativeReviewPrompt, restrained && calls > 2},
+					{proseReviewPrompt, prose && calls > 2},
+					{narrativeEditPrompt, restrained && calls == 2},
+					{limerickExamples, tc.style == "limerick" && calls <= 2},
+					{limerickReviewPrompt, tc.style == "limerick" && calls > 2},
+					{fullCompressionPrompt, false},
+					{fullComparisonPrompt, false},
+					{"150 for setup", false},
+					{"45 words for the conflict", false},
+					{"administrative healing footers", false},
+					{"Full synthetic snark example", false},
 				} {
-					if strings.Contains(system, check.phrase) != check.want || strings.Contains(data, check.phrase) {
-						t.Errorf("incorrect stage-specific prose guidance: %s", check.phrase)
+					if strings.Contains(system, check.block) != check.want || strings.Contains(data, check.block) {
+						t.Errorf("incorrect editorial block placement: %.60s", check.block)
 					}
 				}
-				for _, phrase := range []string{"150–165", "5 stanzas", "exactly five nonempty lines"} {
-					if strings.Contains(system, phrase) != (tc.style == "limerick") {
-						t.Errorf("incorrect verse guidance: %s", phrase)
+				for _, check := range []struct{ label, anchors string }{
+					{"Full:", "verified ledger|## scene headings|900–1100"},
+					{"Variant:", "stand-alone prose"},
+					{"Snarky:", "affectionate roast|consequences deliver the joke|escalation or callbacks|Don't mock|fix the weak passage"},
+					{"Dramatic:", "previously-on opener|earned stakes|observed detail"},
+					{"Limerick:", "AABBA|3/3/2/2/3|150–165|five nonempty lines|funny fifth line"},
+					{"Cumulative:", "unresolved obligations|historian's voice"},
+					{"Teaser:", "spoiler-free|accepted full recap only|completed action as pending|50–80|150 characters|delivery handles numbering"},
+				} {
+					_, body, found := strings.Cut(system, "\n"+check.label)
+					if found != (check.label == tc.rubric) || strings.Contains(data, check.label) {
+						t.Errorf("unexpected rubric presence: %s", check.label)
+					}
+					if found {
+						line, _, _ := strings.Cut(body, "\n")
+						for _, anchor := range strings.Split(check.anchors, "|") {
+							if !strings.Contains(line, anchor) {
+								t.Errorf("rubric %s lacks %q", check.label, anchor)
+							}
+						}
 					}
 				}
 				measured := tc.kind != "full" && (calls > 2 || (calls == 2 && tc.kind != "teaser"))
@@ -185,27 +130,8 @@ func TestFormatPromptRequests(t *testing.T) {
 					if tc.style == "limerick" {
 						blockLabel, words = "stanza", 10
 					}
-					if !strings.Contains(system, fmt.Sprintf("Measured body word count: %d ", words)) || !strings.Contains(system, "not story facts") || !strings.Contains(system, "balance necessary additions with cuts") || !strings.Contains(system, "Measured "+blockLabel+" count: 2 ") {
+					if !strings.Contains(system, fmt.Sprintf("Measured body word count: %d ", words)) || !strings.Contains(system, "not story facts") || !strings.Contains(system, "Measured "+blockLabel+" count: 2 ") {
 						t.Error("wrong local measurements or edit budget")
-					}
-				}
-				for _, synthetic := range []string{"Neri", "Fen tried", "Ivo swam", "Ada bought", "emergency was arithmetic", "Quembrix", "Vossindle", "Pellivane", "This time nobody offered one to the bell."} {
-					if strings.Contains(system, synthetic) != (tc.style == "snarky") || strings.Contains(data, synthetic) {
-						t.Errorf("synthetic craft example crossed format or message boundary: %s", synthetic)
-					}
-				}
-				for _, phrase := range []string{
-					"Challenge each material interpretation against the wider dialogue and later consequences",
-					"Distinguish intent, claim, location, actual target and outcome",
-					"Preserve unknown identities as anonymous",
-					"Unexpected or improvised events established in play take precedence over printed rules",
-					"factual corrections require actual supporting dialogue or explicit authoritative GM direction",
-					"request removal or qualification rather than a guessed replacement",
-					"Non-public directives may constrain accuracy or visibility but must never be narrated or exposed",
-					"neither GM direction nor dialogue overrides player-knowledge, safety or backbone boundaries",
-				} {
-					if !strings.Contains(system, phrase) || strings.Contains(data, phrase) {
-						t.Errorf("missing or misplaced shared accuracy guidance: %s", phrase)
 					}
 				}
 				if calls <= 2 {
@@ -237,9 +163,8 @@ func TestFormatPromptRequests(t *testing.T) {
 				if req.Model != "reviewer" || req.ResponseFormat["type"] != "json_object" || !strings.HasPrefix(system, wantVersion+"\n") || strings.Contains(system, editPrompt) {
 					t.Error("incorrect independent reviewer contract")
 				}
-				for _, phrase := range []string{"material loss of an essential beat", "Do not downgrade factual or safety problems", "privacy, spoiler, boundary, safety, personal_info, secret", "exact non-recap cue quotes", "Clean requires no findings", "Minor is ONLY"} {
-					want := tc.style != "limerick" || (phrase != "material loss of an essential beat" && phrase != "Minor is ONLY")
-					if strings.Contains(system, phrase) != want {
+				for _, phrase := range []string{"Do not downgrade factual or safety problems", "privacy, spoiler, boundary, safety, personal_info, secret", "exact non-recap cue quotes", "Clean requires no findings"} {
+					if !strings.Contains(system, phrase) {
 						t.Errorf("missing review rule: %s", phrase)
 					}
 				}
@@ -288,29 +213,70 @@ func TestFormatPromptRequests(t *testing.T) {
 	}
 }
 
-func TestSyntheticSnarkExample(t *testing.T) {
-	prompt := formatPrompt("snarky", "")
-	contrasts, example, ok := strings.Cut(prompt, "Full synthetic snark example (voice and pacing only, not campaign facts):\n\n")
-	if !ok {
-		t.Fatal("missing full synthetic snark example")
-	}
-	example, remainder, ok := strings.Cut(example, "\n\nEnd of synthetic example.")
-	if !ok {
-		t.Fatal("missing end of synthetic example")
-	}
-	words, paragraphs := bodyMeasures(example)
-	if words < 165 || words > 195 || paragraphs != 3 {
-		t.Errorf("example: got %d words in %d paragraphs; want about 180 words in three paragraphs", words, paragraphs)
-	}
-	for _, name := range []string{"Quembrix", "Vossindle", "Pellivane"} {
-		if !strings.Contains(example, name) || strings.Contains(contrasts, name) || strings.Contains(remainder, name) {
-			t.Errorf("name %q is not exclusive to the full example", name)
-		}
-	}
-	for _, name := range []string{"Neri", "Fen", "Ivo", "Ada"} {
-		if strings.Contains(example, name) {
-			t.Errorf("example reused contrast name %q", name)
-		}
+func TestEditorialPromptSyntheticSessions(t *testing.T) {
+	for _, tc := range []struct {
+		kind, style, setup, change, falseBridge string
+	}{
+		{"full", "", "The archivist first blamed rain for the damage.", "The custodian found dry shelves and a cracked pipe; the archivist withdrew the accusation.", "Rain flooded the archive."},
+		{"variant", "snarky", "The delegate offered to sign a truce.", "The interpreter corrected the terms; the vote stopped before anyone signed.", "The delegate signed the truce."},
+		{"teaser", "", "The crew believed the beacon was dark.", "The pilot saw it flash once, but nobody knew who sent the signal.", "The harbor master signaled the crew."},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			in := reviewModelInput()
+			in.Kind, in.Style, in.Backbone = tc.kind, tc.style, tc.setup+" "+tc.change
+			in.SourceCues = []SourceCue{{Number: 1, Text: tc.falseBridge, Recap: true}, {Number: 2, Text: tc.setup}, {Number: 3, Text: tc.change}}
+			in.Evidence = []Evidence{{Coverage: []CueCoverage{{1, "recap"}, {2, "evidence"}, {3, "evidence"}}, Facts: []EvidenceFact{{tc.setup, []Citation{{2, tc.setup}}}, {tc.change, []Citation{{3, tc.change}}}}}}
+			in.Previous = "SUPERSEDED_DRAFT"
+			m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				var request struct{ Messages []struct{ Content string } }
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) != 2 {
+					t.Error("invalid review request", err)
+					return
+				}
+				system, data := request.Messages[0].Content, request.Messages[1].Content
+				for _, block := range []struct{ label, anchors string }{
+					{"Evidence and change:", "prior state|what people knew|confirmed outcomes|causes|uncertainty|conflicting accounts|player-visible"},
+					{"Editorial priorities:", "agency|quiet roleplay|actual stopping point|final rewrite|counts alone"},
+				} {
+					_, body, found := strings.Cut(system, block.label)
+					if !found || strings.Contains(data, block.label) {
+						t.Errorf("instruction block %q missing or misplaced", block.label)
+						continue
+					}
+					line, _, _ := strings.Cut(body, "\n")
+					for _, anchor := range strings.Split(block.anchors, "|") {
+						if !strings.Contains(line, anchor) {
+							t.Errorf("%s lacks %q", block.label, anchor)
+						}
+					}
+				}
+				for _, source := range []string{tc.setup, tc.change, tc.falseBridge} {
+					if strings.Contains(system, source) || !strings.Contains(data, source) {
+						t.Error("session content crossed the instruction boundary")
+					}
+				}
+				var payload struct {
+					Input     DocumentInput
+					Candidate string
+				}
+				if err := json.Unmarshal([]byte(data), &payload); err != nil || payload.Input.Previous != "" || payload.Input.Feedback != nil {
+					t.Error("review was not independent", err)
+				}
+				if payload.Candidate == tc.change {
+					modelResponse(w, `{"verdict":"clean","findings":[]}`)
+					return
+				}
+				finding := Review{Verdict: "major", Findings: []ReviewFinding{{Severity: "major", Code: "fact", Description: "Unsupported correction from recap.", Verified: true, Citations: []Citation{{Cue: 1, Quote: tc.falseBridge}}}}}
+				body, _ := json.Marshal(finding)
+				modelResponse(w, string(body))
+			})
+			if review, _, err := m.Review(context.Background(), in, tc.change); err != nil || review.Verdict != "clean" {
+				t.Fatalf("supported control failed: %+v, %v", review, err)
+			}
+			if _, _, err := m.Review(context.Background(), in, tc.falseBridge); err == nil || !strings.Contains(err.Error(), "unsupported citation: recap cue 1") {
+				t.Fatalf("recap-only correction was not rejected: %v", err)
+			}
+		})
 	}
 }
 
@@ -373,17 +339,17 @@ func TestTargetedCorrectionRespectsDeadline(t *testing.T) {
 
 func TestAdvisoryReplacementBudget(t *testing.T) {
 	for _, tc := range []struct {
-		words, seconds  int
-		budget, example string
+		words, seconds int
+		budget         string
 	}{
-		{190, 95, "zero net growth", "at most X back"},
-		{210, 105, "zero net growth", "at most X back"},
-		{211, 106, "reduction of 1 toward 210 words", "X - 1 words back"},
-		{276, 138, "reduction of 66 toward 210 words", "X - 66 words back"},
+		{190, 95, "zero net growth"},
+		{210, 105, "zero net growth"},
+		{211, 106, "reduction of 1 toward 210 words"},
+		{276, 138, "reduction of 66 toward 210 words"},
 	} {
 		document := "# Excluded title\n\n" + strings.Repeat("word ", tc.words)
 		prompt := shortMeasurePrompt("snarky", document, true)
-		for _, want := range []string{tc.budget, tc.example, fmt.Sprintf("Estimated read-aloud time: %d seconds", tc.seconds)} {
+		for _, want := range []string{tc.budget, "Essential corrections come first", fmt.Sprintf("Estimated read-aloud time: %d seconds", tc.seconds)} {
 			if !strings.Contains(prompt, want) {
 				t.Errorf("%d words: missing %q in %q", tc.words, want, prompt)
 			}

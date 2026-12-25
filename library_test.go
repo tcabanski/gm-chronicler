@@ -219,7 +219,7 @@ func TestLibrarySixPDFSelection(t *testing.T) {
 		t.Fatal(entries, e)
 	}
 	for _, s := range entries {
-		if s.Scope != "disabled" || s.Parts != 4 {
+		if s.Scope != "disabled" || s.Parts != 3 {
 			t.Fatal(s)
 		}
 	}
@@ -618,6 +618,81 @@ func TestLibraryRediscoveryPolicy(t *testing.T) {
 	}
 }
 
+func TestLibraryIngestDeclaredHistoryScopes(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Synthetic")
+	base := "RPG/Campaigns/" + c.ObsidianFolder + "/"
+	files := []struct {
+		path, text, played string
+		number             int
+	}{
+		{"Session Notes.md", "# 8: Draft at Sunrise\nLooseleaf itinerary.\n\n## Summary\nLooseleaf treaty ratified.\n### Sealed envelope <!-- marker -->\nLooseleaf hidden annex.", "Looseleaf treaty ratified.", 8},
+		{"Session Notes/0021 - Finale.md", "Finale\n======\nWarehouse inventory\n-------------------\nLooseleaf crate tally.\n\nSummary\n-------\nLooseleaf vault opened.", "Looseleaf vault opened.", 21},
+		{"Transcripts/0034 - Orchard.notes-transcript.md", "# Transcript\nLooseleaf orchard replanted.\n## Follow-up call\nLooseleaf private call.", "Looseleaf orchard replanted.", 34},
+	}
+	var paths []string
+	for _, f := range files {
+		sourceFixture(t, a.cfg.Vault, base+f.path, f.text)
+		paths = append(paths, base+f.path)
+	}
+	load := func(paths []string) *httptest.ResponseRecorder {
+		return localJSON(a, "/api/library/import", map[string]any{"campaign": c.ID, "paths": paths})
+	}
+	ambiguous := base + "Session Notes/0055 - Lookout.md"
+	sourceFixture(t, a.cfg.Vault, ambiguous, "# Lookout\n## Binder contents\nLooseleaf undisclosed.")
+	if w := load(append(slices.Clone(paths), ambiguous)); w.Code != 400 || !strings.Contains(w.Body.String(), "Summary") || strings.Contains(w.Body.String(), "undisclosed") {
+		t.Fatal("ambiguous ingest did not fail safely:", w.Code, w.Body.String())
+	}
+	if got, err := libraryEntries(a.db, c.ID); err != nil || len(got) != 0 {
+		t.Fatal("failed ingest was not atomic", got, err)
+	}
+	// An explicit refresh must reparse even if the original bytes didn't change.
+	raw := []byte(files[0].text)
+	old := libraryEntry{librarySource: librarySource{ID: randomID(), Path: paths[0], Name: files[0].path, Role: "history", Scope: "previous", Number: files[0].number, Parts: 1, Revision: 1}, Digest: hash(raw)}
+	old.Material = old.Digest + ":history:8"
+	tx, err := a.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := libraryIndex(tx, old.Digest, old.Material, raw, []SourcePart{{Locator: "line 2", Text: "Looseleaf hidden annex."}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := libraryInsert(tx, c.ID, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if w := load(paths); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if prior, err := libraryRevision(a.db, c.ID, old.ID, 1); err != nil || prior != old {
+		t.Fatal("legacy revision changed", prior, err)
+	}
+	if current, err := libraryRevision(a.db, c.ID, old.ID, 0); err != nil || current.Revision != 2 || current.Material == old.Material {
+		t.Fatal("explicit refresh kept stale index", current, err)
+	}
+	entries, err := libraryEntries(a.db, c.ID)
+	if err != nil || len(entries) != 3 {
+		t.Fatal(entries, err)
+	}
+	for i, f := range files {
+		if eligible := eligibleLibraryEntries(slices.Clone(entries), f.number); len(eligible) != i {
+			t.Fatalf("session %d: cutoff included current/future history or missed prior", f.number)
+		}
+		for _, entry := range entries {
+			if entry.Path != base+f.path {
+				continue
+			}
+			hits, err := a.libraryParts(entry, "Looseleaf", 10)
+			if err != nil || entry.Number != f.number || len(hits) != 1 || hits[0].Text != f.played {
+				t.Fatalf("session %d: wrong indexed scope: %+v, %v", f.number, hits, err)
+			}
+		}
+	}
+}
+
 func TestLibrarySessionZero(t *testing.T) {
 	a := privateTestApp(t)
 	c := libraryTestCampaign(t, a, "Synthetic")
@@ -723,6 +798,9 @@ func TestLibrarySessionZero(t *testing.T) {
 	sourceFixture(t, a.cfg.Vault, unknown, "# Welcome\n## Summary\nLantern unnumbered.")
 	if w := importPaths(unknown); w.Code != 400 || !strings.Contains(w.Body.String(), "No played sessions found") || strings.Contains(w.Body.String(), "Unnumbered") {
 		t.Fatal("wrong unnumbered diagnostic", w.Code, w.Body.String())
+	}
+	if err := os.Remove(filepath.Join(a.cfg.Vault, standalone)); err != nil {
+		t.Fatal(err)
 	}
 	wrong := base + "Session Notes/0000 - Mismatch.md"
 	sourceFixture(t, a.cfg.Vault, wrong, "# #1: Synthetic name\nLantern mismatch.")
@@ -849,6 +927,19 @@ func TestLibraryRememberVerifiedHistory(t *testing.T) {
 	ld := RunData{Settings: c.settings()}
 	if e = a.freezeResearch(later, &ld); e != nil {
 		t.Fatal(e)
+	}
+	pin, e := a.pinnedResearch(later, ld)
+	if e != nil {
+		t.Fatal(e)
+	}
+	older, e := a.libraryMemoryNotes(pin, "", true)
+	if e != nil || len(older) != 2 {
+		t.Fatal("expected both eligible original cues without any search phrase", older, e)
+	}
+	for _, note := range older {
+		if !strings.Contains(note.Path, "session 1]") || strings.Contains(note.Text, "Invented outcome") {
+			t.Fatal("semantic lookup used a recent or unsupported memory", note)
+		}
 	}
 	for _, q := range []string{"Roll", "Invented outcome", "Hello"} {
 		notes, e = a.researchNotes(later, ld, []string{q})

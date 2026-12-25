@@ -26,7 +26,7 @@ func stanzaPatch(before, after string) string {
 }
 
 func TestLimerickAdvisory(t *testing.T) {
-	for _, code := range []string{"meter", "rhyme", "rhythm", "wording", "voice", "humor", "humour", "pacing", "cadence"} {
+	for _, code := range []FindingCode{"spelling", "punctuation", "grammar"} {
 		for _, tc := range []struct {
 			name, severity string
 			verified       bool
@@ -39,7 +39,7 @@ func TestLimerickAdvisory(t *testing.T) {
 			{name: "unverified", severity: "minor"},
 			{name: "evidence-linked", severity: "minor", verified: true, citations: []Citation{{Cue: 1, Quote: "We leave."}}},
 		} {
-			t.Run(code+"/"+tc.name, func(t *testing.T) {
+			t.Run(string(code)+"/"+tc.name, func(t *testing.T) {
 				f := ReviewFinding{Code: code, Severity: tc.severity, Verified: tc.verified, Citations: tc.citations}
 				if got := limerickAdvisory(f); got != tc.want {
 					t.Fatalf("limerickAdvisory = %t, want %t", got, tc.want)
@@ -59,8 +59,9 @@ func TestGenerateLimerickSelection(t *testing.T) {
 	const loser = "LOSING_DRAFT\nB\nC\nD\nE"
 	const malformed = "# MALFORMED_DRAFT\nB\nC\nD\nE"
 	const awkward = `{"verdict":"minor","findings":[{"severity":"minor","code":"style","description":"Fix the awkward rhyme in the first stanza.","verified":true,"citations":[]}]}`
-	meter := strings.Replace(awkward, `"code":"style"`, `"code":"meter"`, 1)
-	const factual = `{"severity":"major","code":"accuracy","description":"Remove the invented theft.","verified":true,"citations":[]}`
+	meter := strings.Replace(awkward, `"severity":"minor","code":"style"`, `"severity":"suggestion","code":"style"`, 1)
+	meter = strings.Replace(meter, `"verdict":"minor"`, `"verdict":"suggestion"`, 1)
+	const factual = `{"severity":"major","code":"fact","description":"Remove the invented theft.","verified":true,"citations":[]}`
 	const style = `{"severity":"suggestion","code":"style","description":"Optional smoother rhyme.","verified":true,"citations":[]}`
 	const mixed = `{"verdict":"major","findings":[` + factual + `,` + style + `]}`
 	const clean = `{"verdict":"clean","findings":[]}`
@@ -71,23 +72,28 @@ func TestGenerateLimerickSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name, decision, review, edit, comparison, state string
 		whole, zero, locked                             bool
+		second, policy, outcome                         string
 	}{
 		{name: "legacy adoption", decision: winnerDecision, review: mixed, edit: patch, comparison: adopt, state: "accepted"},
 		{name: "whole adoption", decision: winnerDecision, review: mixed, edit: patch, comparison: adopt, state: "accepted", whole: true},
 		{name: "whole dialogue", decision: winnerDecision, review: clean, state: "accepted", whole: true},
 		{name: "minor style", decision: winnerDecision, review: awkward, state: "accepted with warnings"},
-		{name: "minor meter", decision: winnerDecision, review: meter, state: "accepted with warnings"},
-		{name: "unknown minor", decision: winnerDecision, review: strings.Replace(awkward, `"style"`, `"unknown"`, 1), edit: patch, comparison: reject, state: "held"},
-		{name: "unverified minor", decision: winnerDecision, review: strings.Replace(awkward, `"verified":true`, `"verified":false`, 1), edit: patch, comparison: reject, state: "held"},
-		{name: "evidence-linked minor", decision: winnerDecision, review: strings.Replace(awkward, `"citations":[]`, `"citations":[{"cue":1,"quote":"We leave."}]`, 1), edit: patch, comparison: reject, state: "held"},
+		{name: "advisory meter", decision: winnerDecision, review: meter, state: "accepted"},
+		{name: "unknown minor", decision: winnerDecision, review: strings.Replace(awkward, `"style"`, `"unknown"`, 1), state: "held"},
+		{name: "unverified minor", decision: winnerDecision, review: strings.Replace(awkward, `"verified":true`, `"verified":false`, 1), edit: patch, comparison: reject, state: "accepted with warnings"},
+		{name: "evidence-linked minor", decision: winnerDecision, review: strings.Replace(awkward, `"citations":[]`, `"citations":[{"cue":1,"quote":"We leave."}]`, 1), edit: patch, comparison: reject, state: "accepted with warnings"},
 		{name: "zero cap", decision: winnerDecision, review: mixed, state: "accepted with warnings", zero: true},
-		{name: "protected hold", decision: winnerDecision, review: strings.Replace(mixed, `"accuracy"`, `"spoiler"`, 1), state: "held", whole: true},
-		{name: "worse", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, state: "held"},
-		{name: "unresolved", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"major","findings":[` + factual + `]}`, state: "held"},
-		{name: "no affirmative", decision: winnerDecision, review: mixed, edit: patch, comparison: clean, state: "held"},
-		{name: "invalid comparison", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":false,"adopt":true,"verdict":"clean","findings":[]}`, state: "held"},
-		{name: "unchanged edit", decision: winnerDecision, review: mixed, edit: `{"edits":[]}`, state: "held"},
-		{name: "invalid edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(stanza, fixedStanza+"\n\n"+other), state: "held"},
+		{name: "protected hold", decision: winnerDecision, review: strings.Replace(mixed, `"fact"`, `"spoiler"`, 1), state: "held", whole: true},
+		{name: "worse", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, state: "accepted with warnings", outcome: "comparison declined"},
+		{name: "decline then adopt", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, second: adopt, state: "accepted", outcome: "comparison declined", whole: true},
+		{name: "decline twice", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, second: reject, state: "accepted with warnings", outcome: "comparison declined"},
+		{name: "strict decline", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, state: "held", policy: "hold", outcome: "comparison declined"},
+		{name: "unresolved", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"major","findings":[` + factual + `]}`, state: "accepted with warnings"},
+		{name: "no affirmative", decision: winnerDecision, review: mixed, edit: patch, comparison: clean, state: "accepted with warnings", outcome: "invalid comparison"},
+		{name: "invalid comparison", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":false,"adopt":true,"verdict":"clean","findings":[]}`, state: "accepted with warnings", outcome: "invalid comparison"},
+		{name: "compound comparison code", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"suggestion","findings":[` + strings.Replace(style, `"style"`, `"style+fact"`, 1) + `]}`, state: "accepted with warnings", outcome: "invalid comparison"},
+		{name: "unchanged edit", decision: winnerDecision, review: mixed, edit: `{"edits":[]}`, state: "accepted with warnings"},
+		{name: "invalid edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(stanza, fixedStanza+"\n\n"+other), state: "accepted with warnings"},
 		{name: "comparison transport", decision: winnerDecision, review: mixed, edit: patch, comparison: "HTTP failure", state: "revising", locked: true},
 		{name: "unsafe comparison", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"synthetic\u002dpassword-only","findings":[]}`, state: "revising", locked: true},
 		{name: "unsafe edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(stanza, fixedStanza+"synthetic-password-only"), state: "revising", locked: true},
@@ -103,10 +109,14 @@ func TestGenerateLimerickSelection(t *testing.T) {
 			var firstInput string
 			choices, reviews, fixes, comparisons, manual := 0, 0, 0, 0, false
 			var prior Document
-			cap, wantCap := 5, 1
-			if tc.zero {
-				cap, wantCap = 0, 0
+			cap := 1
+			if tc.second != "" || tc.locked || tc.name == "protected hold" {
+				cap = 2
 			}
+			if tc.zero {
+				cap = 0
+			}
+			adopted := tc.comparison == adopt || tc.second == adopt
 			var a *App
 			var r Run
 			a, r = evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
@@ -126,7 +136,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 				switch {
 				case strings.HasPrefix(prompt, limerickCandidateVersion+"\n"):
 					_, angle, ok := strings.Cut(prompt, "\nCreative angle: ")
-					if !ok || strings.Contains(strings.Join(angles, "\n"), angle) || !strings.Contains(prompt, "Compose the punchline first") || !strings.Contains(prompt, "So much for a pie in the sky.") {
+					if !ok || strings.Contains(strings.Join(angles, "\n"), angle) || !strings.Contains(prompt, limerickExamples) || !strings.Contains(prompt, "AABBA") || strings.Contains(prompt, shortMeasurePrompt("limerick", full, false)) {
 						t.Error("missing distinct angle or verse craft guidance")
 					}
 					angles = append(angles, angle)
@@ -138,7 +148,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						t.Error("initial writers did not receive isolated, identical grounding on the pinned route")
 					}
 					stored, err := a.load(r.ID)
-					if d := findDoc(&stored, "limerick"); err != nil || d == nil || d.State != "drafting" || d.Text != "" || d.Used != 0 || d.Max != wantCap {
+					if d := findDoc(&stored, "limerick"); err != nil || d == nil || d.State != "drafting" || d.Text != "" || d.Used != 0 || d.Max != cap {
 						t.Error("competition not reserved without using rewrite slots")
 					}
 					if len(angles) == 2 && tc.name == "unsafe candidate" {
@@ -172,13 +182,17 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						t.Error("comparison lacked intact poems, full review context, pinned route or explicit craft check")
 					}
 					stored, err := a.load(r.ID)
-					if d := findDoc(&stored, "limerick"); err != nil || d == nil || d.Text != winner || d.Revision != 1 || d.State != "revising" || d.Used != 1 || string(d.Review) != string(prior.Review) {
+					if d := findDoc(&stored, "limerick"); err != nil || d == nil || d.Text != winner || d.Revision != 1 || d.State != "revising" || d.Used != fixes || string(d.Review) != string(prior.Review) {
 						t.Error("tentative correction replaced the durable reviewed winner")
 					}
 					if tc.comparison == "HTTP failure" {
 						w.WriteHeader(http.StatusBadGateway)
 					} else {
-						modelResponse(w, tc.comparison)
+						response := tc.comparison
+						if comparisons == 2 {
+							response = tc.second
+						}
+						modelResponse(w, response)
 					}
 				case call.Model == "verse-reviewer":
 					reviews++
@@ -187,7 +201,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						Candidate string
 					}
 					want := winner
-					if manual && tc.comparison == adopt {
+					if manual && adopted {
 						want = fixed
 					}
 					if json.Unmarshal([]byte(body), &in) != nil || in.Candidate != want || in.Input.Previous != "" || in.Input.Feedback != nil || in.Input.Backbone != full || !strings.Contains(prompt, limerickReviewPrompt) || strings.Contains(prompt, reviewPromptSeverity) || !strings.Contains(body, "We’re taking the blue lantern.") || tc.whole && len(in.Input.Dialogue) != 2 || !tc.whole && len(in.Input.SourceCues) != 2 {
@@ -198,14 +212,17 @@ func TestGenerateLimerickSelection(t *testing.T) {
 					} else {
 						modelResponse(w, tc.review)
 					}
-				case call.Model == "verse-writer":
+				case call.Model == "verse-writer" || call.Model == "verse-escalated":
 					fixes++
+					if (call.Model == "verse-escalated") != (fixes == 2) {
+						t.Error("wrong pinned verse writer for correction attempt", fixes)
+					}
 					var in DocumentInput
 					if json.Unmarshal([]byte(body), &in) != nil || in.Previous != winner || in.Feedback == nil || len(in.Feedback.Findings) != 1 || strings.Contains(body, "Optional smoother rhyme") || !strings.Contains(prompt, limerickEditPrompt) || strings.Contains(prompt, editPrompt) || strings.Contains(prompt, shortVariantPrompt) {
 						t.Error("correction received advisory feedback or wrong patch contract")
 					}
 					stored, err := a.load(r.ID)
-					if d := findDoc(&stored, "limerick"); err != nil || d == nil || d.Text != winner || d.State != "revising" || d.Used != 1 || len(d.Review) == 0 {
+					if d := findDoc(&stored, "limerick"); err != nil || d == nil || d.Text != winner || d.State != "revising" || d.Used != fixes || len(d.Review) == 0 || fixes > 1 && (string(d.Review) != string(prior.Review) || !slices.Equal(d.Findings, prior.Findings)) {
 						t.Error("correction did not reserve the original reviewed winner")
 					} else {
 						prior = *d
@@ -242,7 +259,13 @@ func TestGenerateLimerickSelection(t *testing.T) {
 			}
 			w, v := m.Writer, m.Reviewer
 			w.Model, v.Model = "verse-writer", "verse-reviewer"
-			m.Documents = map[string]DocumentModels{"limerick": {Writer: &w, Reviewer: &v, MaxRewrites: &cap}}
+			verse := DocumentModels{Writer: &w, Reviewer: &v, MaxRewrites: &cap, AcceptancePolicy: tc.policy}
+			if cap == 2 {
+				stronger := w
+				stronger.Model = "verse-escalated"
+				verse.WriterEscalation = []WriterEscalation{{FromRewrite: 2, Route: stronger}}
+			}
+			m.Documents = map[string]DocumentModels{"limerick": verse}
 			if tc.whole {
 				verifier := m.Reviewer
 				verifier.Model = "verifier"
@@ -281,22 +304,46 @@ func TestGenerateLimerickSelection(t *testing.T) {
 					t.Fatal("failed selection saved or reviewed a draft", d.State)
 				}
 			} else {
-				wantFixes, wantComparisons := 0, 0
+				wantFixes, wantComparisons, wantReviews := 0, 0, 1
+				if tc.name == "unknown minor" {
+					wantReviews = 2
+					if len(d.Review) != 0 || len(d.Findings) != 1 || !strings.Contains(d.Findings[0], "review rejected twice") {
+						t.Fatalf("invalid review was saved or mistaken for repair feedback: %+v", d)
+					}
+				}
 				if tc.edit != "" {
 					wantFixes = 1
 				}
 				if tc.comparison != "" {
 					wantComparisons = 1
 				}
-				if d.State != tc.state || d.Max != wantCap || d.Used != wantFixes || reviews != 1 || fixes != wantFixes || comparisons != wantComparisons {
+				if tc.second != "" {
+					wantFixes, wantComparisons = 2, 2
+				}
+				if d.State != tc.state || d.Max != cap || d.Used != wantFixes || reviews != wantReviews || fixes != wantFixes || comparisons != wantComparisons {
 					t.Fatalf("unexpected editorial outcome: state=%s max=%d used=%d reviews=%d fixes=%d comparisons=%d", d.State, d.Max, d.Used, reviews, fixes, comparisons)
 				}
-				if tc.comparison == adopt {
+				if adopted {
 					if d.Text != fixed || d.Revision != 2 || len(d.History) != 1 || d.History[0].Text != winner || d.History[0].State != "held" || string(d.Review) != `{"verdict":"suggestion","findings":[`+style+`]}` {
 						t.Fatalf("approved edit or verified suggestion not committed together: %+v", d)
 					}
 				} else if d.Text != winner || d.Revision != 1 || len(d.History) != 0 || (fixes > 0 && (string(d.Review) != string(prior.Review) || !slices.Equal(d.Findings, prior.Findings))) || ((tc.review == awkward || tc.review == meter) && string(d.Review) != tc.review) {
 					t.Fatalf("original candidate, verdict or findings changed: %+v", d)
+				}
+			}
+			if success && !tc.locked && fixes > 0 {
+				events, err := a.events(0, 1000)
+				var last *EventReview
+				found := tc.outcome == ""
+				for _, e := range events {
+					if e.Review != nil && e.Review.Kind == d.Kind {
+						last = e.Review
+					}
+					found = found || e.Stage == "limerick correction" && strings.Contains(e.Detail, tc.outcome)
+				}
+				var v Review
+				if err != nil || !found || json.Unmarshal(d.Review, &v) != nil || last == nil || last.State != d.State || last.Revision != d.Revision || last.Highest != v.Verdict {
+					t.Fatalf("missing correction outcome or terminal verdict: %s, %+v", tc.outcome, last)
 				}
 			}
 			priorCalls := [3]int{reviews, fixes, comparisons}

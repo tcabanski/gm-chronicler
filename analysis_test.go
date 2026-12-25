@@ -441,7 +441,7 @@ func TestWholeGenerate(t *testing.T) {
 			if fixtureSelectLimerick(w, request.Messages[0].Content) {
 				return
 			}
-			if strings.HasPrefix(request.Messages[0].Content, comparisonVersion+"\n") {
+			if strings.HasPrefix(request.Messages[0].Content, fullComparisonVersion+"\n") {
 				calls[len(calls)-1] = "compare"
 				var in compressionComparison
 				if json.Unmarshal([]byte(body), &in) != nil || in.Original != "The party left. They left without delay." || in.Compressed != "The party left." || in.Input.Previous != "" || in.Input.Feedback != nil || len(in.Input.SourceCues) != 0 || len(in.Input.Dialogue) != 8 || !in.Input.Dialogue[0].Recap || in.Input.Dialogue[7].Text != "Beat 8." || len(in.Input.Evidence) != 1 || len(in.Input.Evidence[0].Facts) != 7 || len(in.Input.Evidence[0].Coverage) != 0 || !reflect.DeepEqual(in.Input.Dialogue, fullReviewInput.Dialogue) || !reflect.DeepEqual(in.Input.Evidence, fullReviewInput.Evidence) {

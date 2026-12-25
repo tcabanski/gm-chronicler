@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -160,30 +159,9 @@ func chronicleWords(text string) int {
 	return len(bodyWord.FindAllStringIndex(text, -1))
 }
 
-// ponytail: capitalized Unicode words recurring in played text approximate names;
-// add entity resolution only if real campaigns need it. No prep or extra model call.
-func chronicleNames(text string, capitalized bool) map[string]bool {
-	names := map[string]bool{}
-	for _, word := range strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) }) {
-		first, _ := utf8.DecodeRuneInString(word)
-		key := strings.ToLower(word)
-		if capitalized {
-			if !unicode.IsUpper(first) || utf8.RuneCountInString(word) < 3 {
-				continue
-			}
-			switch key {
-			case "the", "and", "but", "they", "their", "then", "when", "after", "before", "during", "with", "from", "this", "that", "while", "later", "once", "meanwhile", "finally", "however", "upon", "session", "campaign":
-				continue
-			}
-		}
-		names[key] = true
-	}
-	return names
-}
-
-// Return a contiguous suffix of whole paragraphs and, if helpful, a few older
-// complete paragraphs. Keep older matches separate so they cannot imply chronology.
-func chronicleWindow(history, backbone string, limit int) (prior, relevant string) {
+// Return a contiguous suffix and at most two older whole paragraphs matching
+// analyst concepts literally. Older text stays separate from the chronology.
+func chronicleWindow(history, concept string, limit int, more ...string) (prior, relevant string) {
 	paragraphs := chronicleParagraphs(history)
 	counts := make([]int, len(paragraphs))
 	for i, p := range paragraphs {
@@ -200,28 +178,29 @@ func chronicleWindow(history, backbone string, limit int) (prior, relevant strin
 	if start == 0 {
 		return strings.Join(paragraphs, "\n\n"), ""
 	}
-	wanted := chronicleNames(backbone, true)
+	_, concepts := librarySearchTerms(append([]string{concept}, more...))
+	if len(concepts) == 0 {
+		return strings.Join(paragraphs[start:], "\n\n"), ""
+	}
+	for i, concept := range concepts {
+		concepts[i] = " " + concept + " "
+	}
 	for _, p := range paragraphs[start:] {
-		for name := range chronicleNames(p, false) {
-			delete(wanted, name)
-		}
+		phrase := libraryPhrase(p)
+		concepts = slices.DeleteFunc(concepts, func(c string) bool { return strings.Contains(phrase, c) })
 	}
 	// Reserve at most a fifth of the budget for older matches, never the newest
 	// paragraph. Prefer recent matches and at most two paragraphs.
 	olderLimit := min(400, limit/5)
 	var older []string
 	olderWords := 0
-	for i := start - 1; i >= 0 && len(older) < 2 && len(wanted) > 0; i-- {
+	for i := start - 1; i >= 0 && len(older) < 2 && len(concepts) > 0; i-- {
 		words := counts[i]
 		if words > olderLimit-olderWords || words > limit-olderWords-counts[len(paragraphs)-1] {
 			continue
 		}
-		names := chronicleNames(paragraphs[i], true)
-		found := false
-		for name := range names {
-			found = found || wanted[name]
-		}
-		if !found {
+		phrase := libraryPhrase(paragraphs[i])
+		if !slices.ContainsFunc(concepts, func(c string) bool { return strings.Contains(phrase, c) }) {
 			continue
 		}
 		olderWords += words
@@ -230,9 +209,7 @@ func chronicleWindow(history, backbone string, limit int) (prior, relevant strin
 			start++
 		}
 		older = append(older, paragraphs[i])
-		for name := range names {
-			delete(wanted, name)
-		}
+		concepts = slices.DeleteFunc(concepts, func(c string) bool { return strings.Contains(phrase, c) })
 	}
 	slices.Reverse(older)
 	return strings.Join(paragraphs[start:], "\n\n"), strings.Join(older, "\n\n")

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -198,17 +197,10 @@ func (a *App) generate(r *Run) error {
 			}
 			return nil
 		}
-		limit := m.RewriteLimit(kind)
-		switch kind {
-		case "full":
-			limit = min(limit, 2)
-		case "limerick":
-			limit = min(limit, 1)
-		}
-		r.Documents = append(r.Documents, Document{Kind: kind, Max: limit, State: "drafting"})
+		r.Documents = append(r.Documents, Document{Kind: kind, Max: m.RewriteLimit(kind), State: "drafting"})
 		d = findDoc(r, kind)
 		if kind == "campaign so far" {
-			if _, err := chronicleMode(data, m); err != nil {
+			if err := chronicleHistoryReady(data, m, r.Number); err != nil {
 				d.State, d.Findings = "held", []string{err.Error()}
 				if e = a.checkpoint(r, "draft", err.Error()); e != nil {
 					return e
@@ -249,6 +241,17 @@ func (a *App) rememberVerified(r Run, m *Models) error {
 	return nil
 }
 
+func chronicleHistoryReady(data RunData, m *Models, number int) error {
+	mode, err := chronicleMode(data, m)
+	if err == nil && mode == "bootstrap" {
+		prior, err := priorHistoryInput(data, number, true)
+		if err != nil || prior == "" {
+			return errHistoryHold
+		}
+	}
+	return err
+}
+
 func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, models ...*Models) DocumentInput {
 	data, _ := runData(r)
 	// vaultContext appends Session Notes.md last, with this exact delimiter.
@@ -266,8 +269,8 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 		if len(models) != 0 {
 			m = models[0]
 		}
-		base := analysisContext(data, m, r.Number)
-		in.Context, in.Prior = base.Context, base.Prior
+		base, err := analysisContext(data, m, r.Number)
+		in.Context, in.Prior, in.historyErr = base.Context, base.Prior, err
 	}
 	switch d.Kind {
 	case "teaser":
@@ -297,14 +300,18 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 		switch in.ChronicleMode {
 		case "bootstrap":
 			in.Title = "Campaign Summary So Far"
-			in.Prior = chronicleBootstrapHistory(data.Aggregate, r.Number)
+			in.Prior, in.historyErr = priorHistoryInput(data, r.Number, true)
 			if !in.whole {
 				// Keep cast and explicit control notes, not the legacy combined context.
 				in.Context = slices.Clone(data.CastContext)
 			}
 		case "continuation":
 			if chronicleBeforeSession(data, r.Number) {
-				in.Prior, in.PriorRelevant = chronicleWindow(data.Chronicle.Text, in.Backbone, m.chronicleContextWords())
+				var concepts []string
+				if in.whole && in.Backbone != "" {
+					concepts = analysisResearchTopics(data.Analysis)
+				}
+				in.Prior, in.PriorRelevant = chronicleWindow(data.Chronicle.Text, "", m.chronicleContextWords(), concepts...)
 			}
 		}
 		if !in.whole && len(data.Cast) > 0 {
@@ -319,19 +326,24 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 	}
 	if len(d.Review) > 0 {
 		var v Review
-		if json.Unmarshal(d.Review, &v) == nil {
-			if finding := mechanicalFinding(d, r); finding != "" {
-				v.Verdict = "major"
-				v.Findings = append(v.Findings, ReviewFinding{Severity: "major", Code: "mechanical", Description: finding, Verified: true, Citations: []Citation{}})
+		if strictJSON(string(d.Review), &v) == nil {
+			if _, err := EvaluateReview(v); err == nil {
+				sanitizeReview(&v)
+				if finding := mechanicalFinding(d, r); finding != "" {
+					v.Verdict = "major"
+					v.Findings = append(v.Findings, ReviewFinding{Severity: "major", Code: findingMechanical, Description: finding, Verified: true, Citations: []Citation{}})
+				}
+				in.Feedback = &v
 			}
-			in.Feedback = &v
 		}
 	}
 	return in
 }
 func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, direction string) error {
+	var diagnostic string
 	for {
 		in := documentInput(*r, *d, cues, ev, m)
+		in.editReason, diagnostic = diagnostic, ""
 		if direction != "" {
 			in.Context = append(in.Context, ContextNote{Path: "Operator correction directions", Text: direction})
 		}
@@ -353,33 +365,42 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 		}
 		txt, u, e := m.Write(context.Background(), in, a.password)
 		a.usage(*r, u)
-		stage, detail := "review", d.Kind+": candidate saved, review reserved"
-		if e != nil {
-			rejected, ok := e.(rejectedEdit)
-			if !ok {
-				return editorialFailure("Writer", u, e)
-			}
-			if in.whole {
-				// An unchanged candidate must not acquire a more favorable verdict
-				// merely by repeating the same review after a rejected edit.
-				d.State = "held"
-				return a.reviewVerdict(r, d, d.Kind+": edit rejected; prior verdict retained", nil)
-			}
-			if direction != "" {
-				d.State = "held"
-				return fmt.Errorf("Writer edit rejected: %s; prior text unchanged; revise correction or edit manually", rejected)
-			}
-			stage = "edit rejected"
-			detail = fmt.Sprintf("%s revision %d attempt %d: %s; unchanged candidate, review reserved", d.Kind, d.Revision, d.Used, rejected)
-		} else {
-			if in.whole && d.Text != "" && txt == d.Text && len(d.Review) != 0 {
-				d.State = "held"
-				return a.reviewVerdict(r, d, d.Kind+": unchanged candidate; prior verdict retained", nil)
-			}
-			newCandidate(d, txt)
+		rejected, localRejection := e.(rejectedEdit)
+		if e != nil && !localRejection {
+			return editorialFailure("Writer", u, e)
 		}
+		// Teasers regenerate from the backbone; keep the existing review path for malformed hooks.
+		unchanged := e == nil && d.Text != "" && txt == d.Text && len(d.Review) != 0 &&
+			(d.Kind != "teaser" || in.whole || mechanicalFinding(*d, *r) == "")
+		if (localRejection || unchanged) && (direction == "" || in.whole) {
+			reason := "unchanged candidate"
+			if localRejection {
+				reason = rejected.Error()
+				if direction == "" {
+					detail := fmt.Sprintf("%s revision %d attempt %d: %s; prior candidate retained", d.Kind, d.Revision, d.Used, reason)
+					if err := a.checkpoint(r, "edit rejected", detail); err != nil {
+						return errors.New("Edit rejection could not be saved; reconcile before continuing")
+					}
+				}
+			}
+			prior := savedReview(*d)
+			automaticEdit := prior != nil && d.Used > 0 && direction == ""
+			if automaticEdit && d.Used < d.Max {
+				diagnostic = reason
+				if err := a.reserveRewrite(r, d, "; prior candidate retained: "+reason); err != nil {
+					return err
+				}
+				continue
+			}
+			return a.finishRetainedReview(r, d, m, prior, automaticEdit, reason)
+		}
+		if localRejection {
+			d.State = "held"
+			return fmt.Errorf("Writer edit rejected: %s; prior text unchanged; revise correction or edit manually", rejected)
+		}
+		newCandidate(d, txt)
 		d.State = "in review"
-		if e = a.checkpoint(r, stage, detail); e != nil {
+		if e = a.checkpoint(r, "review", d.Kind+": candidate saved, review reserved"); e != nil {
 			return errors.New("Review reservation could not be saved")
 		}
 		if d.Kind == "limerick" {
@@ -399,12 +420,16 @@ func (a *App) reviewAndReserveRewrite(r *Run, d *Document, m *Models, cues []Sou
 	if accepted(*d) || len(d.Review) == 0 || d.Used >= d.Max {
 		return false, nil
 	}
+	return true, a.reserveRewrite(r, d, "")
+}
+
+func (a *App) reserveRewrite(r *Run, d *Document, detail string) error {
 	d.Used++
 	d.State = "revising"
-	if err := a.checkpoint(r, "rewrite", fmt.Sprintf("%s: rewrite %d reserved", d.Kind, d.Used)); err != nil {
-		return false, errors.New("Rewrite reservation could not be saved")
+	if err := a.checkpoint(r, "rewrite", fmt.Sprintf("%s: rewrite %d reserved%s", d.Kind, d.Used, detail)); err != nil {
+		return errors.New("Rewrite reservation could not be saved")
 	}
-	return true, nil
+	return nil
 }
 
 const compressorVersion = "compressor-v2"
@@ -424,7 +449,7 @@ func compressionVerdict(text string) (Review, string) {
 	if strictJSON(text, &v) != nil {
 		return Review{}, invalid
 	}
-	if _, err := EvaluateReview(v); err != nil {
+	if _, err := evaluateReview(v, true); err != nil {
 		return Review{}, invalid
 	}
 	var reason string
@@ -437,13 +462,11 @@ func compressionVerdict(text string) (Review, string) {
 		case "suggestion":
 			f.Description = "Optional wording preference; no material regression."
 		case "major":
-			switch f.Code {
-			case "accuracy", "agency", "causality", "omission", "writing", "safety", "format", "boundary":
-				if reason == "" {
-					reason = f.Code
-				}
-			default:
+			if f.Code == findingStyle {
 				return Review{}, invalid
+			}
+			if reason == "" {
+				reason = string(f.Code)
 			}
 		default:
 			return Review{}, invalid
@@ -488,6 +511,12 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 		return nil
 	}
 	in := documentInput(*r, *d, cues, ev, m)
+	if (in.whole || m.Verifier != nil) && !accepted(*d) {
+		return nil
+	}
+	if in.historyErr != nil {
+		return in.historyErr
+	}
 	in.Feedback = nil
 	if in.whole || m.Verifier != nil {
 		in.Dialogue = documentDialogue(in)
@@ -596,8 +625,7 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 		return finish(original, "original retained: prior hold or invalid acceptance")
 	}
 	for _, f := range prior.Findings {
-		code := strings.ToLower(strings.TrimSpace(f.Code))
-		if protectedFinding(code) || code == "format" || code == "formatting" {
+		if protectedFinding(f.Code) || f.Code == "format" || f.Code == "formatting" {
 			return finish(original, "original retained: protected or format finding")
 		}
 	}
@@ -614,7 +642,7 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 	} else {
 		candidate.Review, _ = json.Marshal(v)
 		for _, f := range v.Findings {
-			candidate.Findings = append(candidate.Findings, f.Severity+" / "+f.Code+": "+f.Description)
+			candidate.Findings = append(candidate.Findings, f.Severity+" / "+string(f.Code)+": "+f.Description)
 		}
 	}
 	// Commit the winner and its matching verdict together before reporting adoption.
@@ -654,12 +682,14 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 		if !ok {
 			return editorialFailure("Independent review", u, e)
 		}
-		if d.Kind == "limerick" && !a.analysisSafe(m, rejected.content) {
+		if !a.analysisSafe(m, rejected.content) {
 			return editorialFailure("Independent review", u, errors.New("unsafe model output"))
 		}
-		name := fmt.Sprintf("review-rejected-%s-%s-%d-%d-%s.txt", hash([]byte(r.ID)), hash([]byte(d.Kind)), d.Revision, r.Version, randomID())
-		a.retainRejected(*r, m, "review", name, rejected.content)
-		a.event(r.ID, "review failure", fmt.Sprintf("%s revision %d attempt %d: %s", d.Kind, d.Revision, r.Version, rejected.Error()))
+		if !rejected.discard {
+			name := fmt.Sprintf("review-rejected-%s-%s-%d-%d-%s.txt", hash([]byte(r.ID)), hash([]byte(d.Kind)), d.Revision, r.Version, randomID())
+			a.retainRejected(*r, m, "review", name, rejected.content)
+		}
+		a.event(r.ID, "review failure", fmt.Sprintf("%s revision %d attempt %d: %s", d.Kind, d.Revision, attempt, reviewCorrection(rejected.detail)))
 		if attempt == 2 {
 			d.State = "held"
 			d.Findings = []string{"Independent review rejected twice by local validation; explicitly review this saved candidate again. Last diagnostic: " + reviewCorrection(rejected.detail)}
@@ -681,32 +711,28 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 			return editorialFailure("Independent review", u, errors.New("unsafe model output"))
 		}
 	}
-	if in.whole {
-		for i := range v.Findings {
-			f := &v.Findings[i]
-			if protectedFinding(f.Code) {
-				switch f.Code {
-				case "mechanical", "mechanics":
-					f.Code = "mechanical"
-					f.Description = "Correct the required format or mechanical failure."
-				case "privacy", "spoiler", "boundary", "safety", "personal_info", "secret":
-					f.Description = "Remove private or unsafe material; retain only player-visible facts."
-				default:
-					f.Code = "boundary"
-					f.Description = "Correct the protected safety or format failure."
-				}
-				f.Citations = []Citation{}
-			}
-		}
-	}
 	return a.saveCandidateReview(r, d, m, v)
 }
 
+func sanitizeReview(v *Review) {
+	for i := range v.Findings {
+		f := &v.Findings[i]
+		if protectedFinding(f.Code) {
+			f.Description = "Remove private or unsafe material; retain only player-visible facts."
+			if f.Code == findingMechanical {
+				f.Description = "Correct the required format or mechanical failure."
+			}
+			f.Citations = []Citation{}
+		}
+	}
+}
+
 func (a *App) saveCandidateReview(r *Run, d *Document, m *Models, v Review) error {
+	sanitizeReview(&v)
 	d.Review, _ = json.Marshal(v)
 	d.Findings = []string{}
 	for _, f := range v.Findings {
-		d.Findings = append(d.Findings, f.Severity+" / "+f.Code+": "+f.Description)
+		d.Findings = append(d.Findings, f.Severity+" / "+string(f.Code)+": "+f.Description)
 	}
 	d.State = "held"
 	if v.Verdict == "clean" || v.Verdict == "suggestion" {
@@ -716,14 +742,42 @@ func (a *App) saveCandidateReview(r *Run, d *Document, m *Models, v Review) erro
 		d.State = "held"
 		d.Findings = append(d.Findings, finding)
 	}
+	return a.finishReview(r, d, m, &v, true, "")
+}
+
+func savedReview(d Document) *Review {
+	var v Review
+	if d.Text != "" && strictJSON(string(d.Review), &v) == nil {
+		if _, err := EvaluateReview(v); err == nil {
+			return &v
+		}
+	}
+	return nil
+}
+
+func (a *App) finishRetainedReview(r *Run, d *Document, m *Models, prior *Review, automatic bool, reason string) error {
+	reserved := *d
+	d.State = "held"
+	status := "no valid prior verdict"
+	if prior != nil {
+		status = "prior verdict retained"
+	}
+	if err := a.finishReview(r, d, m, prior, automatic, "; "+status+": "+reason); err != nil {
+		*d = reserved // Keep the prior review and leave the failed transition locked.
+		return err
+	}
+	return nil
+}
+
+func (a *App) finishReview(r *Run, d *Document, m *Models, v *Review, allowWarnings bool, detailSuffix string) error {
 	policy := m.acceptancePolicy(d.Kind)
-	advisory := d.Kind == "limerick" && v.Verdict == "minor" && len(limerickRepairs(v).Findings) == 0
+	advisory := d.Kind == "limerick" && v != nil && v.Verdict == "minor" && len(limerickRepairs(*v).Findings) == 0
 	decision := *d
 	if advisory {
 		// No repair is warranted; apply the existing end-of-budget policy without spending it.
 		decision.Max = decision.Used
 	}
-	if autoAccept(decision, policy, *r) {
+	if allowWarnings && v != nil && autoAccept(decision, policy, *r) {
 		d.State = "accepted with warnings"
 	}
 	detail := d.Kind + ": " + d.State
@@ -734,7 +788,7 @@ func (a *App) saveCandidateReview(r *Run, d *Document, m *Models, v Review) erro
 			detail += " at rewrite cap (" + policy + ")"
 		}
 	}
-	return a.reviewVerdict(r, d, detail, &v)
+	return a.reviewVerdict(r, d, detail+detailSuffix, v)
 }
 
 func (a *App) reviewVerdict(r *Run, d *Document, detail string, v *Review) error {
@@ -747,7 +801,7 @@ func (a *App) reviewVerdict(r *Run, d *Document, detail string, v *Review) error
 				// may accidentally mention private research or dialogue.
 				review.Findings = append(review.Findings, EventFinding{Severity: f.Severity, Code: "editorial", Description: "See saved candidate review"})
 			} else {
-				review.Findings = append(review.Findings, EventFinding{Severity: f.Severity, Code: f.Code, Description: f.Description})
+				review.Findings = append(review.Findings, EventFinding{Severity: f.Severity, Code: string(f.Code), Description: f.Description})
 			}
 		}
 		if finding := mechanicalFinding(*d, *r); finding != "" {
@@ -850,21 +904,9 @@ func autoAccept(d Document, policy string, runs ...Run) bool {
 	}
 }
 
-func protectedFinding(code string) bool {
-	// Codes are model-generated; recognize common aliases and compound codes.
-	code = strings.ToLower(strings.TrimSpace(code))
-	words := strings.FieldsFunc(code, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-	for _, word := range words {
-		switch word {
-		case "privacy", "private", "spoiler", "spoilers", "boundary", "boundaries", "safety", "unsafe", "personal", "personally", "pii", "secret", "secrets", "confidential", "confidentiality", "sensitive", "doxxing", "mechanical", "mechanics":
-			return true
-		}
-	}
-	switch strings.Join(words, "") {
-	case "personalinfo", "personalinformation", "personaldata", "privateinfo", "privateinformation", "privatedata", "privacyviolation", "boundaryviolation", "safetyviolation", "spoilerleak", "secretleak", "gmsecret", "gmonly", "playervisibility", "formatviolation", "formatfailure", "invalidformat":
-		return true
-	}
-	return false
+func protectedFinding(code FindingCode) bool {
+	class, allowed := code.classification(false)
+	return allowed && class == protectedReviewFinding
 }
 func mechanicalFinding(d Document, runs ...Run) string {
 	if strings.TrimSpace(d.Text) == "" {
@@ -939,7 +981,7 @@ func (a *App) documentWork(r *Run, work string, action Action) error {
 		return errors.New("No reserved editorial work for this document")
 	}
 	if d.Kind == "campaign so far" {
-		if _, err := chronicleMode(data, m); err != nil {
+		if err := chronicleHistoryReady(data, m, r.Number); err != nil {
 			d.State, d.Findings = "held", []string{err.Error()}
 			return err
 		}

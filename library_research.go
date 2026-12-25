@@ -74,11 +74,21 @@ func libraryTerms(queries []string) string {
 	return terms
 }
 
+func libraryQueryPhrase(query string) string {
+	phrase := strings.Join(libraryWords(query), " ")
+	if len(phrase) > 128 {
+		return ""
+	}
+	return phrase
+}
+
+const libraryQueryLimit = 48
+
 func librarySearchTerms(queries []string) (string, []string) {
 	var terms, phrases []string
 	seen := map[string]bool{}
 	add := func(term string) bool {
-		if len(terms) >= 48 || seen[term] {
+		if len(terms) >= libraryQueryLimit || seen[term] {
 			return false
 		}
 		seen[term] = true
@@ -86,22 +96,20 @@ func librarySearchTerms(queries []string) (string, []string) {
 		return true
 	}
 	wordAllowed := func(term string) bool {
-		return len(term) <= 128 && len(term) >= 2 && !slices.Contains([]string{"the", "and", "or", "for", "with", "from", "that", "this", "what", "was", "were", "are", "about", "into", "who"}, term)
+		return len(term) > 0 && len(term) <= 128
 	}
 	// Spend the existing term budget on distinct complete queries before word
 	// expansions, so a broad early query cannot exhaust it on its own.
 	for _, q := range queries {
-		words := libraryWords(q)
-		phrase := strings.Join(words, " ")
-		if len(phrase) <= 128 && (len(words) > 1 || wordAllowed(phrase)) && add(phrase) {
+		if phrase := libraryQueryPhrase(q); phrase != "" && add(phrase) {
 			phrases = append(phrases, phrase)
 		}
-		if len(terms) == 48 {
+		if len(terms) == libraryQueryLimit {
 			break
 		}
 	}
 	for _, q := range queries {
-		if len(terms) == 48 {
+		if len(terms) == libraryQueryLimit {
 			break
 		}
 		for _, term := range libraryWords(q) {
@@ -202,23 +210,19 @@ func (a *App) libraryRankedParts(s libraryEntry, query string, limit int, observ
 		limit = -limit
 		allowed = allowed[max(0, len(allowed)-limit):]
 	}
+	if query != "" {
+		return a.rankEligibleLibraryParts(s, allowed, query, limit, observe)
+	}
 	var out []rankedLibraryHit
-	// Bound SQLite parameters; merge per-chunk top results below.
+	// Bound SQLite parameters for sequential reads.
 	for chunk := range slices.Chunk(allowed, 500) {
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
 		args := []any{}
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		sqlText := `SELECT rowid,locator,heading,text,page FROM library_parts WHERE rowid IN (` + placeholders + `)`
-		if query != "" {
-			sqlText += ` AND library_parts MATCH ?`
-			args = append(args, query)
-		} else {
-			sqlText += ` ORDER BY rowid LIMIT ?`
-			args = append(args, limit-len(out))
-		}
-		rows, e = a.db.Query(sqlText, args...)
+		args = append(args, limit-len(out))
+		rows, e = a.db.Query(`SELECT rowid,locator,heading,text,page FROM library_parts WHERE rowid IN (`+placeholders+`) ORDER BY rowid LIMIT ?`, args...)
 		if e != nil {
 			return nil, e
 		}
@@ -228,15 +232,6 @@ func (a *App) libraryRankedParts(s libraryEntry, query string, limit int, observ
 				rows.Close()
 				return nil, e
 			}
-			// Rank only allowed excerpts; global FTS statistics would include
-			// excluded material. ponytail: lexical ranking, add scoped BM25
-			// only if measured retrieval quality warrants it.
-			if query != "" {
-				h.score = libraryScore(query, h.Heading, h.Text)
-			}
-			if observe != nil {
-				observe(h)
-			}
 			out = append(out, h)
 		}
 		e = rows.Err()
@@ -244,44 +239,69 @@ func (a *App) libraryRankedParts(s libraryEntry, query string, limit int, observ
 		if e != nil {
 			return nil, e
 		}
-		if query == "" && len(out) >= limit {
+		if len(out) >= limit {
 			break
 		}
-		slices.SortStableFunc(out, compareLibraryHits)
-		if len(out) > limit {
-			out = out[:limit]
-		}
-	}
-	slices.SortStableFunc(out, compareLibraryHits)
-	if len(out) > limit {
-		out = out[:limit]
 	}
 	return out, nil
 }
 
-func libraryScore(query, heading, text string) float64 {
-	head, body := libraryPhrase(heading), libraryPhrase(text)
-	score := 0.0
-	matched := 0
-	for _, term := range strings.Split(query, " OR ") {
-		term = strings.Trim(term, `"`)
-		weight := 1.0
-		if strings.Contains(term, " ") {
-			weight = 4 // Phrase match outranks scattered single-word matches.
+// Rank only matching, eligible rows. The shared index's BM25 statistics would
+// let another campaign, newer revision or restricted section affect the result.
+func (a *App) rankEligibleLibraryParts(s libraryEntry, allowed []int64, query string, limit int, observe func(rankedLibraryHit)) ([]rankedLibraryHit, error) {
+	if len(allowed) == 0 {
+		return nil, nil
+	}
+	tx, err := a.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() // The temporary index never outlives this lookup.
+	if _, err = tx.Exec(`CREATE VIRTUAL TABLE temp.research_rank USING fts5(locator UNINDEXED, heading, text, page UNINDEXED)`); err != nil {
+		return nil, err
+	}
+	for chunk := range slices.Chunk(allowed, 500) {
+		args := []any{query}
+		for _, id := range chunk {
+			args = append(args, id)
 		}
-		inHeading, inText := strings.Contains(head, " "+term+" "), strings.Contains(body, " "+term+" ")
-		if inHeading {
-			score -= 2 * weight
-		}
-		if inText {
-			score -= weight
-		}
-		if weight == 1 && (inHeading || inText) {
-			matched++
+		ids := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		if _, err = tx.Exec(`INSERT INTO research_rank(rowid,locator,heading,text,page)
+			SELECT rowid,locator,heading,text,page FROM library_parts WHERE library_parts MATCH ? AND rowid IN (`+ids+`)`, args...); err != nil {
+			return nil, err
 		}
 	}
-	// Co-occurring query words (e.g. location and participants) beat isolated hits.
-	return score - float64(matched*(matched-1))/2
+	rows, err := tx.Query(`SELECT rowid,locator,heading,text,page,bm25(research_rank) AS score FROM research_rank WHERE research_rank MATCH ? ORDER BY score,rowid`, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []rankedLibraryHit
+	for rows.Next() {
+		h := rankedLibraryHit{entry: s, libraryHit: libraryHit{ID: s.ID, Name: s.Name, Revision: s.Revision}}
+		if err := rows.Scan(&h.row, &h.Locator, &h.Heading, &h.Text, &h.Page, &h.score); err != nil {
+			return nil, err
+		}
+		if observe != nil {
+			observe(h)
+		}
+		if len(out) < limit {
+			out = append(out, h)
+		} else if observe == nil {
+			break
+		}
+	}
+	return out, rows.Err()
+}
+
+func libraryLiteralMatch(terms, text string) bool {
+	body := libraryPhrase(text)
+	for _, term := range strings.Split(terms, " OR ") {
+		if strings.Contains(body, " "+strings.Trim(term, `"`)+" ") {
+			return true
+		}
+	}
+	return false
 }
 
 func compareLibraryHits(a, b rankedLibraryHit) int {
@@ -334,15 +354,8 @@ func eligibleLibraryEntries(entries []libraryEntry, before int) []libraryEntry {
 
 func libraryHitKey(h rankedLibraryHit) string { return fmt.Sprintf("%s:%d", h.ID, h.row) }
 
-func libraryPhraseMatch(phrase, head, body string) int {
-	weight := 0
-	if strings.Contains(head, phrase) {
-		weight += 2
-	}
-	if strings.Contains(body, phrase) {
-		weight++
-	}
-	return weight
+func libraryPhraseMatch(phrase, head, body string) bool {
+	return strings.Contains(head, phrase) || strings.Contains(body, phrase)
 }
 
 func (a *App) librarySearch(entries []libraryEntry, before int, queries []string) ([]libraryHit, error) {
@@ -357,7 +370,6 @@ func (a *App) librarySearch(entries []libraryEntry, before int, queries []string
 	type phraseWinner struct {
 		hit     rankedLibraryHit
 		phrase  string
-		weight  int
 		matches int
 	}
 	winners := map[bool][]phraseWinner{false: make([]phraseWinner, len(phrases)), true: make([]phraseWinner, len(phrases))}
@@ -373,13 +385,12 @@ func (a *App) librarySearch(entries []libraryEntry, before int, queries []string
 		hits, e := a.libraryRankedParts(s, terms, 12, func(h rankedLibraryHit) {
 			head, body := libraryPhrase(h.Heading), libraryPhrase(h.Text)
 			for i, phrase := range phrases {
-				weight := libraryPhraseMatch(phrase, head, body)
-				if weight > 0 {
+				if libraryPhraseMatch(phrase, head, body) {
 					winner := &domain[i]
-					winner.matches++
-					if weight > winner.weight || weight == winner.weight && compareLibraryHits(h, winner.hit) < 0 {
-						winner.hit, winner.phrase, winner.weight = h, phrase, weight
+					if winner.matches == 0 || compareLibraryHits(h, winner.hit) < 0 {
+						winner.hit, winner.phrase = h, phrase
 					}
+					winner.matches++
 				}
 			}
 		})
@@ -387,7 +398,7 @@ func (a *App) librarySearch(entries []libraryEntry, before int, queries []string
 			return nil, e
 		}
 		// A query may name the reference rather than quote its prose.
-		if len(hits) == 0 && libraryScore(terms, "", s.Name) < 0 {
+		if len(hits) == 0 && libraryLiteralMatch(terms, s.Name) {
 			hits, e = a.libraryParts(s, "", 2)
 			if e != nil {
 				return nil, e
@@ -422,8 +433,8 @@ func (a *App) librarySearch(entries []libraryEntry, before int, queries []string
 			if counts[history] >= 6 {
 				break
 			}
-			if winner.weight == 0 || slices.ContainsFunc(selected, func(h rankedLibraryHit) bool {
-				return playedRole(h.entry.Role) == history && libraryPhraseMatch(winner.phrase, libraryPhrase(h.Heading), libraryPhrase(h.Text)) > 0
+			if winner.matches == 0 || slices.ContainsFunc(selected, func(h rankedLibraryHit) bool {
+				return playedRole(h.entry.Role) == history && libraryPhraseMatch(winner.phrase, libraryPhrase(h.Heading), libraryPhrase(h.Text))
 			}) {
 				continue
 			}
@@ -670,38 +681,48 @@ func (a *App) resolveResearchPin(r Run, data RunData, campaign string) (libraryP
 	return pin, nil
 }
 
+func (a *App) pinnedResearch(r Run, data RunData) (libraryPin, error) {
+	campaign, err := a.researchCampaign(r, data)
+	if err != nil {
+		return libraryPin{}, err
+	}
+	return a.resolveResearchPin(r, data, campaign)
+}
+
 func (a *App) researchNotes(r Run, data RunData, queries []string) ([]ContextNote, error) {
-	campaign, e := a.researchCampaign(r, data)
-	if e != nil {
-		return nil, e
+	pin, err := a.pinnedResearch(r, data)
+	if err != nil {
+		return nil, err
 	}
-	pin, e := a.resolveResearchPin(r, data, campaign)
-	if e != nil {
-		return nil, e
+	if len(queries) > 0 {
+		return a.rankedResearchNotes(pin, queries)
 	}
-	if campaign == "" || r.Number <= 0 {
+	return a.baseResearchNotes(pin)
+}
+
+func (a *App) rankedResearchNotes(pin libraryPin, queries []string) ([]ContextNote, error) {
+	terms := libraryTerms(queries)
+	if terms == "" {
 		return nil, nil
 	}
-	entries := pin.Sources
-	if len(queries) > 0 {
-		hits, e := a.librarySearch(entries, r.Number, queries)
-		if e != nil {
-			return nil, e
-		}
-		var notes []ContextNote
-		byID := map[string]libraryEntry{}
-		for _, s := range entries {
-			byID[s.ID] = s
-		}
-		for _, h := range hits {
-			notes = append(notes, libraryNote(byID[h.ID], h))
-		}
-		if terms := libraryTerms(queries); terms != "" {
-			memory, e := a.libraryMemoryNotes(pin, terms)
-			return append(notes, memory...), e
-		}
-		return notes, nil
+	hits, err := a.librarySearch(pin.Sources, pin.Number, queries)
+	if err != nil {
+		return nil, err
 	}
+	var notes []ContextNote
+	byID := map[string]libraryEntry{}
+	for _, s := range pin.Sources {
+		byID[s.ID] = s
+	}
+	for _, h := range hits {
+		notes = append(notes, libraryNote(byID[h.ID], h))
+	}
+	memory, err := a.libraryMemoryNotes(pin, terms, false)
+	return append(notes, memory...), err
+}
+
+func (a *App) baseResearchNotes(pin libraryPin) ([]ContextNote, error) {
+	entries := slices.Clone(pin.Sources)
 	var notes []ContextNote
 	remaining := MaxContextBytes
 	for _, s := range entries {
@@ -740,19 +761,22 @@ func (a *App) researchNotes(r Run, data RunData, queries []string) ([]ContextNot
 			notes = append(notes, libraryNote(s, h.libraryHit))
 		}
 	}
-	memory, e := a.libraryMemoryNotes(pin, "")
+	memory, e := a.libraryMemoryNotes(pin, "", false)
 	return append(notes, memory...), e
 }
 
-// Latest three memory sessions are available without a search. Older leads
-// require an actual match in a cited original cue, not the model's wording.
-func (a *App) libraryMemoryNotes(pin libraryPin, terms string) ([]ContextNote, error) {
+// Lexical lookups require a literal match in an older cited cue. Semantic
+// lookups instead offer a bounded set of verified older cues to the analyst.
+func (a *App) libraryMemoryNotes(pin libraryPin, terms string, semantic bool) ([]ContextNote, error) {
 	var notes []ContextNote
 	recent := map[int]bool{}
 	seen := map[ContextNote]bool{}
 	remaining := 24000 // ponytail: bounded lookup hints; measure before expanding.
 	key := libraryCorrectionKey(pin)
-	for _, id := range pin.MemoryRuns {
+	for i, id := range pin.MemoryRuns {
+		if semantic && (i >= 12 || len(notes) >= 12 || remaining <= 0) {
+			break
+		}
 		var body []byte
 		var number int
 		var corrections string
@@ -762,7 +786,7 @@ func (a *App) libraryMemoryNotes(pin libraryPin, terms string) ([]ContextNote, e
 		if len(recent) < 3 {
 			recent[number] = true
 		}
-		if recent[number] != (terms == "") {
+		if semantic && (recent[number] || corrections != key) || !semantic && recent[number] != (terms == "") {
 			continue
 		}
 		var leads []libraryLead
@@ -770,12 +794,16 @@ func (a *App) libraryMemoryNotes(pin libraryPin, terms string) ([]ContextNote, e
 			return nil, e
 		}
 		verified, matched, failedRelevant := 0, recent[number], false
+		first := len(notes)
 		for _, s := range pin.Sources {
 			if s.Role != "transcript" || s.Number != number || s.Description != "Original frozen transcript excerpts from run "+id || !strings.HasSuffix(s.Material, ":cues") || strings.TrimSpace(s.Restricted) != "" {
 				continue
 			}
-			for _, lead := range leads {
-				if !validLibraryLead(lead) && !(lead.Lookup && lead.Text == "" && len(lead.Cues) > 0) {
+			for i, lead := range leads {
+				if semantic && (i >= 12 || len(notes)-first >= 4 || len(notes) >= 12) {
+					break
+				}
+				if semantic && len(lead.Cues) > 12 || !validLibraryCueIDs(lead.Cues) || !validLibraryLead(lead) && !(lead.Lookup && lead.Text == "") {
 					continue
 				}
 				var excerpts []ContextNote
@@ -784,7 +812,7 @@ func (a *App) libraryMemoryNotes(pin libraryPin, terms string) ([]ContextNote, e
 					var h libraryHit
 					var row int64
 					var start, end int
-					e := a.db.QueryRow(`SELECT rowid,locator,heading,page,start,end FROM library_parts WHERE material=? AND CAST(start AS INTEGER)<=? AND CAST(end AS INTEGER)>=? LIMIT 1`, s.Material, cue, cue).Scan(&row, &h.Locator, &h.Heading, &h.Page, &start, &end)
+					e := a.db.QueryRow(`SELECT rowid,locator,heading,page,start,end FROM library_parts WHERE material=? AND CAST(start AS INTEGER)<=? AND CAST(end AS INTEGER)>=? ORDER BY rowid LIMIT 1`, s.Material, cue, cue).Scan(&row, &h.Locator, &h.Heading, &h.Page, &start, &end)
 					if errors.Is(e, sql.ErrNoRows) {
 						complete = false
 						continue
@@ -805,7 +833,7 @@ func (a *App) libraryMemoryNotes(pin libraryPin, terms string) ([]ContextNote, e
 						continue
 					}
 					supported = supported || libraryLeadSupported(lead.Text, cueText)
-					if terms != "" && libraryScore(terms, "", original) < 0 {
+					if terms != "" && libraryLiteralMatch(terms, original) {
 						var hit int
 						if e = a.db.QueryRow(`SELECT count(*) FROM library_parts WHERE rowid=? AND library_parts MATCH ?`, row, terms).Scan(&hit); e != nil {
 							return nil, e
@@ -830,6 +858,9 @@ func (a *App) libraryMemoryNotes(pin libraryPin, terms string) ([]ContextNote, e
 					if seen[note] {
 						continue
 					}
+					if semantic && (len(notes)-first >= 4 || len(notes) >= 12) {
+						break
+					}
 					if cost := len(note.Path) + len(note.Text); cost <= remaining {
 						remaining -= cost
 						seen[note] = true
@@ -841,7 +872,7 @@ func (a *App) libraryMemoryNotes(pin libraryPin, terms string) ([]ContextNote, e
 				}
 			}
 		}
-		if matched && (corrections != key || failedRelevant || verified < len(leads) && terms == "") {
+		if !semantic && matched && (corrections != key || failedRelevant || verified < len(leads) && terms == "") {
 			notes = append(notes, ContextNote{Path: fmt.Sprintf("Provisional memory incomplete — session %d, run %s", number, id), Text: "Some provisional leads could not be verified against eligible original cues and current pinned corrections; do not infer missing facts."})
 		}
 	}
@@ -850,14 +881,15 @@ func (a *App) libraryMemoryNotes(pin libraryPin, terms string) ([]ContextNote, e
 
 // Limit individual cues without cutting UTF-8 or silently implying completeness.
 func libraryBoundExcerpt(text string) string {
-	if len(text) <= 6000 {
+	const limit, suffix = 6000, " [excerpt truncated]"
+	if len(text) <= limit {
 		return text
 	}
-	end := 6000
+	end := limit - len(suffix)
 	for text[end]&0xc0 == 0x80 {
 		end--
 	}
-	return text[:end] + " [excerpt truncated]"
+	return text[:end] + suffix
 }
 
 type libraryLead struct {
@@ -868,7 +900,18 @@ type libraryLead struct {
 }
 
 func validLibraryLead(lead libraryLead) bool {
-	return strings.TrimSpace(lead.Kind) != "" && len(lead.Kind) <= 128 && len(lead.Text) <= 6000 && len(libraryWords(lead.Text)) > 0 && len(lead.Cues) > 0
+	return strings.TrimSpace(lead.Kind) != "" && len(lead.Kind) <= 128 && len(lead.Text) <= 6000 && len(libraryWords(lead.Text)) > 0
+}
+
+func validLibraryCueIDs(cues []int) bool {
+	seen := map[int]bool{}
+	for _, id := range cues {
+		if id <= 0 || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return len(cues) > 0
 }
 
 // ponytail: require contiguous quoted words, not a paraphrase or inference.
@@ -878,16 +921,14 @@ func libraryLeadSupported(text, excerpt string) bool {
 }
 
 func libraryGroundLead(lead libraryLead, cues []SourceCue) (libraryLead, bool) {
-	if !validLibraryLead(lead) {
+	if !validLibraryCueIDs(lead.Cues) || !validLibraryLead(lead) && !(lead.Lookup && lead.Text == "") {
 		return libraryLead{}, false
 	}
 	supported := false
-	seen := map[int]bool{}
 	for _, n := range lead.Cues {
-		if n < 1 || n > len(cues) || seen[n] || strings.TrimSpace(cues[n-1].Text) == "" {
+		if n > len(cues) || cues[n-1].Number != n || cues[n-1].Recap || strings.TrimSpace(cues[n-1].Text) == "" {
 			return libraryLead{}, false
 		}
-		seen[n] = true
 		supported = supported || libraryLeadSupported(lead.Text, cues[n-1].Text)
 	}
 	if !supported {

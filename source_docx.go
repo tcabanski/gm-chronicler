@@ -161,9 +161,6 @@ func sourceDOCXParagraphs(raw []byte) ([]SourcePart, error) {
 					if len(parts) >= maxMaterialParts {
 						return nil, errors.New("DOCX exceeds part limit")
 					}
-					if level == 0 && !strings.Contains(value, "\n") {
-						level = materialPrintedHeading(value)
-					}
 					if level > 0 {
 						if err := heads.set(level, value); err != nil {
 							return nil, err

@@ -17,7 +17,7 @@ import (
 
 func TestChronicleWindow(t *testing.T) {
 	history := "Arannis rescued the envoy.\r\n\r\n" + strings.Repeat("Unrelated travel. ", 60) + "\r\n\r\nRecent companions crossed the bridge.\r\n\r\nThey reached the gate."
-	prior, older := chronicleWindow(history, "The party met Arannis again.", 30)
+	prior, older := chronicleWindow(history, "arannis", 30)
 	if prior != "Recent companions crossed the bridge.\n\nThey reached the gate." || older != "Arannis rescued the envoy." || chronicleWords(prior+"\n\n"+older) > 30 {
 		t.Fatal(prior, older)
 	}
@@ -33,7 +33,7 @@ func TestChronicleLargeWindow(t *testing.T) {
 	const older = "# Arannis envoy\n\n# Bellara debt"
 	const tail = "# Final gate\n\nLatest paragraph."
 	history := older + "\n\n" + strings.Repeat("travel\n\n", 12000) + tail
-	prior, relevant := chronicleWindow(history, "Arannis met Bellara.", 10000)
+	prior, relevant := chronicleWindow(history, "arannis", 10000, "bellara")
 	if prior != strings.Repeat("travel\n\n", 9992)+tail || relevant != older || chronicleWords(prior)+chronicleWords(relevant) != 10000 {
 		t.Fatal("large window lost tail, older matches or heading budget")
 	}
@@ -214,7 +214,7 @@ func TestWholeChroniclePreSessionWindow(t *testing.T) {
 	const aggregate = "# 1: Earlier\nUnrelated aggregate detail."
 	const backbone = "Arannis opened the gate."
 	r := Run{Number: 3, Documents: []Document{{Kind: "full", State: "accepted", Text: backbone}}}
-	data := RunData{Analysis: &wholeAnalysis{Complete: true}, Chronicle: &ChronicleBase{Text: older + "\n\n" + strings.Repeat("travel ", 110) + "\n\n" + recent}, Aggregate: aggregate, AggregateHash: hash([]byte(aggregate))}
+	data := RunData{Analysis: &wholeAnalysis{Complete: true, Batches: []analysisBatch{{Initial: analysisResult{Queries: []string{"silver quill"}}}}}, Chronicle: &ChronicleBase{Text: older + "\n\n" + strings.Repeat("travel ", 110) + "\n\n" + recent}, Aggregate: aggregate, AggregateHash: hash([]byte(aggregate))}
 	setData(&r, data)
 	limit := 100
 	calls := 0
@@ -296,8 +296,8 @@ func TestSessionZeroWholeHistoryInputs(t *testing.T) {
 		if in.ChronicleMode != "bootstrap" || in.Prior != wantBootstrap || in.Backbone != "Accepted current recap." {
 			t.Fatalf("session %d: wrong bootstrap input: %#v", number, in)
 		}
-		if got := analysisContext(data, m, number).Prior; got != want {
-			t.Fatalf("session %d: wrong analyst history %q", number, got)
+		if got, err := analysisContext(data, m, number); err != nil || got.Prior != want {
+			t.Fatalf("session %d: wrong analyst history %q (%v)", number, got.Prior, err)
 		}
 	}
 }
@@ -306,6 +306,7 @@ func TestChronicleBootstrapSerializedSources(t *testing.T) {
 	const aggregate = `# Archive
 NOT_PLAYED
 # 2: Turning Point
+## Summary
 The crew reached the harbor.
 ## GM-only: Plans
 ### Nested
@@ -315,10 +316,10 @@ NOT_PLAYED
 # #0: Departure
 ## Summary
 The crew took the ferry.
+
+The tide turned.
 ### Private notes
 NOT_PLAYED
-### Arrival
-The tide turned.
 # 1: Bridge (Teaser)
 NOT_PLAYED
 # 1: Bridge (Private account)
@@ -355,7 +356,7 @@ NOT_PLAYED`
 			if strings.Contains(payload, "NOT_PLAYED") || strings.Contains(payload, "RAW_RESEARCH") || strings.Contains(prompt, "100–175 body words") || strings.Contains(prompt, "Prior history is context only") || strings.Contains(prompt, "factual corrections require actual supporting dialogue") {
 				t.Error("bootstrap leaked rejected sources or inherited conflicting guidance")
 			}
-			for _, want := range []string{"roughly one paragraph per session", "field chronicle", "never merge distinct people or infer item custody", "sole source of new facts", "not a recap titled for one session", "Brondar Vellumdelve of Absalom", "not invented narrator experiences", "no title or session headings"} {
+			for _, want := range []string{"roughly one paragraph per session", "field chronicle", "don't invent a resolution, identity", "sole source of new facts", "not a recap titled for one session", "historian's voice", "not invented narrator experiences", "no title or session headings"} {
 				if !strings.Contains(prompt, want) {
 					t.Errorf("missing bootstrap guidance: %q", want)
 				}

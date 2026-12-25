@@ -49,10 +49,12 @@ func TestDurableEditorialWorkflow(t *testing.T) {
 				}
 			}
 			if d.Previous != "" && kind != "teaser" {
-				modelResponse(w, `{"edits":[]}`)
+				modelResponse(w, `{"edits":[{"before":"prepared to leave","after":"left"}]}`)
 				return
 			}
 			switch kind {
+			case "full":
+				modelResponse(w, "The party prepared to leave.")
 			case "limerick":
 				modelResponse(w, "One\nTwo\nThree\nFour\nFive")
 			case "teaser":
@@ -136,14 +138,15 @@ func TestDurableEditorialWorkflow(t *testing.T) {
 
 func TestAutoAcceptanceAtCap(t *testing.T) {
 	for _, tc := range []struct {
-		code, severity            string
+		code                      FindingCode
+		severity                  string
 		verified, minor, eligible bool
 	}{
 		{"spelling", "minor", true, true, true},
 		{"style", "minor", true, false, true},
 		{"grammar", "minor", false, false, false},
 		{"spelling", "major", true, false, false},
-		{"factual", "minor", true, false, false},
+		{"fact", "minor", true, false, false},
 		{"boundary", "minor", true, false, false},
 		{"spoiler", "minor", true, false, false},
 		{"mechanical", "minor", true, false, false},

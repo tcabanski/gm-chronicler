@@ -199,7 +199,7 @@ func libraryIndex(tx *sql.Tx, digest, material string, raw []byte, parts []Sourc
 	return nil
 }
 
-var errNoPlayedHistory = errors.New("No played sessions found; use a numbered played heading or a numbered recap file")
+var errNoPlayedHistory = errors.New("No played sessions found; use a numbered played heading or recap file, with a Summary section for mixed notes")
 
 // History assignments retain the original file, but each index is restricted
 // to its own played session.
@@ -223,15 +223,26 @@ func libraryParse(s librarySource, raw []byte) (map[int][]SourcePart, error) {
 		}
 		return splitHistory(s.Name, raw, number)
 	}
-	if s.Role == "transcript" && s.Number == 0 {
-		return splitHistory(s.Name, raw, 0)
+	if scopedTranscript(s) {
+		return splitHistory(s.Name, raw, s.Number)
 	}
 	parts, e := indexMaterial(s.Name, raw)
 	return map[int][]SourcePart{s.Number: parts}, e
 }
 
-// Explicit rediscovery refreshes the existing classification rather than trusting
-// a changed Sources.md description. Skip unchanged originals before extraction.
+// Bump when import readers change. Raw digests and frozen cue indexes are independent.
+const libraryReaderRevision = "r2"
+
+func libraryMaterial(digest string, s librarySource) string {
+	key := digest + ":" + libraryReaderRevision + ":" + strings.ToLower(filepath.Ext(s.Name))
+	if s.Role == "history" || scopedTranscript(s) {
+		return fmt.Sprintf("%s:%s:%d", key, s.Role, s.Number)
+	}
+	return key
+}
+
+// Explicit rediscovery preserves assigned classification. Skip extraction only
+// for unchanged originals already indexed by the current reader.
 func libraryRefresh(tx *sql.Tx, campaign string, s librarySource, raw []byte) error {
 	entries, e := libraryEntries(tx, campaign)
 	if e != nil {
@@ -245,7 +256,7 @@ func libraryRefresh(tx *sql.Tx, campaign string, s librarySource, raw []byte) er
 		}
 		if !old.Retired {
 			found = true
-			unchanged = unchanged && old.Digest == digest && old.Name == s.Name
+			unchanged = unchanged && old.Digest == digest && old.Name == s.Name && old.Material == libraryMaterial(digest, old.librarySource)
 		}
 		s.Role = old.Role
 		s.Number = old.Number
@@ -298,11 +309,9 @@ func libraryStore(tx *sql.Tx, campaign string, s librarySource, raw []byte, pars
 	}
 	slices.Sort(numbers)
 	for _, n := range numbers {
-		entry := libraryEntry{librarySource: s, Digest: digest, Material: digest + ":material:" + strings.ToLower(filepath.Ext(s.Name))}
+		entry := libraryEntry{librarySource: s, Digest: digest}
 		entry.Number = n
-		if s.Role == "history" || s.Role == "transcript" && n == 0 {
-			entry.Material = fmt.Sprintf("%s:%s:%d", digest, s.Role, n)
-		}
+		entry.Material = libraryMaterial(digest, entry.librarySource)
 		if !replace {
 			entry.ID = randomID()
 			entry.Revision = 1
@@ -310,7 +319,7 @@ func libraryStore(tx *sql.Tx, campaign string, s librarySource, raw []byte, pars
 		if s.Path != "" && !replace { // Re-import the same assignment, not a duplicate summary.
 			for _, old := range current {
 				if old.Path == s.Path && old.Number == n {
-					if old.Digest == digest && old.Name == s.Name && !old.Retired {
+					if old.Digest == digest && old.Material == entry.Material && old.Name == s.Name && !old.Retired {
 						entry.ID = ""
 						break
 					}

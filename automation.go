@@ -207,7 +207,7 @@ func cleanEdition(r Run) bool {
 			return false
 		}
 		for i, f := range review.Findings {
-			if d.Findings[i] != f.Severity+" / "+f.Code+": "+f.Description {
+			if d.Findings[i] != f.Severity+" / "+string(f.Code)+": "+f.Description {
 				return false
 			}
 		}

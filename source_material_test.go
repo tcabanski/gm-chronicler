@@ -28,8 +28,8 @@ func TestIndexSourceMarkdown(t *testing.T) {
 	if err != nil || len(hidden) != 2 || hidden[0].Heading != "C#" || strings.Contains(hidden[0].Text, "private") || hidden[1].Start != 6 || hidden[1].Heading != "C#" {
 		t.Fatalf("Markdown comments: %+v %v", hidden, err)
 	}
-	plain, err := indexMaterial("guide.txt", []byte("First line\r\nsecond line\r\n\r\nNext paragraph."))
-	if err != nil || len(plain) != 2 || plain[1].Start != 4 {
+	plain, err := indexMaterial("guide.txt", []byte("PUBLIC RECORD\r\n24. Journal entry\r\n\r\nNext paragraph."))
+	if err != nil || len(plain) != 2 || plain[0].Heading != "" || plain[0].Text != "PUBLIC RECORD\n24. Journal entry" || plain[1].Heading != "" || plain[1].Start != 4 {
 		t.Fatalf("plain: %+v %v", plain, err)
 	}
 }
@@ -171,7 +171,7 @@ func TestIndexSourcePDFAndRender(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(parts) != 4 || parts[0].Page != 1 || parts[1].Heading != "Chapter 1: Ruins > A1. Gate" || parts[2].Page != 2 || parts[2].Text != "" || parts[3].Page != 3 || parts[3].Heading != parts[1].Heading || !strings.Contains(parts[3].Text, "The chamber continues.") {
+		if len(parts) != 3 || parts[0].Page != 1 || parts[0].Heading != "" || !strings.Contains(parts[0].Text, "A1. Gate\nThe gate opens.") || parts[1].Page != 2 || parts[1].Text != "" || parts[2].Page != 3 || parts[2].Heading != "" || !strings.Contains(parts[2].Text, "The chamber continues.") {
 			t.Fatalf("PDF: %+v", parts)
 		}
 		a := privateTestApp(t)
@@ -197,8 +197,12 @@ func TestIndexSourcePDFAndRender(t *testing.T) {
 			t.Fatal("Blank page lost", pageCount, err)
 		}
 		hits, err := a.libraryParts(libraryEntry{Material: digest}, "", 10)
-		if err != nil || len(hits) != 3 || hits[2].Page != 3 {
+		if err != nil || len(hits) != 2 || hits[1].Page != 3 {
 			t.Fatal("Blank page returned as hit or page renumbered", hits, err)
+		}
+		restricted := libraryEntry{Material: digest, librarySource: librarySource{Restricted: "A1. Gate"}}
+		if hits, err := a.libraryParts(restricted, "", 10); err != nil || len(hits) != 0 {
+			t.Fatal("Unresolved PDF restriction exposed text", hits, err)
 		}
 		pngBytes, err := renderSourcePage(raw, 3)
 		if err != nil {

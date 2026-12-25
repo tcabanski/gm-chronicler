@@ -180,6 +180,66 @@ func validateReleasePlan(plan ReleasePlan) error {
 	return nil
 }
 
+const (
+	releaseMarkerOpen  = "<!-- gm-chronicler:"
+	releaseMarkerClose = publishedHistoryEnd + "\n"
+)
+
+func hasReleaseSourceControl(text string) bool {
+	for {
+		_, rest, ok := strings.Cut(text, "<!--")
+		if !ok {
+			return false
+		}
+		control := strings.TrimLeft(strings.TrimPrefix(strings.TrimLeft(rest, " \t\r\n"), "/"), " \t\r\n")
+		if strings.HasPrefix(control, "gm-chronicler") || strings.HasPrefix(control, "played-history") {
+			return true
+		}
+		text = rest
+	}
+}
+
+func validateReleaseRecap(entry []byte, title, body string) error {
+	history, err := splitHistory("", entry, unspecifiedHistory)
+	if err != nil {
+		return fmt.Errorf("invalid bounded recap: %w", err)
+	}
+	if len(history) != 1 {
+		return errors.New("bounded recap must contain one played session")
+	}
+	// The reader may skip non-played material. A release may not: every
+	// nonblank body line must survive as prose or head a nonempty scene.
+	lines := strings.Split(body, "\n")
+	next := 0
+	for _, parts := range history {
+		for _, part := range parts {
+			start, end := part.Start-3, part.End-2 // Opening marker and H1 precede the body.
+			for scene := false; next < start; next++ {
+				line := lines[next]
+				if strings.TrimSpace(line) == "" {
+					continue
+				}
+				if scene || part.Heading != title+" > "+line {
+					return errors.New("bounded recap contains material outside played prose or scenes")
+				}
+				scene = true
+			}
+			for _, line := range lines[start:end] {
+				if historyHeading.MatchString(strings.TrimSpace(line)) {
+					return errors.New("bounded recap contains a heading outside scene structure")
+				}
+			}
+			next = end
+		}
+	}
+	for _, line := range lines[next:] {
+		if strings.TrimSpace(line) != "" {
+			return errors.New("bounded recap ends with material outside played prose")
+		}
+	}
+	return nil
+}
+
 // PrepareRelease reads the original destination hashes without changing the
 // vault. Full markdown is preserved byte for byte; the aggregate includes a
 // stable release marker and the same markdown, exactly once per release ID.
@@ -187,7 +247,37 @@ func PrepareRelease(vault, id, fullPath, aggregatePath string, markdown []byte, 
 	if id == "" || len(markdown) == 0 || !utf8.Valid(markdown) || !releasePath(fullPath) || !releasePath(aggregatePath) || fullPath == aggregatePath {
 		return ReleasePlan{}, errors.New("invalid canonical release")
 	}
-	vault, err := filepath.Abs(vault)
+	text, err := sourceText(markdown)
+	if err != nil {
+		return ReleasePlan{}, err
+	}
+	if hasReleaseSourceControl(text) {
+		return ReleasePlan{}, errors.New("markdown contains a source control")
+	}
+	title, body, _ := strings.Cut(text, "\n")
+	bounded := publishedHistoryHeading.MatchString(title)
+	if !bounded {
+		first, _, _ := strings.Cut(strings.TrimLeft(text, " \t\n"), "\n")
+		if m := historyHeading.FindStringSubmatch(first); m != nil && len(m[1]) == 1 && strings.HasPrefix(strings.ToLower(m[2]), "session") && historyNumberLike.MatchString(m[2]) {
+			return ReleasePlan{}, errors.New("invalid numbered recap title")
+		}
+	}
+	marker := []byte(releaseMarkerOpen + releaseHash([]byte(id)) + " -->\n")
+	entry := append(bytes.Clone(marker), markdown...)
+	if !bytes.HasSuffix(entry, []byte("\n")) {
+		entry = append(entry, '\n')
+	}
+	recap := entry[len(marker):]
+	if bounded {
+		if materialCommentMarker.MatchString(body) {
+			return ReleasePlan{}, errors.New("bounded recap contains a comment")
+		}
+		entry = append(entry, releaseMarkerClose...)
+		if err := validateReleaseRecap(entry, title, body); err != nil {
+			return ReleasePlan{}, err
+		}
+	}
+	vault, err = filepath.Abs(vault)
 	if err != nil {
 		return ReleasePlan{}, err
 	}
@@ -205,10 +295,6 @@ func PrepareRelease(vault, id, fullPath, aggregatePath string, markdown []byte, 
 		paths = append(paths, path)
 	}
 	sort.Strings(paths[2:])
-	marker := []byte("<!-- gm-chronicler:" + releaseHash([]byte(id)) + " -->\n")
-	if bytes.Contains(markdown, marker) {
-		return ReleasePlan{}, errors.New("markdown contains release marker")
-	}
 	for _, path := range paths {
 		base, hash, err := snapshotReleaseFile(root, path)
 		if err != nil {
@@ -219,13 +305,19 @@ func PrepareRelease(vault, id, fullPath, aggregatePath string, markdown []byte, 
 		case fullPath:
 			data = markdown
 		case aggregatePath:
-			entry := append(bytes.Clone(marker), markdown...)
-			if !bytes.HasSuffix(entry, []byte("\n")) {
-				entry = append(entry, '\n')
-			}
-			if bytes.Contains(base, marker) {
-				if bytes.Count(base, marker) != 1 || !bytes.Contains(base, entry) {
+			if before, after, found := bytes.Cut(base, marker); found {
+				if bytes.Contains(after, marker) || !bytes.HasPrefix(after, recap) || len(before) > 0 && before[len(before)-1] != '\n' {
 					return ReleasePlan{}, ErrReleaseConflict
+				}
+				if bounded {
+					rest := after[len(recap):]
+					if !bytes.HasPrefix(rest, []byte(releaseMarkerClose)) {
+						// Legacy entries end at EOF or the next opening marker.
+						rest = bytes.TrimLeft(rest, "\r\n")
+						if len(rest) > 0 && !bytes.HasPrefix(rest, []byte(releaseMarkerOpen)) {
+							return ReleasePlan{}, ErrReleaseConflict
+						}
+					}
 				}
 				data = base
 			} else {
@@ -239,6 +331,17 @@ func PrepareRelease(vault, id, fullPath, aggregatePath string, markdown []byte, 
 					}
 				}
 				data = append(data, entry...)
+			}
+		default:
+			added := data
+			if chronicleFilename(filepath.Base(path)) {
+				// The optional chronicle carries the already frozen bytes forward.
+				if tail, ok := bytes.CutPrefix(data, base); ok {
+					added = tail
+				}
+			}
+			if hasReleaseSourceControl(string(added)) {
+				return ReleasePlan{}, errors.New("optional markdown contains a source control")
 			}
 		}
 		plan.Files = append(plan.Files, ReleaseFile{Path: path, BaseHash: hash, Data: bytes.Clone(data)})

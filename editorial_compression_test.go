@@ -33,6 +33,25 @@ func compressionNoop(t *testing.T, w http.ResponseWriter, prompt, body string) b
 	return true
 }
 
+func TestCompressionFindingVocabularyMatchesPrompt(t *testing.T) {
+	_, tail, ok := strings.Cut(fullComparisonPrompt, "using a reason code ")
+	listed, _, end := strings.Cut(tail, ".")
+	if !ok || !end {
+		t.Fatal("comparison prompt lacks its major finding vocabulary")
+	}
+	codes := strings.Split(strings.ReplaceAll(listed, " or ", ", "), ", ")
+	for _, spec := range findingCodes {
+		if slices.Contains(codes, string(spec.code)) != (spec.comparison && spec.code != findingStyle) {
+			t.Fatalf("comparison prompt and validation disagree on %q", spec.code)
+		}
+	}
+	for _, code := range codes {
+		if _, allowed := FindingCode(code).classification(true); !allowed {
+			t.Fatalf("comparison prompt advertises an unsupported code %q", code)
+		}
+	}
+}
+
 func TestFullEditorialCompressionWorkflow(t *testing.T) {
 	const opening = "# Tolls\r\n\r\n## At the gate\r\n\r\n"
 	const routine = "Nara asked to pay tomorrow. The keeper said no twice before Nara asked a third time."
@@ -45,8 +64,8 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 	beats := []string{"We reach the gate.", "Can I pay tomorrow?", "No. Not tomorrow.", "Take my ring for 3 nights.", "Keep it safe.", "They stop at the broken bridge."}
 	const clean = `{"verdict":"clean","findings":[]}`
 	const privacy = `{"verdict":"major","findings":[{"severity":"major","code":"privacy","description":"Remove private material.","verified":true,"citations":[]}]}`
-	const pacing = `{"verdict":"minor","findings":[{"severity":"minor","code":"pacing","description":"Tighten repeated refusals.","verified":true,"citations":[]}]}`
-	const warnings = `{"verdict":"major","findings":[{"severity":"major","code":"accuracy","description":"Clarify the terms of the offer.","verified":true,"citations":[{"cue":4,"quote":"Take my ring for 3 nights."}]},{"severity":"minor","code":"pacing","description":"Tighten the ending.","verified":false,"citations":[]}]}`
+	const pacing = `{"verdict":"minor","findings":[{"severity":"minor","code":"writing","description":"Tighten repeated refusals.","verified":true,"citations":[]}]}`
+	const warnings = `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Clarify the terms of the offer.","verified":true,"citations":[{"cue":4,"quote":"Take my ring for 3 nights."}]},{"severity":"minor","code":"writing","description":"Tighten the ending.","verified":false,"citations":[]}]}`
 	const suggestion = `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"REJECTED_STYLE_TEXT","verified":true,"citations":[]}]}`
 	material := func(code string) string {
 		return `{"verdict":"major","findings":[{"severity":"major","code":"` + code + `","description":"REJECTED_MATERIAL_TEXT","verified":true,"citations":[]}]}`
@@ -81,6 +100,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 		{"format warning blocks adoption", draft, material("format"), "", "", scene, clean, "accepted with warnings", draft, 0},
 		{"new safety finding rolls back", draft, clean, "", "", scene, material("safety"), "accepted", draft, 0},
 		{"invalid comparison rolls back", draft, clean, "", "", scene, "REJECTED_REVIEW_TEXT", "accepted", draft, 0},
+		{"compound comparison code rolls back", draft, clean, "", "", scene, strings.Replace(suggestion, `"code":"style"`, `"code":"style+omission"`, 1), "accepted", draft, 0},
 		{"inconsistent comparison", draft, clean, "", "", scene, strings.Replace(material("omission"), `"verdict":"major"`, `"verdict":"clean"`, 1), "accepted", draft, 0},
 		{"unsafe comparison", draft, clean, "", "", scene, strings.Replace(suggestion, "REJECTED_STYLE_TEXT", "synthetic-password-only", 1), "revising", draft, 0},
 		{"invalid edits", draft, clean, "", "", `{"sections":[{"id":3,"body":"REJECTED_EDIT_TEXT"}]}`, "", "accepted", draft, 0},
@@ -160,7 +180,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 						t.Error("compressor reservation was not saved with prior verdict")
 					}
 					respond(w, tc.patch)
-				case strings.HasPrefix(prompt, comparisonVersion+"\n"):
+				case strings.HasPrefix(prompt, fullComparisonVersion+"\n"):
 					calls = append(calls, "compare")
 					var v compressionComparison
 					want := compressed
@@ -172,7 +192,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 					case wrongSpeaker:
 						want = strings.Replace(compressed, "Vedo offered", "Nara offered", 1)
 					}
-					if json.Unmarshal([]byte(data), &v) != nil || v.Original != reviewed || v.Compressed != want || v.Input.Previous != "" || v.Input.Feedback != nil || len(v.Input.SourceCues) != 6 || v.Input.SourceCues[5].Text != beats[5] || len(v.Input.Evidence) != 1 || len(v.Input.Evidence[0].Facts) != 6 || payload.Model != "full-reviewer" || payload.Format["type"] != "json_object" || strings.Contains(prompt, reviewPrompt) || strings.Contains(prompt, fullReviewDetailPrompt) || !strings.Contains(prompt, "harmless minor cuts") {
+					if json.Unmarshal([]byte(data), &v) != nil || v.Original != reviewed || v.Compressed != want || v.Input.Previous != "" || v.Input.Feedback != nil || len(v.Input.SourceCues) != 6 || v.Input.SourceCues[5].Text != beats[5] || len(v.Input.Evidence) != 1 || len(v.Input.Evidence[0].Facts) != 6 || payload.Model != "full-reviewer" || payload.Format["type"] != "json_object" || strings.Contains(prompt, reviewPrompt) || strings.Contains(prompt, fullReviewDetailPrompt) || !strings.Contains(prompt, fullComparisonPrompt) {
 						t.Error("comparison missing both complete copies, isolated evidence, or comparison-only rubric")
 					}
 					stored, err := a.load(r.ID)
@@ -207,7 +227,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 					if in.Kind == "full" {
 						if in.Previous == "" {
 							calls = append(calls, "draft")
-							if len(in.SourceCues) != 0 || len(in.Dialogue) != 0 || len(in.Evidence) != 1 || len(in.Evidence[0].Facts) != 6 || strings.Contains(data, "scene_plan") || !strings.Contains(prompt, "900–1100 narrative body words") {
+							if len(in.SourceCues) != 0 || len(in.Dialogue) != 0 || len(in.Evidence) != 1 || len(in.Evidence[0].Facts) != 6 || strings.Contains(data, "scene_plan") || !strings.Contains(prompt, fullDraftPrompt) || !strings.Contains(prompt, "900–1100 body words") {
 								t.Error("legacy full writer did not draft directly from all frozen facts")
 							}
 							modelResponse(w, tc.draft)
@@ -286,10 +306,12 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 			if tc.rewrite != "" {
 				used = 1
 				if tc.name == "exhausted safety hold" {
-					used = 2
-				}
-				revision += used
-				for range used {
+					used = tc.cap
+					for range used {
+						wantCalls = append(wantCalls, "rewrite")
+					}
+				} else {
+					revision++
 					wantCalls = append(wantCalls, "rewrite", "review")
 				}
 			}
@@ -307,7 +329,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 			if accepted(*d) {
 				wantCalls = append(wantCalls, "snarky", "limerick", "limerick", "limerick", "campaign so far", "teaser")
 			}
-			if calls := observed(); !slices.Equal(calls, wantCalls) || d.Max != min(tc.cap, 2) || d.Used != used || d.Revision != revision || len(d.History) != revision-1 || d.State != tc.state || d.Text != tc.want {
+			if calls := observed(); !slices.Equal(calls, wantCalls) || d.Max != tc.cap || d.Used != used || d.Revision != revision || len(d.History) != revision-1 || d.State != tc.state || d.Text != tc.want {
 				t.Fatalf("calls %v (want %v), full %+v", calls, wantCalls, d)
 			}
 			adopted := tc.want != reviewed
@@ -327,7 +349,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 			}
 			reservations, outcomes, usage, comparisons, verdicts := 0, 0, 0, 0, 0
 			saved := findDoc(&stored, "full")
-			if saved == nil || saved.Revision != revision || saved.State != tc.state || saved.Text != tc.want || saved.Used != used || saved.Max != min(tc.cap, 2) || (tc.patch != "" && len(saved.Review) == 0) || stored.Approved || len(stored.Receipts) != 0 {
+			if saved == nil || saved.Revision != revision || saved.State != tc.state || saved.Text != tc.want || saved.Used != used || saved.Max != tc.cap || (tc.patch != "" && len(saved.Review) == 0) || stored.Approved || len(stored.Receipts) != 0 {
 				t.Fatalf("wrong saved full revision, rewrite budget, or release state: %+v", saved)
 			}
 			var savedReview, decision Review
@@ -348,13 +370,16 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 				}
 				var expected Review
 				_ = json.Unmarshal([]byte(ordinary), &expected)
+				if tc.name == "exhausted safety hold" {
+					expected.Findings[0].Description = "Remove private or unsafe material; retain only player-visible facts."
+				}
 				if !reflect.DeepEqual(savedReview, expected) {
 					t.Fatalf("original verdict or warnings changed: %+v", savedReview)
 				}
 				if saved.State == "accepted with warnings" {
 					var findings []string
 					for _, f := range expected.Findings {
-						findings = append(findings, f.Severity+" / "+f.Code+": "+f.Description)
+						findings = append(findings, f.Severity+" / "+string(f.Code)+": "+f.Description)
 					}
 					if !slices.Equal(saved.Findings, findings) {
 						t.Fatal("unresolved findings were lost")
@@ -387,7 +412,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 				if e.Stage == "model usage" && strings.Contains(e.Detail, `"prompt_version":"compressor-v2"`) {
 					usage++
 				}
-				if e.Stage == "model usage" && strings.Contains(e.Detail, `"prompt_version":"`+comparisonVersion+`"`) {
+				if e.Stage == "model usage" && strings.Contains(e.Detail, `"prompt_version":"`+fullComparisonVersion+`"`) {
 					comparisons++
 				}
 				if e.Stage == "outline" || e.Stage == "full outline" || strings.Contains(e.Detail, "REJECTED_STYLE_TEXT") || strings.Contains(e.Detail, "REJECTED_MATERIAL_TEXT") {
@@ -398,6 +423,9 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 				t.Fatal("wrong comparison usage count", comparisons)
 			}
 			wantVerdicts := revision
+			if tc.name == "exhausted safety hold" {
+				wantVerdicts++ // The held verdict is finalized on the original revision.
+			}
 			if tc.patch == "" {
 				wantVerdicts = 0
 			}
