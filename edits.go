@@ -3,9 +3,11 @@
 package main
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -30,6 +32,33 @@ func editJSON(response string) string {
 	return response
 }
 
+// Called only on syntactically valid JSON. encoding/json replaces unpaired
+// UTF-16 surrogates with U+FFFD; reject instead of silently changing an edit.
+func pairedJSONSurrogates(text string) bool {
+	for i := strings.IndexByte(text, '\\'); i >= 0; i = strings.IndexByte(text, '\\') {
+		if text[i+1] != 'u' {
+			text = text[i+2:]
+			continue
+		}
+		r, _ := strconv.ParseUint(text[i+2:i+6], 16, 16)
+		text = text[i+6:]
+		if r >= 0xdc00 && r <= 0xdfff {
+			return false
+		}
+		if r >= 0xd800 && r <= 0xdbff {
+			if !strings.HasPrefix(text, `\u`) {
+				return false
+			}
+			low, _ := strconv.ParseUint(text[2:6], 16, 16)
+			if low < 0xdc00 || low > 0xdfff {
+				return false
+			}
+			text = text[6:]
+		}
+	}
+	return true
+}
+
 func applyEdits(original, response string, maxBytes int64, compression ...bool) (string, error) {
 	return applyWriterEdits(original, response, maxBytes, len(compression) != 0 && compression[0], false)
 }
@@ -44,8 +73,15 @@ func applyWriterEdits(original, response string, maxBytes int64, compressing, st
 			After  *string `json:"after"`
 		} `json:"edits"`
 	}
-	if strictJSON(editJSON(response), &patch) != nil || patch.Edits == nil || !utf8.ValidString(original) {
-		return "", rejectedEdit("malformed/schema: invalid writer edits JSON")
+	text := editJSON(response)
+	if !utf8.ValidString(text) || !json.Valid([]byte(text)) || !pairedJSONSurrogates(text) {
+		return "", rejectedEdit("invalid writer edits JSON syntax or encoding")
+	}
+	if strictJSON(text, &patch) != nil || patch.Edits == nil {
+		return "", rejectedEdit("invalid writer edits JSON contract")
+	}
+	if !utf8.ValidString(original) {
+		return "", rejectedEdit("invalid original draft encoding")
 	}
 
 	if compressing && len(patch.Edits) == 0 {
@@ -59,13 +95,16 @@ func applyWriterEdits(original, response string, maxBytes int64, compressing, st
 	spans := make([]span, 0, len(patch.Edits))
 	for _, edit := range patch.Edits {
 		if edit.Before == "" || edit.After == nil {
-			return "", rejectedEdit("malformed/schema: incomplete writer edit")
+			return "", rejectedEdit("incomplete writer edit")
 		}
 		before := lineEndings(edit.Before)
 		start := strings.Index(original, before)
+		if start < 0 {
+			return "", rejectedEdit("writer edit anchor unmatched")
+		}
 		// Searching from start+1 also catches overlapping occurrences.
-		if start < 0 || strings.Contains(original[start+1:], before) {
-			return "", rejectedEdit("writer edit passage missing or ambiguous")
+		if strings.Contains(original[start+1:], before) {
+			return "", rejectedEdit("writer edit anchor ambiguous")
 		}
 		end := start + len(before)
 		if (start > 0 && original[start-1] == '\r' && original[start] == '\n') || (end < len(original) && original[end-1] == '\r' && original[end] == '\n') {

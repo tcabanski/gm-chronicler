@@ -147,13 +147,18 @@ func (a *App) correctLimerick(r *Run, d *Document, m *Models, cues []SourceCue, 
 		}
 	}
 
+	var diagnostic rejectedEdit
 	for d.Used < d.Max {
 		d.Used++
 		d.State = "revising"
 		if err := a.checkpoint(r, "limerick correction", fmt.Sprintf("writer reserved; attempt %d", d.Used)); err != nil {
 			return errors.New("Limerick correction reservation could not be saved")
 		}
-		reason, err := a.tryLimerickCorrection(r, d, m, cues, ev, *prior, repairs)
+		reason, err := a.tryLimerickCorrection(r, d, m, cues, ev, *prior, repairs, diagnostic)
+		diagnostic, _ = err.(rejectedEdit)
+		if diagnostic != "" {
+			reason, err = diagnostic.Error(), nil
+		}
 		if err != nil || reason == "" {
 			return err
 		}
@@ -167,25 +172,29 @@ func (a *App) correctLimerick(r *Run, d *Document, m *Models, cues []SourceCue, 
 	return nil
 }
 
-// A reason means a completed, safe rejection; errors leave the original locked.
-func (a *App) tryLimerickCorrection(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, prior, repairs Review) (string, error) {
+// A reason or rejectedEdit means a completed, safe rejection; other errors leave the original locked.
+func (a *App) tryLimerickCorrection(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, prior, repairs Review, diagnostic rejectedEdit) (string, error) {
 	const stage = "limerick correction"
 	original := *d
 	in := documentInput(*r, original, cues, ev, m)
+	in.editReason = diagnostic
 	text, u, err := m.Write(context.Background(), in, a.password)
 	a.usage(*r, u)
 	if err != nil {
 		if _, ok := err.(rejectedEdit); ok {
-			return "edit rejected", nil
+			return "", err
 		}
 		a.event(r.ID, stage, "writer interrupted; original locked")
 		return "", editorialFailure("Limerick writer", u, err)
 	}
-	if text == original.Text || !plainLimerick(text) {
-		return "unchanged or invalid edit", nil
+	if text == original.Text {
+		return "", rejectedEdit("unchanged candidate")
+	}
+	if !plainLimerick(text) {
+		return "", rejectedEdit("writer edit does not preserve limerick format")
 	}
 
-	in.Previous, in.Feedback = "", nil
+	in.Previous, in.Feedback, in.editReason = "", nil, ""
 	if in.whole {
 		in.Dialogue, in.SourceCues = documentDialogue(in), nil
 		in.Evidence = compactEvidence(in.Evidence)

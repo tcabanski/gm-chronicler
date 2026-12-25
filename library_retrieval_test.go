@@ -119,6 +119,117 @@ func TestLibraryQueryDiversity(t *testing.T) {
 	}
 }
 
+func TestLibraryMultiwordTopicCoverage(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Synthetic topic coverage")
+	var entries []libraryEntry
+	for _, source := range []struct {
+		role, scope string
+		number      int
+	}{
+		{"reference", "current", 0}, {"history", "previous", 1},
+	} {
+		var parts []SourcePart
+		add := func(heading, locator, text string) {
+			n := len(parts) + 1
+			parts = append(parts, SourcePart{Heading: heading, Locator: locator, Text: text, Start: n, End: n})
+		}
+		for i := 0; i < 36; i++ {
+			partial := "cobalt linen violet ochre"
+			if i%2 == 0 {
+				partial = "quartz copper prism bronze"
+			}
+			add("Open", fmt.Sprint(i), "alpha beta gamma delta "+partial)
+		}
+		padding := strings.Repeat("filler ", 40)
+		add("Open", "exact", "violet prism "+padding)
+		add("Open", "reordered", "quartz "+padding+"COBALT")
+		add("Open", "separated", "linen "+padding+"copper")
+		add("Open", "tie beyond budget", "bronze "+padding+"ochre")
+		add("Closed", "excluded heading", "cobalt quartz cobalt linen copper violet prism")
+		add("", "excluded unknown", "quartz cobalt copper linen")
+		parts[0].Text += " " + source.role // Distinct material for the two domains.
+		entries = append(entries, libraryTestSource(t, a, c.ID, source.role, source.scope, source.number, "Closed", parts...))
+	}
+	queries := []string{"alpha beta gamma delta", "Cobalt-quartz COBALT", "linen copper", "violet prism", "ochre bronze"}
+	hits, err := a.librarySearch(entries, 2, queries)
+	if err != nil || len(hits) < 12 || len(hits) > 24 {
+		t.Fatal(hits, err)
+	}
+	for _, h := range hits {
+		if strings.HasPrefix(h.Locator, "excluded") {
+			t.Fatal("Ineligible excerpt surfaced", h)
+		}
+	}
+	for _, s := range entries {
+		for _, locator := range []string{"exact", "reordered", "separated"} {
+			if !slices.ContainsFunc(hits[:12], func(h libraryHit) bool { return h.ID == s.ID && h.Locator == locator }) {
+				t.Fatalf("%s: missing ranked locator %q", s.Role, locator)
+			}
+		}
+	}
+	shuffled := []string{queries[4], queries[2], queries[0], queries[3], queries[1]}
+	again, err := a.librarySearch(entries, 2, shuffled)
+	if err != nil || !slices.Equal(hits, again) {
+		t.Fatal("Shuffling topics changed retrieval", err)
+	}
+}
+
+func TestLibraryPreservesRankedHitsDisplacedByUnorderedCoverage(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Synthetic ranked displacement")
+	var entries []libraryEntry
+	for _, source := range []struct {
+		role, scope string
+		number      int
+	}{
+		{"reference", "current", 0}, {"history", "previous", 1},
+	} {
+		var parts []SourcePart
+		add := func(locator, text string) {
+			n := len(parts) + 1
+			parts = append(parts, SourcePart{Heading: "Open", Locator: locator, Text: text, Start: n, End: n})
+		}
+		for i := 1; i <= 12; i++ {
+			add(fmt.Sprint(i), "alpha beta gamma delta cobalt")
+			add(fmt.Sprintf("filler %da", i), "unrelated filler")
+			add(fmt.Sprintf("filler %db", i), "unrelated filler")
+		}
+		padding := strings.Repeat("filler ", 80)
+		add("exact", "linen copper "+padding)
+		add("unordered", "quartz "+padding+"cobalt")
+		add("filler after unordered", "unrelated filler")
+		// Keep the rare exact and unordered matches below the broad hits in BM25.
+		for i := 0; i < 36; i++ {
+			add(fmt.Sprintf("weak %d", i), "alpha "+padding)
+		}
+		entries = append(entries, libraryTestSource(t, a, c.ID, source.role, source.scope, source.number, "", parts...))
+	}
+	hits, err := a.librarySearch(entries, 2, []string{"alpha beta gamma delta", "linen copper", "cobalt quartz"})
+	if err != nil || len(hits) != 24 {
+		t.Fatalf("want 24 hits, got %d: %v", len(hits), err)
+	}
+	for _, s := range entries {
+		var primary, expanded []string
+		for i, h := range hits {
+			if h.ID != s.ID {
+				continue
+			}
+			if i < 12 {
+				primary = append(primary, h.Locator)
+			} else {
+				expanded = append(expanded, h.Locator)
+			}
+		}
+		if len(primary) != 6 || !slices.Contains(primary, "exact") || !slices.Contains(primary, "unordered") || slices.Contains(primary, "5") {
+			t.Fatalf("%s: unexpected primary results %v", s.Role, primary)
+		}
+		if len(expanded) != 6 || expanded[0] != "5" || !slices.Contains(expanded, "filler 1a") || slices.Contains(expanded, "6") {
+			t.Fatalf("%s: want only displaced rank 5 before adjacent filler, got %v", s.Role, expanded)
+		}
+	}
+}
+
 func TestLibraryQueryDiversityScope(t *testing.T) {
 	a := privateTestApp(t)
 	c := libraryTestCampaign(t, a, "Synthetic scoped diversity")

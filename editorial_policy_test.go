@@ -277,7 +277,7 @@ func TestEditRoundRejection(t *testing.T) {
 		name, response, reason string
 	}{
 		{"automatic invalid", "", ""},
-		{"operator invalid", "", "passage missing or ambiguous"},
+		{"operator invalid", "", "writer edit anchor ambiguous"},
 		{"HTTP", "", "HTTP failure"},
 		{"incomplete", `{"choices":[{"finish_reason":"length","message":{"content":"PRIVATE_EDIT"}}]}`, "incomplete finish"},
 		{"refusal", `{"choices":[{"finish_reason":"stop","message":{"refusal":"PRIVATE_EDIT"}}]}`, "model refusal"},
@@ -423,9 +423,9 @@ func TestEditRoundRejection(t *testing.T) {
 				}
 				if e.Stage == "edit rejected" {
 					rejections++
-					reason := "passage missing or ambiguous"
+					reason := "writer edit anchor ambiguous"
 					if rejections == 2 {
-						reason = "invalid writer edits JSON"
+						reason = "invalid writer edits JSON syntax or encoding"
 					}
 					if !strings.Contains(e.Detail, fmt.Sprintf("full revision 1 attempt %d", rejections)) || !strings.Contains(e.Detail, reason) {
 						t.Fatal("incorrect rejection event", e)

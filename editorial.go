@@ -340,7 +340,7 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 	return in
 }
 func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, direction string) error {
-	var diagnostic string
+	var diagnostic rejectedEdit
 	for {
 		in := documentInput(*r, *d, cues, ev, m)
 		in.editReason, diagnostic = diagnostic, ""
@@ -386,7 +386,7 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 			prior := savedReview(*d)
 			automaticEdit := prior != nil && d.Used > 0 && direction == ""
 			if automaticEdit && d.Used < d.Max {
-				diagnostic = reason
+				diagnostic = rejectedEdit(reason)
 				if err := a.reserveRewrite(r, d, "; prior candidate retained: "+reason); err != nil {
 					return err
 				}

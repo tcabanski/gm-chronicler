@@ -51,7 +51,7 @@ func TestWholeSessionTargetedRetry(t *testing.T) {
 			finding := fmt.Sprintf(`{"verdict":"major","findings":[{"severity":"major","code":%q,"description":"Correct the outcome.","verified":true,"citations":[{"cue":1,"quote":%q}]}]}`, tc.code, tc.source)
 			reason := "unchanged candidate"
 			if strings.Contains(tc.firstEdit, private) {
-				reason = "passage missing or ambiguous"
+				reason = "writer edit anchor unmatched"
 			}
 			if tc.code == "privacy" {
 				finding = strings.Replace(finding, "Correct the outcome.", private, 1)

@@ -23,6 +23,7 @@ func TestApplyEdits(t *testing.T) {
 		{"fence and CRLF", "Heading\r\n\r\nOld\r\nline.\r\n", "```JSON\r\n" + `{"edits":[{"before":"Old\nline.","after":"New\nline."}]}` + "\r\n```", "Heading\r\n\r\nNew\r\nline.\r\n"},
 		{"LF", "Keep\n\nOld\nline.", `{"edits":[{"before":"Old\r\nline.","after":"New\r\nline."}]}`, "Keep\n\nNew\nline."},
 		{"unicode", "🗝️ First\n\nKeep café.", `{"edits":[{"before":"First","after":"Second"}]}`, "🗝️ Second\n\nKeep café."},
+		{"unicode escapes", "a", `{"edits":[{"before":"a","after":"\ud83d\ude00 \ufffd \\ud800"}]}`, `😀 � \ud800`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := applyEdits(tc.original, tc.response, 4096)
@@ -70,6 +71,30 @@ func TestRejectEdits(t *testing.T) {
 	}
 	if got, err := applyEdits("12345", `{"edits":[{"before":"5","after":"678"}]}`, 6); err == nil || got != "" {
 		t.Fatal("accepted oversized result", got, err)
+	}
+}
+
+func TestWriterEditDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ response, want string }{
+		{`{"edits":[{"before":"PRIVATE_EDIT`, "invalid writer edits JSON syntax or encoding"},
+		{"{\"edits\":[]}\xff", "invalid writer edits JSON syntax or encoding"},
+		{`{"edits":[{"before":"x","after":"\ud800"}]}`, "invalid writer edits JSON syntax or encoding"},
+		{`{"edits":[]} {}`, "invalid writer edits JSON syntax or encoding"},
+		{`{"edits":[],"Edits":[]}`, "invalid writer edits JSON contract"},
+		{`{"edits":[null]}`, "invalid writer edits JSON contract"},
+		{`{"edits":[{"before":"x","after":null}]}`, "invalid writer edits JSON contract"},
+		{`{"edits":[{"before":"x","after":1}]}`, "invalid writer edits JSON contract"},
+		{`{"edits":[{"before":"x"}]}`, "incomplete writer edit"},
+		{`{"edits":[{"after":"PRIVATE_EDIT"}]}`, "incomplete writer edit"},
+		{`{"edits":[{"before":"PRIVATE_EDIT","after":"y"}]}`, "writer edit anchor unmatched"},
+		{`{"edits":[{"before":"x","after":"y"}]}`, "writer edit anchor ambiguous"},
+	} {
+		for _, stanza := range []bool{false, true} {
+			got, err := applyWriterEdits("x x", tc.response, 4096, false, stanza)
+			if got != "" || err != rejectedEdit(tc.want) {
+				t.Errorf("stanza=%t: got %q, %v; want rejection %q", stanza, got, err, tc.want)
+			}
+		}
 	}
 }
 
@@ -175,7 +200,7 @@ func TestTargetedWriterRequests(t *testing.T) {
 					modelResponse(w, "Next road\n\nThe party has left.")
 					return
 				}
-				if req.ResponseFormat["type"] != "json_object" || !strings.Contains(system, editPrompt) || d.Previous != original || d.Feedback == nil || d.Feedback.Findings[0].Description != input.Feedback.Findings[0].Description {
+				if req.ResponseFormat["type"] != "json_object" || !strings.Contains(system, editPrompt) || !strings.Contains(system, "literal JSON object") || !strings.Contains(system, "Escape newlines and quotes") || d.Previous != original || d.Feedback == nil || d.Feedback.Findings[0].Description != input.Feedback.Findings[0].Description {
 					t.Error("missing targeted rewrite contract")
 				}
 				if kind == "cumulative" {

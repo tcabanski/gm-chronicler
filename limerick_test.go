@@ -93,7 +93,8 @@ func TestGenerateLimerickSelection(t *testing.T) {
 		{name: "invalid comparison", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":false,"adopt":true,"verdict":"clean","findings":[]}`, state: "accepted with warnings", outcome: "invalid comparison"},
 		{name: "compound comparison code", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"suggestion","findings":[` + strings.Replace(style, `"style"`, `"style+fact"`, 1) + `]}`, state: "accepted with warnings", outcome: "invalid comparison"},
 		{name: "unchanged edit", decision: winnerDecision, review: mixed, edit: `{"edits":[]}`, state: "accepted with warnings"},
-		{name: "invalid edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(stanza, fixedStanza+"\n\n"+other), state: "accepted with warnings"},
+		{name: "invalid edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(stanza, fixedStanza+"\n\n"+other), state: "accepted with warnings", outcome: "limerick edits must replace one whole five-line stanza"},
+		{name: "invalid JSON then decline", decision: winnerDecision, review: mixed, edit: `{"edits":UNSAVED_EDIT}`, second: reject, state: "accepted with warnings", outcome: "invalid writer edits JSON syntax or encoding"},
 		{name: "comparison transport", decision: winnerDecision, review: mixed, edit: patch, comparison: "HTTP failure", state: "revising", locked: true},
 		{name: "unsafe comparison", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"synthetic\u002dpassword-only","findings":[]}`, state: "revising", locked: true},
 		{name: "unsafe edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(stanza, fixedStanza+"synthetic-password-only"), state: "revising", locked: true},
@@ -172,6 +173,9 @@ func TestGenerateLimerickSelection(t *testing.T) {
 					modelResponse(w, tc.decision)
 				case strings.HasPrefix(prompt, limerickComparisonVersion+"\n"):
 					comparisons++
+					if strings.Contains(prompt+body, "previous edit left") || strings.Contains(prompt+body, "UNSAVED_EDIT") {
+						t.Error("writer diagnostics leaked into independent comparison")
+					}
 					var in struct {
 						Input    DocumentInput
 						Original string `json:"original_reviewed"`
@@ -189,7 +193,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						w.WriteHeader(http.StatusBadGateway)
 					} else {
 						response := tc.comparison
-						if comparisons == 2 {
+						if fixes == 2 {
 							response = tc.second
 						}
 						modelResponse(w, response)
@@ -227,7 +231,18 @@ func TestGenerateLimerickSelection(t *testing.T) {
 					} else {
 						prior = *d
 					}
-					modelResponse(w, tc.edit)
+					if call.Format["type"] != "json_object" || !strings.Contains(prompt, "literal JSON object") || !strings.Contains(prompt, "Escape newlines and quotes") {
+						t.Error("missing shared edit output contract")
+					}
+					wantHint := fixes == 2 && tc.comparison == ""
+					if strings.Contains(prompt, "previous edit left") != wantHint || wantHint && !strings.Contains(prompt, tc.outcome) || strings.Contains(prompt+body, "UNSAVED_EDIT") || strings.Contains(body, "previous edit left") {
+						t.Error("incorrect writer-only retry hint")
+					}
+					if wantHint {
+						modelResponse(w, patch)
+					} else {
+						modelResponse(w, tc.edit)
+					}
 				case call.Model == "evidence" && tc.whole:
 					modelResponse(w, `{"facts":[{"fact":"The party left with a lantern.","citations":[{"cue":1}]}],"recap":[],"queries":[],"memory":[]}`)
 				case call.Model == "evidence":
@@ -296,7 +311,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 			if (err == nil) != (success && !tc.locked) || len(angles) != wantWriters || choices != wantChoices {
 				t.Fatalf("unexpected outcome: %v, writers=%d, selectors=%d", err, len(angles), choices)
 			}
-			if err != nil && (strings.Contains(err.Error(), "UNSAVED_FINDING") || strings.Contains(err.Error(), "synthetic-password-only")) {
+			if err != nil && (strings.Contains(err.Error(), "UNSAVED_FINDING") || strings.Contains(err.Error(), "UNSAVED_EDIT") || strings.Contains(err.Error(), "synthetic-password-only")) {
 				t.Fatal("unsafe error")
 			}
 			if !success {
@@ -319,6 +334,9 @@ func TestGenerateLimerickSelection(t *testing.T) {
 				}
 				if tc.second != "" {
 					wantFixes, wantComparisons = 2, 2
+					if tc.comparison == "" {
+						wantComparisons = 1
+					}
 				}
 				if d.State != tc.state || d.Max != cap || d.Used != wantFixes || reviews != wantReviews || fixes != wantFixes || comparisons != wantComparisons {
 					t.Fatalf("unexpected editorial outcome: state=%s max=%d used=%d reviews=%d fixes=%d comparisons=%d", d.State, d.Max, d.Used, reviews, fixes, comparisons)
@@ -334,15 +352,16 @@ func TestGenerateLimerickSelection(t *testing.T) {
 			if success && !tc.locked && fixes > 0 {
 				events, err := a.events(0, 1000)
 				var last *EventReview
-				found := tc.outcome == ""
+				found, declined := tc.outcome == "", false
 				for _, e := range events {
 					if e.Review != nil && e.Review.Kind == d.Kind {
 						last = e.Review
 					}
 					found = found || e.Stage == "limerick correction" && strings.Contains(e.Detail, tc.outcome)
+					declined = declined || e.Stage == "limerick correction" && strings.HasPrefix(e.Detail, "comparison declined;")
 				}
 				var v Review
-				if err != nil || !found || json.Unmarshal(d.Review, &v) != nil || last == nil || last.State != d.State || last.Revision != d.Revision || last.Highest != v.Verdict {
+				if err != nil || !found || declined != (tc.comparison == reject || tc.second == reject) || json.Unmarshal(d.Review, &v) != nil || last == nil || last.State != d.State || last.Revision != d.Revision || last.Highest != v.Verdict {
 					t.Fatalf("missing correction outcome or terminal verdict: %s, %+v", tc.outcome, last)
 				}
 			}
@@ -393,7 +412,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 				}
 			}
 			logged, _ := json.Marshal(events)
-			for _, bad := range []string{"LOSING_DRAFT", "MALFORMED_DRAFT", "UNSAVED_FINDING", "synthetic-password-only"} {
+			for _, bad := range []string{"LOSING_DRAFT", "MALFORMED_DRAFT", "UNSAVED_FINDING", "UNSAVED_EDIT", "synthetic-password-only"} {
 				if strings.Contains(string(encoded), bad) || strings.Contains(string(logged), bad) {
 					t.Fatal("rejected material persisted")
 				}
