@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -46,15 +48,82 @@ func recordingMatches(s SchedulerSession, settings CampaignSettings, source Sour
 	scheduledEnd := start.Add(time.Duration(s.Duration) * time.Minute)
 	return !end.Before(scheduledEnd.Add(-90*time.Minute)) && !end.After(scheduledEnd.Add(120*time.Minute))
 }
+
+type scanEntry struct {
+	Name         string
+	ModifiedTime string
+	File         DriveFile
+	Local        bool
+	LocalInfo    fs.FileInfo
+}
+
+type scanBackend interface {
+	list(context.Context) ([]scanEntry, error)
+	freeze(context.Context, scanEntry, io.Writer) (string, error)
+}
+
+type driveScanBackend struct {
+	drive  *DriveClient
+	folder string
+}
+
+func (b driveScanBackend) list(ctx context.Context) ([]scanEntry, error) {
+	files, err := b.drive.ListFiles(ctx, b.folder)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]scanEntry, 0, len(files))
+	for _, f := range files {
+		out = append(out, scanEntry{Name: f.Name, ModifiedTime: f.ModifiedTime, File: f})
+	}
+	return out, nil
+}
+
+func (b driveScanBackend) freeze(ctx context.Context, x scanEntry, dst io.Writer) (string, error) {
+	return b.drive.FreezeRevision(ctx, x.File, dst)
+}
+
+type scanFound struct {
+	source Source
+	path   string
+	file   DriveFile
+	digest string
+	local  bool
+}
+
+func duplicateScanSource(prior Run, x scanFound) bool {
+	id := x.source.Info.RecordingID
+	if id != "" && prior.Source.Recording != "" && prior.Source.Recording == id {
+		return true
+	}
+	data, err := runData(prior)
+	if err != nil {
+		return false
+	}
+	if data.DriveID != "" && x.file.ID != "" && data.DriveID == x.file.ID {
+		return true
+	}
+	return data.SourceHash != "" && x.digest != "" && data.SourceHash == x.digest
+}
+
 func (a *App) scan() error {
 	if a.cfg.FirstManagedDate == "" {
 		return errors.New("Set first managed date before scanning Scheduler")
+	}
+	if e := validateLocalConfig(a.cfg); e != nil {
+		return e
+	}
+	if a.cfg.LocalInbox != "" && !validLocalManagedDate(a.cfg.FirstManagedDate) {
+		return errors.New("Set a valid first managed date before scanning local inbox")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
 	sc, e := a.scheduler(false)
 	if e != nil {
 		return e
+	}
+	if a.cfg.LocalInbox != "" {
+		return a.scanLocalSources(ctx, sc)
 	}
 	drive, e := a.drive()
 	if e != nil {
@@ -64,21 +133,40 @@ func (a *App) scan() error {
 }
 
 func (a *App) scanSources(ctx context.Context, sc *SchedulerClient, drive *DriveClient) error {
+	if a.cfg.LocalInbox != "" {
+		return a.scanLocalSources(ctx, sc)
+	}
+	if drive == nil {
+		return errors.New("Drive connection not configured")
+	}
+	return a.scanRecordings(ctx, sc, driveScanBackend{drive: drive, folder: a.cfg.DriveFolder})
+}
+
+func (a *App) scanLocalSources(ctx context.Context, sc *SchedulerClient) error {
+	if e := validateLocalConfig(a.cfg); e != nil {
+		return e
+	}
+	if !validLocalManagedDate(a.cfg.FirstManagedDate) {
+		return errors.New("Set a valid first managed date before scanning local inbox")
+	}
+	root, e := openLocalInboxRoot(a.cfg.LocalInbox)
+	if e != nil {
+		return e
+	}
+	defer root.Close()
+	return a.scanRecordings(ctx, sc, &localScanBackend{root: root})
+}
+
+func (a *App) scanRecordings(ctx context.Context, sc *SchedulerClient, backend scanBackend) error {
 	campaigns, e := sc.Campaigns(ctx)
 	if e != nil {
 		return e
 	}
-	files, e := drive.ListFiles(ctx, a.cfg.DriveFolder)
+	files, e := backend.list(ctx)
 	if e != nil {
 		return e
 	}
-	type found struct {
-		source Source
-		path   string
-		file   DriveFile
-		digest string
-	}
-	var archive []found
+	var archive []scanFound
 	defer func() {
 		for _, x := range archive {
 			os.Remove(x.path)
@@ -90,6 +178,9 @@ func (a *App) scanSources(ctx context.Context, sc *SchedulerClient, drive *Drive
 		}
 		modified, e := time.Parse(time.RFC3339, f.ModifiedTime)
 		if e != nil || time.Since(modified) < 5*time.Minute {
+			if f.Local {
+				return errors.New("Waiting for stable local archives before confirming recording uniqueness")
+			}
 			return errors.New("Waiting for stable Drive archives before confirming recording uniqueness")
 		}
 		p := filepath.Join(a.cfg.State, "scan-"+randomID()+".zip")
@@ -97,7 +188,7 @@ func (a *App) scanSources(ctx context.Context, sc *SchedulerClient, drive *Drive
 		if e != nil {
 			return errors.New("Private source storage failed")
 		}
-		digest, e := drive.FreezeRevision(ctx, f, out)
+		digest, e := backend.freeze(ctx, f, out)
 		syncErr := out.Sync()
 		closeErr := out.Close()
 		if e != nil || syncErr != nil || closeErr != nil {
@@ -109,10 +200,13 @@ func (a *App) scanSources(ctx context.Context, sc *SchedulerClient, drive *Drive
 			os.Remove(p)
 			return errors.New("An archive lacks a usable verified transcript; recording uniqueness cannot be confirmed")
 		}
-		archive = append(archive, found{source, p, f, digest})
+		archive = append(archive, scanFound{source: source, path: p, file: f.File, digest: digest, local: f.Local})
 	}
 	for _, c := range campaigns {
 		if c.Status != "active" || !linkedID(c.ID) {
+			continue
+		}
+		if !a.managedCampaignAllowed(c.ID) {
 			continue
 		}
 		wf, e := sc.Workflow(ctx, c.ID)
@@ -167,7 +261,7 @@ func (a *App) scanSources(ctx context.Context, sc *SchedulerClient, drive *Drive
 				break
 			}
 			start, _ := time.Parse(time.RFC3339, s.StartsAt)
-			matches := []found{}
+			matches := []scanFound{}
 			for _, x := range archive {
 				if recordingMatches(s, settings, x.source) {
 					matches = append(matches, x)
@@ -203,8 +297,7 @@ func (a *App) scanSources(ctx context.Context, sc *SchedulerClient, drive *Drive
 					if prior.ID == r.ID || prior.Private {
 						continue
 					}
-					data, err := runData(prior)
-					if err == nil && (data.DriveID == x.file.ID || data.SourceHash == x.digest) {
+					if duplicateScanSource(prior, x) {
 						r.Status = "held"
 						r.Reason = "Recording already assigned to another run"
 						matches = nil
@@ -214,7 +307,12 @@ func (a *App) scanSources(ctx context.Context, sc *SchedulerClient, drive *Drive
 			}
 			if len(matches) == 1 {
 				x := matches[0]
-				data := RunData{Settings: settings, WorkflowSettings: wf.Settings, Rules: wf.Rules, Cast: cast, StartsAt: s.StartsAt, Duration: s.Duration, DriveID: x.file.ID, DriveParent: a.cfg.DriveFolder, DriveRevision: x.file.HeadRevisionID, SourceHash: x.digest, Dramatic: true}
+				data := RunData{Settings: settings, WorkflowSettings: wf.Settings, Rules: wf.Rules, Cast: cast, StartsAt: s.StartsAt, Duration: s.Duration, SourceHash: x.digest, Dramatic: true}
+				if x.local {
+					data.LocalInbox = true
+				} else {
+					data.DriveID, data.DriveParent, data.DriveRevision = x.file.ID, a.cfg.DriveFolder, x.file.HeadRevisionID
+				}
 				if e = a.vaultContext(&data); e != nil {
 					r.Status = "held"
 					r.Reason = e.Error()

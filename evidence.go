@@ -196,6 +196,10 @@ func (a *App) evidenceRetryInputs(r Run) (*Models, []SourceCue, RunData, []Evide
 
 func (a *App) retryEvidence(r *Run) error {
 	r.Status = "interrupted" // preflight or persistence failure must not unlock generation
+	preflight, err := runData(*r)
+	if err != nil || !a.localManagedAllowed(*r, preflight) {
+		return errors.New("Local inbox campaign not allowlisted")
+	}
 	m, cues, data, evidence, start, end, err := a.evidenceRetryInputs(*r)
 	if err != nil {
 		return err

@@ -37,7 +37,11 @@ func rememberMapping(tx *sql.Tx, campaign string, resolved map[string]Identity) 
 }
 
 func (a *App) automaticEnabled(r Run) bool {
-	return !r.Private && !r.Standalone && !a.cfg.TestMode && a.cfg.Automation && !r.OperatorAssisted && slices.Contains(a.cfg.AutoCampaigns, r.CampaignID)
+	if r.Private || r.Standalone || a.cfg.TestMode || !a.cfg.Automation || r.OperatorAssisted || !slices.Contains(a.cfg.AutoCampaigns, r.CampaignID) {
+		return false
+	}
+	data, err := runData(r)
+	return err == nil && a.localManagedAllowed(r, data)
 }
 
 // Scheduler v1 has no editorial approval flag. Its known settings are
@@ -163,7 +167,7 @@ func (a *App) startAutomaticLocked(r *Run, s Source) error {
 	if err != nil {
 		return err
 	}
-	if data.SourceHash == "" || data.DriveID == "" || data.DriveRevision == "" || !automaticPolicy(data) {
+	if !a.managedRecording(*r, data) || !automaticPolicy(data) {
 		return nil
 	}
 	r.Status = "running"
@@ -218,6 +222,10 @@ func cleanEdition(r Run) bool {
 func (a *App) automaticWork(r *Run) error {
 	if !a.automaticEnabled(*r) {
 		return errors.New("Automatic editorial work not authorized")
+	}
+	data, err := runData(*r)
+	if err != nil || !a.managedRecording(*r, data) || !automaticPolicy(data) {
+		return errors.New("Managed automatic recording authorization unavailable")
 	}
 	if err := a.generate(r); err != nil {
 		return err

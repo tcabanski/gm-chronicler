@@ -311,6 +311,11 @@ func TestUnattendedOptInAndCleanEdition(t *testing.T) {
 }
 
 func TestAutomaticLiveEdition(t *testing.T) {
+	t.Run("drive", func(t *testing.T) { testAutomaticLiveEdition(t, false) })
+	t.Run("local inbox", func(t *testing.T) { testAutomaticLiveEdition(t, true) })
+}
+
+func testAutomaticLiveEdition(t *testing.T, local bool) {
 	models := modelFixture(t, func(w http.ResponseWriter, req *http.Request) {
 		var in struct {
 			Model    string
@@ -402,7 +407,19 @@ func TestAutomaticLiveEdition(t *testing.T) {
 	if err := os.Mkdir(vault, 0700); err != nil {
 		t.Fatal(err)
 	}
-	a, err := openApp(Config{State: filepath.Join(dir, "state"), Vault: vault, Models: write("models.toml", modelBytes), Operator: "operator", PasswordFile: write("pw", []byte("synthetic-password-only")), Automation: true, AutoCampaigns: []string{"c"}, AutoPublish: true, FirstManagedDate: "2026-01-01", DriveFolder: "folder", SchedulerURL: scheduler.URL + "/api/v1", SchedulerTokenFile: write("scheduler", []byte("synthetic")), ModelEndpoints: models.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": models.Writer.Endpoint}})
+	inbox := filepath.Join(dir, "inbox")
+	if local {
+		if err := os.Mkdir(inbox, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := Config{State: filepath.Join(dir, "state"), Vault: vault, Models: write("models.toml", modelBytes), Operator: "operator", PasswordFile: write("pw", []byte("synthetic-password-only")), Automation: true, AutoCampaigns: []string{"c"}, AutoPublish: true, FirstManagedDate: "2026-01-01", SchedulerURL: scheduler.URL + "/api/v1", SchedulerTokenFile: write("scheduler", []byte("synthetic")), ModelEndpoints: models.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": models.Writer.Endpoint}}
+	if local {
+		cfg.LocalInbox, cfg.LocalCampaigns = inbox, []string{"c"}
+	} else {
+		cfg.DriveFolder = "folder"
+	}
+	a, err := openApp(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,21 +431,39 @@ func TestAutomaticLiveEdition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	driveServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		switch req.URL.Path {
-		case "/files":
-			json.NewEncoder(w).Encode(map[string]any{"files": []DriveFile{{ID: "synthetic", Name: "source.zip", HeadRevisionID: "rev", Parents: []string{"folder"}, SHA256Checksum: hash(b), Size: strconv.Itoa(len(b)), ModifiedTime: "2026-06-01T22:00:00Z"}}})
-		case "/files/synthetic/revisions/rev":
-			w.Write(b)
-		default:
-			t.Error("unexpected Drive request", req.URL.Path)
-			w.WriteHeader(404)
+	var originalPath string
+	var originalInfo os.FileInfo
+	if local {
+		originalPath = filepath.Join(inbox, "source.zip")
+		if err := os.WriteFile(originalPath, b, 0600); err != nil {
+			t.Fatal(err)
 		}
-	}))
-	defer driveServer.Close()
-	drive, err := NewDriveClient(driveServer.URL, "synthetic")
-	if err != nil {
-		t.Fatal(err)
+		old := time.Now().Add(-10 * time.Minute)
+		if err := os.Chtimes(originalPath, old, old); err != nil {
+			t.Fatal(err)
+		}
+		if originalInfo, err = os.Stat(originalPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var drive *DriveClient
+	if !local {
+		driveServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.Path {
+			case "/files":
+				json.NewEncoder(w).Encode(map[string]any{"files": []DriveFile{{ID: "synthetic", Name: "source.zip", HeadRevisionID: "rev", Parents: []string{"folder"}, SHA256Checksum: hash(b), Size: strconv.Itoa(len(b)), ModifiedTime: "2026-06-01T22:00:00Z"}}})
+			case "/files/synthetic/revisions/rev":
+				w.Write(b)
+			default:
+				t.Error("unexpected Drive request", req.URL.Path)
+				w.WriteHeader(404)
+			}
+		}))
+		defer driveServer.Close()
+		drive, err = NewDriveClient(driveServer.URL, "synthetic")
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	sc, err := NewSchedulerClient(scheduler.URL+"/api/v1", "synthetic", false)
 	if err != nil {
@@ -480,5 +515,32 @@ func TestAutomaticLiveEdition(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(vault, "RPG", "Campaigns", "Synthetic", "Session 1", "Full.md")); err != nil {
 		t.Fatal(err)
+	}
+	if local {
+		data, err := runData(stored)
+		if err != nil || !data.LocalInbox || data.DriveID != "" || data.DriveParent != "" || data.DriveRevision != "" || data.SourceHash != hash(b) || receiptState(stored, driveTrashDestination) != "skipped" {
+			t.Fatal("local inbox run not isolated from Drive", data, stored.Receipts, err)
+		}
+		unchanged := func() {
+			info, err := os.Stat(originalPath)
+			if err != nil || !info.ModTime().Equal(originalInfo.ModTime()) || info.Size() != int64(len(b)) {
+				t.Fatal("local inbox original changed", err)
+			}
+			got, err := os.ReadFile(originalPath)
+			entries, readErr := os.ReadDir(inbox)
+			if err != nil || readErr != nil || !bytes.Equal(got, b) || len(entries) != 1 || entries[0].Name() != "source.zip" {
+				t.Fatal("local inbox original changed or cleaned up", err, readErr)
+			}
+		}
+		unchanged()
+		if driveCleanupReady(stored, data) {
+			t.Fatal("local inbox run eligible for Drive cleanup")
+		}
+		a.cfg.LocalInbox, a.cfg.LocalCampaigns = "", nil
+		a.cfg.DriveFolder, a.cfg.TrashAfterDelivery = "folder", true
+		if err := a.trashAfterDelivery(&stored); err != nil || receiptState(stored, driveTrashDestination) != "skipped" {
+			t.Fatal("local inbox cleanup after config switch", err, stored.Receipts)
+		}
+		unchanged()
 	}
 }

@@ -50,6 +50,9 @@ func (a *App) queueProgress(r Run, event string) {
 	if a.cfg.TestMode || !ok {
 		return
 	}
+	if data, err := runData(r); err != nil || !a.localManagedAllowed(r, data) {
+		return
+	}
 	a.progressMu.Lock()
 	if a.progressPending == nil {
 		a.progressPending = make(map[string]SchedulerProgress)
@@ -71,7 +74,13 @@ func (a *App) sendProgress(id string) {
 		p := a.progressPending[id]
 		a.progressMu.Unlock()
 		r, err := a.load(id)
-		if err == nil && r.Attempt == p.Attempt && !r.Private && !r.Standalone && receiptState(r, "Scheduler claim") == "claimed" {
+		allowed := false
+		if err == nil {
+			if data, dataErr := runData(r); dataErr == nil {
+				allowed = a.localManagedAllowed(r, data)
+			}
+		}
+		if err == nil && allowed && r.Attempt == p.Attempt && !r.Private && !r.Standalone && receiptState(r, "Scheduler claim") == "claimed" {
 			if receiptState(r, "Scheduler result") != "verified" {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				if sc, err := a.scheduler(true); err == nil {

@@ -55,6 +55,7 @@ type RunData struct {
 	DriveID          string           `json:"driveId"`
 	DriveParent      string           `json:"driveParent"`
 	DriveRevision    string           `json:"driveRevision"`
+	LocalInbox       bool             `json:"localInbox"`
 	SourceHash       string           `json:"sourceHash"`
 	Context          string           `json:"context"`
 	CastContext      []ContextNote    `json:"castContext,omitempty"`

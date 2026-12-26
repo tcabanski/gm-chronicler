@@ -27,6 +27,9 @@ func (a *App) authorityState(r Run) (*SchedulerClient, SchedulerSession, *Schedu
 	if e != nil {
 		return nil, current, nil, false, e
 	}
+	if !a.localManagedAllowed(r, data) {
+		return nil, current, nil, false, errors.New("Local inbox campaign not allowlisted")
+	}
 	sc, e := a.scheduler(true)
 	if e != nil {
 		return nil, current, nil, false, e
@@ -85,7 +88,17 @@ func (a *App) authorityState(r Run) (*SchedulerClient, SchedulerSession, *Schedu
 	return sc, current, next, superseded, nil
 }
 func (a *App) claim(r *Run) error {
-	if r.Private || r.Standalone || a.cfg.TestMode || r.Attempt > 0 {
+	if r.Private || r.Standalone || a.cfg.TestMode {
+		return nil
+	}
+	data, e := runData(*r)
+	if e != nil {
+		return e
+	}
+	if !a.localManagedAllowed(*r, data) {
+		return errors.New("Local inbox campaign not allowlisted")
+	}
+	if r.Attempt > 0 {
 		return nil
 	}
 	if receiptState(*r, "Scheduler claim") != "" {
@@ -147,7 +160,7 @@ func (a *App) prepareReleaseToken(r *Run, token string, requireToken bool) error
 		return e
 	}
 	if !r.Standalone {
-		if r.Attempt == 0 && (data.SourceHash == "" || data.DriveID == "" || data.DriveRevision == "") {
+		if r.Attempt == 0 && !a.managedRecording(*r, data) {
 			return errors.New("No managed recording authorized for Scheduler claim")
 		}
 		updates := data.Settings.UpdateNextTitle || data.Settings.UpdateNextTeaser
@@ -392,6 +405,11 @@ func (a *App) publish(r *Run) error {
 	}
 	if r.Standalone {
 		return a.publishLocal(r)
+	}
+	if data, e := runData(*r); e != nil {
+		return e
+	} else if !a.localManagedAllowed(*r, data) {
+		return errors.New("Local inbox campaign not allowlisted")
 	}
 	if state := receiptState(*r, "Discord"); state != "" && state != "skipped" {
 		return errors.New("Legacy Discord delivery requires manual reconciliation; no resend or cleanup")

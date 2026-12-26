@@ -55,6 +55,8 @@ type Config struct {
 	DriveFolder        string            `toml:"drive_folder"`
 	DriveClientFile    string            `toml:"drive_client_file"`
 	DriveTokenFile     string            `toml:"drive_token_file"`
+	LocalInbox         string            `toml:"local_inbox"`
+	LocalCampaigns     []string          `toml:"local_campaigns"`
 	TrashAfterDelivery bool              `toml:"trash_after_delivery"`
 	FoundryURL         string            `toml:"foundry_url"`
 	FoundryTimezone    string            `toml:"foundry_timezone"`
@@ -235,6 +237,9 @@ func openApp(c Config) (*App, error) {
 	}
 	if _, e = time.Parse("15:04", c.Nightly); e != nil {
 		return nil, errors.New("invalid nightly time")
+	}
+	if e = validateLocalConfig(c); e != nil {
+		return nil, e
 	}
 	if c.Automation {
 		if _, e = time.Parse("2006-01-02", c.FirstManagedDate); e != nil {
@@ -440,11 +445,11 @@ func (a *App) currentModels() ([]byte, string, error) {
 }
 func (a *App) publicRun(r Run) Run {
 	r.CanRetryEvidence = false
-	if evidenceRetryCandidate(r) && !a.active[r.ID] && (!a.cfg.TestMode || r.Private) {
-		_, _, _, _, _, _, err := a.evidenceRetryInputs(r)
-		r.CanRetryEvidence = err == nil
-	}
 	data, err := runData(r)
+	if evidenceRetryCandidate(r) && !a.active[r.ID] && (!a.cfg.TestMode || r.Private) && err == nil && a.localManagedAllowed(r, data) {
+		_, _, _, _, _, _, retryErr := a.evidenceRetryInputs(r)
+		r.CanRetryEvidence = retryErr == nil
+	}
 	if r.Destination == "" && err == nil && (r.Private || data.Settings.ObsidianFolder != "") {
 		r.Destination = destination(r, data.Settings)
 	}
@@ -540,8 +545,54 @@ func (a *App) routes() http.Handler {
 	mux.Handle("GET /", http.FileServerFS(sub))
 	return a.guard(mux)
 }
+func (a *App) managedCampaignAllowed(id string) bool {
+	if a.cfg.LocalInbox == "" {
+		return true
+	}
+	return slices.Contains(a.cfg.LocalCampaigns, id)
+}
+func (a *App) localManagedAllowed(r Run, data RunData) bool {
+	if !data.LocalInbox {
+		return true
+	}
+	if a.cfg.LocalInbox == "" {
+		return false
+	}
+	if a.managedCampaignAllowed(r.CampaignID) {
+		return true
+	}
+	for _, id := range a.cfg.LocalCampaigns {
+		if r.CampaignID == "test-"+hash([]byte(id)) {
+			return true
+		}
+	}
+	return false
+}
+func (a *App) managedRecording(r Run, data RunData) bool {
+	if data.SourceHash == "" {
+		return false
+	}
+	if data.LocalInbox {
+		return data.DriveID == "" && data.DriveRevision == "" && data.DriveParent == "" && a.localManagedAllowed(r, data)
+	}
+	return data.DriveID != "" && data.DriveRevision != ""
+}
 func (a *App) scanConfigured() bool {
 	c := a.cfg
+	if c.LocalInbox != "" {
+		if validateLocalConfig(c) != nil {
+			return false
+		}
+		for _, v := range []string{c.SchedulerURL, c.SchedulerTokenFile} {
+			if strings.TrimSpace(v) == "" {
+				return false
+			}
+		}
+		return validLocalManagedDate(c.FirstManagedDate)
+	}
+	if len(c.LocalCampaigns) > 0 {
+		return false
+	}
 	for _, v := range []string{c.SchedulerURL, c.SchedulerTokenFile, c.FirstManagedDate, c.DriveFolder, c.DriveClientFile, c.DriveTokenFile} {
 		if strings.TrimSpace(v) == "" {
 			return false
@@ -700,7 +751,7 @@ func (a *App) nightly(ctx context.Context) {
 }
 func (a *App) scanHTTP(w http.ResponseWriter, r *http.Request) {
 	if !a.scanConfigured() {
-		problem(w, http.StatusConflict, "Manual scan requires Scheduler URL and token file, first managed date, and Drive folder, client and token files to be configured")
+		problem(w, http.StatusConflict, "Manual scan requires Scheduler URL and token file, first managed date, and either Drive folder, client and token files or a valid local inbox and campaign allowlist to be configured")
 		return
 	}
 	a.mu.Lock()

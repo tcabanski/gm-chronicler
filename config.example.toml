@@ -23,6 +23,13 @@ drive_folder = ""
 drive_client_file = "/run/secrets/drive-client.json"
 # Private, persistent refresh token; must be beneath state.
 drive_token_file = "/state/drive-token.json"
+# Managed local inbox alternative to Drive (mutually exclusive with drive_folder).
+# Absolute, existing, non-symlink trusted directory read-only by the service;
+# Craig ZIPs must be unchanged for >=5 minutes. Originals are never cleaned up.
+# local_inbox = "/inbox"
+# Exact, unique Scheduler campaign IDs allowed for managed local scans; required
+# with local_inbox and rejected on its own. Same Scheduler API key scopes apply.
+# local_campaigns = []
 trash_after_delivery = false
 foundry_url = ""
 foundry_timezone = ""

@@ -85,6 +85,10 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 			e = errors.New("No eligible evidence interruption")
 			break
 		}
+		if data, err := runData(r); err != nil || !a.localManagedAllowed(r, data) {
+			e = errors.New("Local inbox campaign not allowlisted")
+			break
+		}
 		if _, _, _, _, _, _, e = a.evidenceRetryInputs(r); e == nil {
 			work = "retry evidence"
 		}
