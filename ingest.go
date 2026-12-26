@@ -219,7 +219,7 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 		problem(w, 500, "Source hash unavailable")
 		return
 	}
-	data := RunData{Format: format, Dramatic: fields["dramatic"] == "on", SourceHash: digest}
+	data := RunData{Format: format, Dramatic: true, SourceHash: digest}
 	if linked && !a.freezeLinked(w, req, &r, &data, s, fields["linkedId"], fields["linkedSlot"]) {
 		return
 	}

@@ -166,7 +166,6 @@ function ImportForm({initialCampaign, csrf, stale, testMode, setDirty, campaigns
       const file = body.get('file')
       if (!(file instanceof File) || !/\.zip$/i.test(file.name) || !slot) return
       body.set('linkedId',linked.id); body.set('linkedSlot',slot.id)
-      if(body.get('dramatic') !== 'on') body.delete('dramatic')
     } else if(selected) {
       body.set('standaloneId',selected.id); body.set('standaloneRevision',String(selected.revision))
       if(selected.foundryPosting) {
@@ -212,7 +211,6 @@ function ImportForm({initialCampaign, csrf, stale, testMode, setDirty, campaigns
         {fileError && <p className="notice" role="alert" id="recording-error">Choose a Craig ZIP recording for this linked session, or switch to a different import type to use the selected file.</p>}
         <div className="form-grid" hidden={!!linked}><label hidden={!!selected}>Campaign<input name="campaign" disabled={!!(selected || linked)} required={!selected && !linked}/></label><label hidden={!!selected}>Slot reference (optional)<input name="slot" disabled={!!(selected || linked)}/></label><label>Session date<input type="date" name="date" required={!linked} disabled={!!linked}/></label><label>Session number<input type="number" name="number" min="0" step="1" required={!linked} disabled={!!linked}/></label></div>
         {selected?.foundryPosting && <label>Next session (local time)<input type="datetime-local" required value={nextAt} onChange={e=>setNextAt(e.target.value)}/></label>}
-        <label>Optional dramatic recap<select name="dramatic" defaultValue="off"><option value="off">No</option><option value="on">Include dramatic recap</option></select></label>
         <button className="primary" disabled={blocked} type="submit">{mutation.isPending ? 'Importing…' : selected ? 'Import standalone session' : 'Import privately'}</button>
       </fieldset><ErrorNotice error={mutation.error}/>{mutation.isSuccess && <div role="status">Recording imported. <button type="button" onClick={sessions}>Open Sessions to continue →</button></div>}</form></>
 }

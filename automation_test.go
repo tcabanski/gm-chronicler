@@ -252,15 +252,24 @@ func TestUnattendedOptInAndCleanEdition(t *testing.T) {
 	}
 	findDoc(&r, "teaser").Text = "Synthetic title\n\nSynthetic teaser"
 	if !cleanEdition(r) {
-		t.Fatal("clean edition not accepted")
+		t.Fatal("legacy clean edition without dramatic not accepted")
 	}
+	setData(&r, RunData{Dramatic: true})
+	if cleanEdition(r) {
+		t.Fatal("edition with dramatic enabled accepted without dramatic review")
+	}
+	r.Documents = append(r.Documents, Document{Kind: "dramatic", State: "accepted", Review: json.RawMessage(`{"verdict":"clean","findings":[]}`)})
+	if !cleanEdition(r) {
+		t.Fatal("clean edition with dramatic not accepted")
+	}
+	dramatic := findDoc(&r, "dramatic")
 	for _, state := range []string{"held", "accepted with warnings", "omitted", "drafting"} {
-		r.Documents[1].State = state
+		dramatic.State = state
 		if cleanEdition(r) {
-			t.Fatal("unclean state accepted", state)
+			t.Fatal("unclean dramatic state accepted", state)
 		}
 	}
-	r.Documents[1].State = "accepted"
+	dramatic.State = "accepted"
 	d := &r.Documents[1]
 	const suggestion = `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"Optional wording","verified":true,"citations":[]}]}`
 	d.Text = "Candidate"
@@ -459,6 +468,10 @@ func TestAutomaticLiveEdition(t *testing.T) {
 	stored, err := a.load(r.ID)
 	if err != nil || stored.Status != "completed" || !stored.Approved || stored.OperatorAssisted || !cleanEdition(stored) || receiptState(stored, schedulerResultDestination) != "verified" {
 		t.Fatal("automatic work not completed", stored.Status, stored.Reason, err)
+	}
+	data, err := runData(stored)
+	if d := findDoc(&stored, "dramatic"); err != nil || !data.Dramatic || d == nil || d.State != "accepted" {
+		t.Fatal("managed automatic edition missing accepted dramatic recap", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()

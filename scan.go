@@ -214,7 +214,7 @@ func (a *App) scanSources(ctx context.Context, sc *SchedulerClient, drive *Drive
 			}
 			if len(matches) == 1 {
 				x := matches[0]
-				data := RunData{Settings: settings, WorkflowSettings: wf.Settings, Rules: wf.Rules, Cast: cast, StartsAt: s.StartsAt, Duration: s.Duration, DriveID: x.file.ID, DriveParent: a.cfg.DriveFolder, DriveRevision: x.file.HeadRevisionID, SourceHash: x.digest}
+				data := RunData{Settings: settings, WorkflowSettings: wf.Settings, Rules: wf.Rules, Cast: cast, StartsAt: s.StartsAt, Duration: s.Duration, DriveID: x.file.ID, DriveParent: a.cfg.DriveFolder, DriveRevision: x.file.HeadRevisionID, SourceHash: x.digest, Dramatic: true}
 				if e = a.vaultContext(&data); e != nil {
 					r.Status = "held"
 					r.Reason = e.Error()

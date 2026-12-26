@@ -109,7 +109,7 @@ func TestLinkedPrivateImport(t *testing.T) {
 			}
 		})
 	}
-	fields := map[string]string{"linkedId": "campaign-1", "linkedSlot": "slot", "dramatic": "on"}
+	fields := map[string]string{"linkedId": "campaign-1", "linkedSlot": "slot", "dramatic": "off"}
 	fields["linkedId"] = "wrong-campaign"
 	if w := localUpload(t, a, fields, source); w.Code != 404 {
 		t.Fatal("Wrong campaign admitted", w.Code)

@@ -92,6 +92,9 @@ func TestPrivateImportAndDecisions(t *testing.T) {
 	if e != nil || r.Status != "ready" {
 		t.Fatal(r, e)
 	}
+	if data, err := runData(r); err != nil || !data.Dramatic {
+		t.Fatal("private import without dramatic field did not enable dramatic", err)
+	}
 	r.Documents = []Document{{Kind: "full", State: "accepted", Text: "Synthetic full", Revision: 1}, {Kind: "teaser", State: "accepted", Text: "Title\n\nTeaser", Revision: 1}}
 	if e = a.save(&r, "test", "Synthetic checkpoint"); e != nil {
 		t.Fatal(e)

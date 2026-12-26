@@ -225,7 +225,7 @@ func TestStandaloneAdmissionAndMapping(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(base, "Cast.md"), []byte("Frozen synthetic context"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	fields := map[string]string{"standaloneId": c.ID, "standaloneRevision": "1", "date": "2026-06-01", "number": "1", "dramatic": "on"}
+	fields := map[string]string{"standaloneId": c.ID, "standaloneRevision": "1", "date": "2026-06-01", "number": "1"}
 	archive, err := os.ReadFile(makeSourceArchive(t, map[string]string{"info.txt": fixtureInfo, "source.srt": fixtureSRT}))
 	if err != nil {
 		t.Fatal(err)

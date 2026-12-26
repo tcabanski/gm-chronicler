@@ -436,13 +436,13 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     assert.equal(await zip.evaluate(e=>e.files[0]?.name),'linked.zip')
     assert.equal(await sessionSelect.inputValue(),'session-12')
     assert.deepEqual([...writes.at(-1).body.matchAll(/Content-Disposition: form-data; name="([^"]+)"/g)].map(m=>m[1]).sort(),['file','linkedId','linkedSlot'])
-    await page.getByLabel('Optional dramatic recap').selectOption('on')
+    assert.equal(await page.getByLabel('Optional dramatic recap').count(),0)
     importUnavailable=false
     await privateImport.click()
     await page.getByText('Recording imported.',{exact:false}).waitFor()
     const linkedUpload=writes.filter(w=>w.path==='/api/import').at(-1).body
-    assert.deepEqual([...linkedUpload.matchAll(/Content-Disposition: form-data; name="([^"]+)"/g)].map(m=>m[1]).sort(),['dramatic','file','linkedId','linkedSlot'])
-    for(const [name,value] of Object.entries({linkedId:'linked-fixture',linkedSlot:'session-12',dramatic:'on'})) assert.ok(linkedUpload.includes(`name="${name}"\r\n\r\n${value}\r\n`))
+    assert.deepEqual([...linkedUpload.matchAll(/Content-Disposition: form-data; name="([^"]+)"/g)].map(m=>m[1]).sort(),['file','linkedId','linkedSlot'])
+    for(const [name,value] of Object.entries({linkedId:'linked-fixture',linkedSlot:'session-12'})) assert.ok(linkedUpload.includes(`name="${name}"\r\n\r\n${value}\r\n`))
     await page.getByRole('button',{name:'Open Sessions to continue'}).click()
     await page.getByRole('button',{name:'Open Linked Expedition session 12'}).click()
     await page.getByText('Speaker mapping is saved. No confirmation needed.',{exact:false}).waitFor()
@@ -560,6 +560,7 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     const localUpload=writes.filter(w=>w.path==='/api/import').at(-1).body
     for(const [name,value] of Object.entries({standaloneId:'standalone-fixture',standaloneRevision:'4',nextAt:await page.evaluate(()=>new Date('2026-12-25T19:30').toISOString())})) assert.ok(localUpload.includes(`name="${name}"\r\n\r\n${value}\r\n`))
     assert.ok(localUpload.includes('standalone.zip'))
+    assert.ok(!localUpload.includes('name="dramatic"'))
     assert.ok(!localUpload.includes('name="campaign"'))
     assert.ok(!localUpload.includes('name="notesChannelId"'))
     snapshot.runs.push({...run,id:'standalone-run',campaign:'Synthetic Expedition',standalone:true,private:false,destination:'Vault: Expedition; Standalone Discord; Foundry: example-world',approved:false,status:'review'})
