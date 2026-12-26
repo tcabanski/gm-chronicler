@@ -242,8 +242,8 @@ func libraryMaterial(digest string, s librarySource) string {
 }
 
 // Explicit rediscovery preserves assigned classification. Skip extraction only
-// for unchanged originals already indexed by the current reader.
-func libraryRefresh(tx *sql.Tx, campaign string, s librarySource, raw []byte) error {
+// for unchanged originals already indexed by the current, unwitnessed reader.
+func libraryRefresh(tx *sql.Tx, campaign string, s librarySource, raw []byte, witness func() ([]byte, error)) error {
 	entries, e := libraryEntries(tx, campaign)
 	if e != nil {
 		return e
@@ -268,13 +268,19 @@ func libraryRefresh(tx *sql.Tx, campaign string, s librarySource, raw []byte) er
 		return nil
 	}
 	parsed, e := libraryParse(s, raw)
+	var unclosed unclosedHistoryHTML
+	witnessed := false
+	if n, numbered := transcriptFileNumber(s.Name); witness != nil && scopedTranscript(s) && numbered && n == s.Number && errors.As(e, &unclosed) {
+		parsed, e = verifyTranscriptWitness(s, raw, int(unclosed), witness)
+		witnessed = e == nil
+	}
 	if e != nil {
 		return e
 	}
-	return libraryStore(tx, campaign, s, raw, parsed, false)
+	return libraryStore(tx, campaign, s, raw, parsed, false, witnessed)
 }
 
-func libraryStore(tx *sql.Tx, campaign string, s librarySource, raw []byte, parsed map[int][]SourcePart, replace bool) error {
+func libraryStore(tx *sql.Tx, campaign string, s librarySource, raw []byte, parsed map[int][]SourcePart, replace, witnessed bool) error {
 	if len(parsed) == 0 && (s.Path == "" || replace || !playedRole(s.Role)) {
 		return errNoPlayedHistory
 	}
@@ -312,6 +318,10 @@ func libraryStore(tx *sql.Tx, campaign string, s librarySource, raw []byte, pars
 		entry := libraryEntry{librarySource: s, Digest: digest}
 		entry.Number = n
 		entry.Material = libraryMaterial(digest, entry.librarySource)
+		if witnessed {
+			// Separate from ordinary Markdown and stable across equivalent witnesses.
+			entry.Material += ":srt-literal-r1"
+		}
 		if !replace {
 			entry.ID = randomID()
 			entry.Revision = 1

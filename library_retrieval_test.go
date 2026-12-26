@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLibraryRankedDomainsBeforeExpansions(t *testing.T) {
@@ -57,15 +58,14 @@ func TestLibraryRankedDomainsBeforeExpansions(t *testing.T) {
 	if e != nil || len(hits) != 1 || hits[0].ID != ruling.ID {
 		t.Fatal("Operator search omitted ruling", hits, e)
 	}
-	terms := libraryTerms([]string{"Black Gate", "Alice", "Bobby"})
 	contrast := libraryTestSource(t, a, c.ID, "reference", "current", 0, "", part(1, "Black and Alice by a gate"), part(2, "Black Gate with Alice and Bobby"))
-	ranked, e := a.libraryParts(contrast, terms, 2)
-	if e != nil || len(ranked) != 2 || ranked[0].Locator != "2" || ranked[0].score >= ranked[1].score {
-		t.Fatal("Phrase and participant match did not rank higher", ranked, e)
+	ranked, e := a.libraryParts(contrast, "Black Gate", 2)
+	if e != nil || len(ranked) != 2 || ranked[0].Locator != "2" {
+		t.Fatal("Exact phrase did not rank higher", ranked, e)
 	}
 	other := libraryTestCampaign(t, a, "Unrelated ranking data")
 	libraryTestSource(t, a, other.ID, "reference", "current", 0, "", part(1, strings.Repeat("Black Gate Alice Bobby. ", 50)))
-	again, e := a.libraryParts(contrast, terms, 2)
+	again, e := a.libraryParts(contrast, "Black Gate", 2)
 	if e != nil || !slices.Equal(ranked, again) {
 		t.Fatal("Unrelated campaign changed pinned ranking", again, e)
 	}
@@ -175,6 +175,98 @@ func TestLibraryMultiwordTopicCoverage(t *testing.T) {
 	}
 }
 
+func TestLibraryKeepsIndependentEvidenceForCoalescedTopics(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Synthetic independent evidence")
+	var parts []SourcePart
+	add := func(heading, locator, text string) {
+		parts = append(parts, SourcePart{Heading: heading, Locator: locator, Text: text})
+	}
+	for i := range 2 * libraryPrimaryLimit {
+		add("Open", fmt.Sprintf("index %d", i), "Torsion sleeve; induction cup; torsion sleeve; induction cup.")
+		add("Open", fmt.Sprintf("neighbor %d", i), "Unmatched material.")
+	}
+	add("Open", "label", "Induction cup")
+	add("Detail", "exact explanation", "The torsion sleeve twists to absorb a sudden load.")
+	add("Detail", "unordered explanation", "The cup shields the sensor from induction during startup.")
+	add("Closed", "excluded", "The induction cup must be calibrated before use.")
+	queries := []string{"torsion sleeve", "induction cup"}
+	crowded := slices.Clone(queries)
+	for i := range libraryPrimaryLimit - 1 {
+		topic := fmt.Sprintf("component%d", i)
+		add("Detail", topic, topic+" needs verification.")
+		crowded = append(crowded, topic)
+	}
+	s := libraryTestSource(t, a, c.ID, "reference", "current", 0, "Closed", parts...)
+	modifier := libraryTestSource(t, a, c.ID, "adaptation", "current", 0, "", SourcePart{Locator: "modifier", Text: "Follow the revised tolerances."})
+	modifier.Relation, modifier.Target = "modifies", s.ID
+	entries := []libraryEntry{s, modifier}
+	for _, tc := range []struct {
+		name    string
+		queries []string
+		start   int
+	}{
+		{"before duplicate ranks", queries, 1},
+		{"after controls before neighbors", crowded, libraryPrimaryLimit + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hits, err := a.librarySearch(entries, 2, tc.queries)
+			if err != nil || len(hits) < libraryPrimaryLimit+4 || len(hits) > 24 {
+				t.Fatalf("unexpected hit count %d: %v", len(hits), err)
+			}
+			if hits[libraryPrimaryLimit].Locator != "modifier" {
+				t.Fatal("connected control did not lead expansion")
+			}
+			for i, want := range []string{"exact explanation", "unordered explanation"} {
+				if got := hits[tc.start+i].Locator; got != want {
+					t.Errorf("hit %d = %q, want %q", tc.start+i, got, want)
+				}
+			}
+			if !slices.ContainsFunc(hits[libraryPrimaryLimit+1:], func(h libraryHit) bool { return h.Locator == "neighbor 0" }) {
+				t.Fatal("eligible neighbor was lost")
+			}
+			if slices.ContainsFunc(hits, func(h libraryHit) bool { return h.Locator == "excluded" }) {
+				t.Fatal("excluded evidence surfaced")
+			}
+			reversed := slices.Clone(tc.queries)
+			slices.Reverse(reversed)
+			again, err := a.librarySearch(entries, 2, reversed)
+			if err != nil || !slices.Equal(hits, again) {
+				t.Fatal("shuffling topics changed retrieval", err)
+			}
+		})
+	}
+}
+
+func TestLibraryKeepsSharedAlternativeWithDifferentCoverage(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Synthetic shared alternatives")
+	var parts []SourcePart
+	add := func(heading, locator, text string) {
+		parts = append(parts, SourcePart{Heading: heading, Locator: locator, Text: text})
+	}
+	add("Closed", "excluded", "Spring tension and shaft alignment must be checked together.")
+	for i := range libraryPrimaryLimit - 1 {
+		add("Open", fmt.Sprintf("repeat %d", i), "Seal pressure, spring tension, and shaft alignment are measured independently.")
+		add("Open", fmt.Sprintf("neighbor %d", i), "Unmatched material.")
+	}
+	add("Detail", "shared alternative", "Adjust tension in the spring before checking alignment of the shaft.")
+	s := libraryTestSource(t, a, c.ID, "reference", "current", 0, "Closed", parts...)
+	queries := []string{"seal pressure", "spring tension", "shaft alignment"}
+	hits, err := a.librarySearch([]libraryEntry{s}, 2, queries)
+	if err != nil || len(hits) < 3 || hits[0].Locator != "repeat 0" || hits[1].Locator != "shared alternative" {
+		t.Fatalf("want distinct shared coverage before repeated ranks and neighbors: %v (%v)", hits, err)
+	}
+	if slices.ContainsFunc(hits, func(h libraryHit) bool { return h.Locator == "excluded" }) {
+		t.Fatal("excluded evidence surfaced")
+	}
+	slices.Reverse(queries)
+	again, err := a.librarySearch([]libraryEntry{s}, 2, queries)
+	if err != nil || !slices.Equal(hits, again) {
+		t.Fatal("shuffling topics changed retrieval", err)
+	}
+}
+
 func TestLibraryPreservesRankedHitsDisplacedByUnorderedCoverage(t *testing.T) {
 	a := privateTestApp(t)
 	c := libraryTestCampaign(t, a, "Synthetic ranked displacement")
@@ -226,6 +318,76 @@ func TestLibraryPreservesRankedHitsDisplacedByUnorderedCoverage(t *testing.T) {
 		}
 		if len(expanded) != 6 || expanded[0] != "5" || !slices.Contains(expanded, "filler 1a") || slices.Contains(expanded, "6") {
 			t.Fatalf("%s: want only displaced rank 5 before adjacent filler, got %v", s.Role, expanded)
+		}
+	}
+}
+
+func TestLibraryCompleteTopicsBeforeRepeatedMatchesAndNeighbors(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Synthetic coverage turns")
+	var parts []SourcePart
+	add := func(locator, text string) {
+		parts = append(parts, SourcePart{Locator: locator, Heading: "Open", Text: text})
+	}
+	for i := range 30 {
+		add(fmt.Sprintf("repeat %d", i), "thermal limits")
+		add(fmt.Sprintf("noise %da", i), "unrelated excerpt")
+		add(fmt.Sprintf("noise %db", i), "unrelated excerpt")
+	}
+	queries := []string{"thermal limits"}
+	for i := range 14 {
+		queries = append(queries, fmt.Sprintf("sensor%d calibration%d", i, i))
+		add(fmt.Sprintf("complete %d", i), fmt.Sprintf("Calibration%d is verified against sensor%d before installation.", i, i))
+	}
+	s := libraryTestSource(t, a, c.ID, "reference", "current", 0, "", parts...)
+	modifier := libraryTestSource(t, a, c.ID, "adaptation", "current", 0, "", SourcePart{Locator: "modifier", Text: "Use the revised procedure."})
+	modifier.Relation, modifier.Target = "modifies", s.ID
+	hits, err := a.librarySearch([]libraryEntry{s, modifier}, 2, queries)
+	if err != nil || len(hits) != 24 {
+		t.Fatalf("got %d hits, error %v", len(hits), err)
+	}
+	if hits[12].Locator != "modifier" {
+		t.Fatalf("modifier did not lead expansions: %s", hits[12].Locator)
+	}
+	for i, h := range hits {
+		if strings.HasPrefix(h.Locator, "noise") {
+			t.Fatalf("neighbor displaced an uncovered topic or protected rank: %s", h.Locator)
+		}
+		if i < 12 && strings.HasPrefix(h.Locator, "repeat") && h.Locator != "repeat 0" {
+			t.Fatalf("second exact match displaced a complete topic: %s", h.Locator)
+		}
+	}
+	for i := range 14 {
+		if !slices.ContainsFunc(hits, func(h libraryHit) bool { return h.Locator == fmt.Sprintf("complete %d", i) }) {
+			t.Fatalf("lost complete topic %d", i)
+		}
+	}
+}
+
+func TestLibraryRanksContextAndDistinctivePartialMatches(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Synthetic lexical ranking")
+	parts := []SourcePart{{Locator: "label", Text: "Pressure valve"}}
+	for i := range 16 {
+		parts = append(parts, SourcePart{Locator: fmt.Sprint(i), Text: "The device remains installed during inspection."})
+	}
+	parts = append(parts,
+		SourcePart{Locator: "context", Text: "Open the pressure valve before removing the protective cover."},
+		SourcePart{Locator: "distinctive", Text: "A manometer measures the difference between two pressures."},
+	)
+	for i := range parts {
+		parts[i].Heading = "Open"
+	}
+	// If restricted rows counted toward document frequency, the distinctive
+	// allowed term would look more common than the generic one.
+	for i := range 24 {
+		parts = append(parts, SourcePart{Locator: fmt.Sprintf("restricted %d", i), Heading: "Closed", Text: "A manometer is installed."})
+	}
+	s := libraryTestSource(t, a, c.ID, "reference", "current", 0, "Closed", parts...)
+	for query, want := range map[string]string{"pressure valve": "context", "device manometer absent": "distinctive"} {
+		ranks, err := a.libraryParts(s, query, 1)
+		if err != nil || len(ranks) != 1 || ranks[0].Locator != want {
+			t.Errorf("%q: want %s, got %v, error %v", query, want, ranks, err)
 		}
 	}
 }
@@ -294,18 +456,108 @@ func TestLibraryQueryDiversityScope(t *testing.T) {
 	}
 }
 
-func TestLibraryQueryTermLimits(t *testing.T) {
-	var broad []string
-	for i := 0; i < 60; i++ {
-		broad = append(broad, fmt.Sprintf("w%d", i))
+func TestLibraryIndependentTopicsBeyond48(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Independent topics")
+	var queries []string
+	for i := range 62 {
+		queries = append(queries, fmt.Sprintf("absent%d", i))
 	}
-	queries := []string{strings.Join(broad, " "), "Glimmer Drake", "glimmer-drake"}
-	for i := 0; i < 60; i++ {
-		queries = append(queries, fmt.Sprintf("term%d", i))
+	queries = append(queries, "spectral calibration", "zzzz measurement", "SPECTRAL-calibration")
+	state := &wholeAnalysis{Batches: []analysisBatch{{Initial: analysisResult{Queries: queries[:64]}}}}
+	if got := analysisResearchTopics(state); len(got) != 64 {
+		t.Errorf("collected %d of 64 validated topics", len(got))
 	}
-	terms, phrases := librarySearchTerms(queries)
-	if len(strings.Split(terms, " OR ")) != 48 || len(phrases) != 48 || phrases[0] != "glimmer drake" || strings.Count(terms, `"glimmer drake"`) != 1 {
-		t.Fatal("Distinct phrase budget not preserved", terms, phrases)
+	part := func(n int, heading, text string) SourcePart {
+		return SourcePart{Heading: heading, Locator: fmt.Sprint(n), Text: text, Start: n, End: n}
+	}
+	var parts []SourcePart
+	for i := range 60 {
+		parts = append(parts, part(i+1, "Open", "spectral measurement"))
+	}
+	parts = append(parts, part(61, "Open", "spectral calibration"), part(62, "Open", "measurement for zzzz"),
+		part(63, "Closed", "zzzz measurement"))
+	ref := libraryTestSource(t, a, c.ID, "reference", "current", 0, "Closed", parts...)
+	history := libraryTestSource(t, a, c.ID, "history", "previous", 1, "Closed", parts...)
+	future := libraryTestSource(t, a, c.ID, "history", "previous", 2, "", part(1, "Open", "zzzz measurement"))
+	entries := []libraryEntry{ref, history, future}
+	hits, err := a.librarySearch(entries, 2, queries)
+	if err != nil || len(hits) < 12 || len(hits) > 24 {
+		t.Fatalf("want 12–24 hits, got %d: %v", len(hits), err)
+	}
+	for _, s := range []libraryEntry{ref, history} {
+		for _, loc := range []string{"61", "62"} {
+			if !slices.ContainsFunc(hits[:12], func(h libraryHit) bool { return h.ID == s.ID && h.Locator == loc }) {
+				t.Errorf("missing %s primary match %s", s.Role, loc)
+			}
+		}
+	}
+	seen := map[[2]string]bool{}
+	for _, h := range hits {
+		key := [2]string{h.ID, h.Locator}
+		if h.ID == future.ID || h.Locator == "63" || seen[key] {
+			t.Fatalf("ineligible or duplicate hit %v", key)
+		}
+		seen[key] = true
+	}
+	slices.Reverse(queries)
+	slices.Reverse(entries)
+	again, err := a.librarySearch(entries, 2, queries)
+	if err != nil || !slices.Equal(hits, again) {
+		t.Fatalf("reversing topics and entries changed ordered hits: %v", err)
+	}
+}
+
+func TestLibraryLongTopicKeepsLateWords(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Long topic")
+	var words []string
+	for i := range 61 {
+		words = append(words, fmt.Sprintf("w%d", i))
+	}
+	query := strings.Join(words, " ")
+	entry := libraryTestSource(t, a, c.ID, "reference", "current", 0, "", SourcePart{Locator: "1", Text: words[60]})
+	hits, err := a.librarySearch([]libraryEntry{entry}, 2, []string{query})
+	if err != nil || len(hits) != 1 || hits[0].Text != words[60] {
+		t.Fatalf("lost late word from a validated-length topic: %v, %v", hits, err)
+	}
+}
+
+func TestLibraryManyOverlappingTopicsLatency(t *testing.T) {
+	a := privateTestApp(t)
+	c := libraryTestCampaign(t, a, "Overlapping queries")
+	parts := make([]SourcePart, 2048)
+	for i := range parts {
+		parts[i] = SourcePart{Locator: fmt.Sprint(i), Heading: "Open", Text: "sample " + strings.Repeat("padding ", 75)}
+	}
+	var queries []string
+	for i := range 63 {
+		queries = append(queries, fmt.Sprintf("sample absent%d", i))
+	}
+	queries = append(queries, "sample verified")
+	parts[len(parts)-1].Text = queries[len(queries)-1]
+	ref := libraryTestSource(t, a, c.ID, "reference", "current", 0, "", parts...)
+	start := time.Now()
+	hits, err := a.librarySearch([]libraryEntry{ref}, 2, queries)
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("overlapping topic lookup took %v", elapsed)
+	} else {
+		t.Logf("overlapping topic lookup: %v", elapsed)
+	}
+	if err != nil || len(hits) < 12 || hits[0].Text != "sample verified" {
+		t.Fatalf("exact match lost among overlapping partial hits (%d results, %v)", len(hits), err)
+	}
+}
+
+func TestLibraryTopicOverflowIsNormalizedAndStable(t *testing.T) {
+	queries := []string{strings.Repeat("!", 4*maxLibraryTopicBytes) + " A-x ", "a X", strings.Repeat("x", 5*maxLibraryTopicBytes)}
+	for i := range 2 * maxLibraryTopics {
+		queries = append(queries, fmt.Sprintf("W-%05d", i), fmt.Sprintf("w %05d", i))
+	}
+	topics := libraryTopics(slices.Values(queries))
+	slices.Reverse(queries)
+	if got := libraryTopics(slices.Values(queries)); len(topics) != maxLibraryTopics || topics[0] != "a x" || !slices.Equal(topics, got) {
+		t.Fatal("overflow depended on raw spelling, duplicates or input order")
 	}
 }
 

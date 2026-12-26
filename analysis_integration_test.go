@@ -57,7 +57,7 @@ func TestWholeResearchCorrectionPrecedence(t *testing.T) {
 		calls++
 		switch request.Model {
 		case "evidence":
-			if strings.HasPrefix(request.Messages[0].Content, "private-research-v1") {
+			if strings.HasPrefix(request.Messages[0].Content, researchSelectionVersion) {
 				var input struct{ Candidates []ContextNote }
 				if json.Unmarshal([]byte(body), &input) != nil || !strings.Contains(body, correction) || !strings.Contains(body, ruling) {
 					t.Error("selection lacks mandatory controls")

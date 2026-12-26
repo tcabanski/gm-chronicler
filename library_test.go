@@ -35,7 +35,7 @@ func libraryTestSource(t *testing.T, a *App, campaign, role, scope string, numbe
 		t.Fatal(e)
 	}
 	defer tx.Rollback()
-	if e = libraryStore(tx, campaign, s, raw, map[int][]SourcePart{number: parts}, false); e != nil {
+	if e = libraryStore(tx, campaign, s, raw, map[int][]SourcePart{number: parts}, false, false); e != nil {
 		t.Fatal(e)
 	}
 	if e = tx.Commit(); e != nil {
@@ -459,10 +459,10 @@ func TestLibraryUnchangedRefreshSkipsParser(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer tx.Rollback()
-	if e = libraryStore(tx, c.ID, s, raw, map[int][]SourcePart{0: {{Locator: "page 1", Text: "Cached excerpt"}}}, false); e != nil {
+	if e = libraryStore(tx, c.ID, s, raw, map[int][]SourcePart{0: {{Locator: "page 1", Text: "Cached excerpt"}}}, false, false); e != nil {
 		t.Fatal(e)
 	}
-	if e = libraryRefresh(tx, c.ID, s, raw); e != nil {
+	if e = libraryRefresh(tx, c.ID, s, raw, nil); e != nil {
 		t.Fatal("Unchanged original parsed again", e)
 	}
 	entries, e := libraryEntries(tx, c.ID)

@@ -82,6 +82,11 @@ func libraryError(w http.ResponseWriter, e error) {
 			return
 		}
 	}
+	var witnessError transcriptWitnessError
+	if errors.As(e, &witnessError) {
+		problem(w, 400, witnessError.Error())
+		return
+	}
 	// Parser/database errors can contain private paths or excerpts. Do not echo them.
 	problem(w, 400, "Library request could not be completed; check source, scope and revision")
 }
@@ -417,7 +422,7 @@ func (a *App) libraryUpload(w http.ResponseWriter, r *http.Request) {
 		libraryError(w, errPlayedNumberMismatch)
 		return
 	}
-	if e = libraryStore(tx, campaign, s, raw, parsed, replace); e == nil {
+	if e = libraryStore(tx, campaign, s, raw, parsed, replace, false); e == nil {
 		e = tx.Commit()
 	}
 	if e != nil {
@@ -538,6 +543,12 @@ func (a *App) libraryImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	root, e := sourceImportRoot(a.cfg.Vault)
+	if e != nil {
+		libraryError(w, e)
+		return
+	}
+	defer root.Close()
 	for _, path := range in.Paths {
 		if e := ctx.Err(); e != nil {
 			libraryError(w, e)
@@ -549,7 +560,7 @@ func (a *App) libraryImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		delete(byPath, path)
-		raw, e := loadSourceImport(a.cfg.Vault, i)
+		raw, e := readSourceImport(root, i)
 		if e != nil {
 			libraryError(w, e)
 			return
@@ -559,7 +570,9 @@ func (a *App) libraryImport(w http.ResponseWriter, r *http.Request) {
 			scope = "previous"
 		}
 		s := librarySource{Name: i.Name, Path: i.Path, Description: i.Description, Role: i.Role, Number: i.Number, Scope: scope}
-		e = libraryRefresh(tx, in.Campaign, s, raw)
+		e = libraryRefresh(tx, in.Campaign, s, raw, func() ([]byte, error) {
+			return sourceImportFile(root, strings.TrimSuffix(i.Path, transcriptSuffix)+".srt", true)
+		})
 		if e != nil {
 			libraryError(w, e)
 			return

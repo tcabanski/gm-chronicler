@@ -125,6 +125,15 @@ func sourceImportFile(root *os.Root, path string, read bool) ([]byte, error) {
 }
 
 func loadSourceImport(vault string, item SourceImport) ([]byte, error) {
+	root, err := sourceImportRoot(vault)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return readSourceImport(root, item)
+}
+
+func readSourceImport(root *os.Root, item SourceImport) ([]byte, error) {
 	if !sourceScoped(item.Path, "") || item.Name != filepath.Base(item.Path) || !supportedMaterial(item.Name) || playedRole(item.Role) && excludedSourceTitle(item.Name) {
 		return nil, errors.New("invalid source selection")
 	}
@@ -141,11 +150,6 @@ func loadSourceImport(vault string, item SourceImport) ([]byte, error) {
 			}
 		}
 	}
-	root, err := sourceImportRoot(vault)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
 	return sourceImportFile(root, item.Path, true)
 }
 

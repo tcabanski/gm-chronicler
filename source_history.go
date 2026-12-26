@@ -66,7 +66,18 @@ const (
 // splitHistory reads numbered records, scoped recaps and numbered transcripts.
 // The release marker identifies a release, not its length. Never use EOF or
 // another heading as proof that an appended section was part of Full.md.
+type unclosedHistoryHTML int // one-based source line
+
+func (unclosedHistoryHTML) Error() string {
+	return "unterminated history frontmatter, comment or code fence"
+}
+
 func splitHistory(name string, raw []byte, number int) (map[int][]SourcePart, error) {
+	return splitHistoryLiteral(name, raw, number, 0)
+}
+
+// literalFrom is only used to build a candidate for vault witness verification.
+func splitHistoryLiteral(name string, raw []byte, number, literalFrom int) (map[int][]SourcePart, error) {
 	if len(raw) > maxMaterialText {
 		return nil, errors.New("history exceeds text limit")
 	}
@@ -105,7 +116,12 @@ func splitHistory(name string, raw []byte, number int) (map[int][]SourcePart, er
 	skipped := make([]bool, len(lines))
 	front, first := false, true
 	fence, comment := "", ""
-	paragraph := -1
+	paragraph, commentLine := -1, 0
+	var literals []bool
+	if literalFrom != 0 {
+		literals = make([]bool, len(lines))
+	}
+	remainingLiterals := 0
 	for i, line := range lines {
 		trim := strings.TrimSpace(line)
 		if first && trim != "" {
@@ -157,8 +173,22 @@ func splitHistory(name string, raw []byte, number int) (map[int][]SourcePart, er
 			}
 		}
 		hasComment := comment != "" || materialCommentMarker.MatchString(line)
+		// Retry only from the opener the normal Markdown scan left unclosed.
+		// No closer follows it; standalone openers and %% still use the normal filter.
+		if literalFrom != 0 && i+1 >= literalFrom && comment == "" {
+			if prefix, _, ok := strings.Cut(line, "<!--"); ok && strings.TrimSpace(prefix) != "" &&
+				!strings.Contains(line, "%%") && !strings.Contains(line, "-->") {
+				hasComment = false
+				literals[i] = true
+				remainingLiterals++
+			}
+		}
 		if hasComment {
+			wasHTML := comment == "-->"
 			line = materialVisibleLine(line, &comment)
+			if comment == "-->" && (!wasHTML || strings.Contains(lines[i], "-->")) {
+				commentLine = i + 1
+			}
 			trim = strings.TrimSpace(line)
 		}
 		if historyHTML.MatchString(trim) {
@@ -202,6 +232,9 @@ func splitHistory(name string, raw []byte, number int) (map[int][]SourcePart, er
 			continue
 		}
 		paragraph = -1
+	}
+	if comment == "-->" && literalFrom == 0 && owner < 0 {
+		return nil, unclosedHistoryHTML(commentLine)
 	}
 	if owner >= 0 {
 		return nil, fmt.Errorf("%w: put %s immediately after the played narrative", errNoPlayedHistory, closer)
@@ -358,6 +391,9 @@ func splitHistory(name string, raw []byte, number int) (map[int][]SourcePart, er
 				continue
 			}
 			line := lines[i]
+			if level == 0 && literalFrom != 0 && literals[i] {
+				remainingLiterals--
+			}
 			if level != 0 {
 				line = ""
 			}
@@ -371,6 +407,9 @@ func splitHistory(name string, raw []byte, number int) (map[int][]SourcePart, er
 		if len(b.parts) > before {
 			result[r.number] = b.parts[before:len(b.parts):len(b.parts)]
 		}
+	}
+	if remainingLiterals != 0 {
+		return nil, errors.New("literal opener outside played text")
 	}
 	return result, nil
 }

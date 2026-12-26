@@ -2,10 +2,13 @@
 package main
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -63,62 +66,91 @@ func (a *App) researchCampaign(r Run, data RunData) (string, error) {
 	return "", nil
 }
 
+func libraryWordBoundary(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }
+
 func libraryWords(text string) []string {
-	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+	return strings.FieldsFunc(strings.ToLower(text), libraryWordBoundary)
 }
 
-func libraryPhrase(text string) string { return " " + strings.Join(libraryWords(text), " ") + " " }
-
-func libraryTerms(queries []string) string {
-	terms, _ := librarySearchTerms(queries)
-	return terms
-}
-
-func libraryQueryPhrase(query string) string {
-	phrase := strings.Join(libraryWords(query), " ")
-	if len(phrase) > 128 {
-		return ""
-	}
-	return phrase
-}
-
-const libraryQueryLimit = 48
-
-func librarySearchTerms(queries []string) (string, []string) {
-	var terms, phrases []string
-	seen := map[string]bool{}
-	add := func(term string) bool {
-		if len(terms) >= libraryQueryLimit || seen[term] {
-			return false
+func libraryPhrase(text string) string {
+	var phrase strings.Builder
+	phrase.WriteByte(' ')
+	for word := range strings.FieldsFuncSeq(text, libraryWordBoundary) {
+		if phrase.Len() > 1 {
+			phrase.WriteByte(' ')
 		}
-		seen[term] = true
-		terms = append(terms, `"`+term+`"`)
-		return true
+		phrase.WriteString(strings.ToLower(word))
 	}
-	wordAllowed := func(term string) bool {
-		return len(term) > 0 && len(term) <= 128
+	phrase.WriteByte(' ')
+	return phrase.String()
+}
+
+const (
+	// Analyst validation permits 64 queries of 256 bytes per response.
+	// Leave room for Unicode case conversion and multiple analysis windows.
+	maxLibraryTopicBytes = 512
+	// ponytail: beyond 16 full windows keep a deterministic bounded set;
+	// revisit the topic payload separately from lookup if this ceiling is hit.
+	maxLibraryTopics = 1024
+)
+
+func libraryTopics(queries func(func(string) bool)) []string {
+	seen := map[string]bool{}
+	trim := func() []string {
+		keys := slices.Sorted(maps.Keys(seen))
+		if len(keys) > maxLibraryTopics {
+			for _, key := range keys[maxLibraryTopics:] {
+				delete(seen, key)
+			}
+			keys = keys[:maxLibraryTopics]
+		}
+		return keys
 	}
-	// Spend the existing term budget on distinct complete queries before word
-	// expansions, so a broad early query cannot exhaust it on its own.
+	for q := range queries {
+		var phrase strings.Builder
+		valid := true
+		for word := range strings.FieldsFuncSeq(q, libraryWordBoundary) {
+			// Each input rune can yield at most four bytes, and no rune
+			// disappears in case conversion. Bound allocation for one word.
+			if len(word) > 4*maxLibraryTopicBytes {
+				valid = false
+				break
+			}
+			word = strings.ToLower(word)
+			if phrase.Len() != 0 {
+				phrase.WriteByte(' ')
+			}
+			if phrase.Len()+len(word) > maxLibraryTopicBytes {
+				valid = false
+				break
+			}
+			phrase.WriteString(word)
+		}
+		if valid && phrase.Len() > 0 {
+			seen[phrase.String()] = true
+		}
+		// Keep the same lexically first distinct topics regardless of input
+		// order, without retaining the entire input on pathological overflow.
+		if len(seen) == 2*maxLibraryTopics {
+			trim()
+		}
+	}
+	return trim()
+}
+
+// The selector and chronicle callers use only the second return value.
+// Keep their 128-byte phrase rule separate from library retrieval.
+func librarySearchTerms(queries []string) (string, []string) {
+	var phrases []string
+	seen := map[string]bool{}
 	for _, q := range queries {
-		if phrase := libraryQueryPhrase(q); phrase != "" && add(phrase) {
+		phrase := strings.Join(libraryWords(q), " ")
+		if phrase != "" && len(phrase) <= 128 && !seen[phrase] {
+			seen[phrase] = true
 			phrases = append(phrases, phrase)
 		}
-		if len(terms) == libraryQueryLimit {
-			break
-		}
 	}
-	for _, q := range queries {
-		if len(terms) == libraryQueryLimit {
-			break
-		}
-		for _, term := range libraryWords(q) {
-			if wordAllowed(term) {
-				add(term)
-			}
-		}
-	}
-	return strings.Join(terms, " OR "), phrases
+	return "", phrases
 }
 
 func mandatoryLibrarySource(s libraryEntry) bool { return s.Role == "correction" || s.Role == "ruling" }
@@ -155,15 +187,10 @@ func libraryHeadingAllowed(s librarySource, heading string) bool {
 type rankedLibraryHit struct {
 	libraryHit
 	row   int64
-	score float64
 	entry libraryEntry
 }
 
-func (a *App) libraryParts(s libraryEntry, query string, limit int) ([]rankedLibraryHit, error) {
-	return a.libraryRankedParts(s, query, limit, nil)
-}
-
-func (a *App) libraryRankedParts(s libraryEntry, query string, limit int, observe func(rankedLibraryHit)) ([]rankedLibraryHit, error) {
+func (a *App) libraryAllowedRows(s libraryEntry) ([]int64, error) {
 	// First establish allowed row IDs. Never fetch restricted text or rank
 	// restricted sections. Bind literal terms, not raw FTS query syntax.
 	rows, e := a.db.Query(`SELECT rowid,heading FROM library_parts WHERE material=? AND text<>'' ORDER BY rowid`, s.Material)
@@ -205,119 +232,62 @@ func (a *App) libraryRankedParts(s libraryEntry, query string, limit int, observ
 	if len(unresolved) > 0 {
 		return nil, nil // Base mandatory retrieval fails closed on no eligible excerpts.
 	}
-	// Negative limits select the ending, still returned in original order.
-	if query == "" && limit < 0 {
-		limit = -limit
-		allowed = allowed[max(0, len(allowed)-limit):]
-	}
-	if query != "" {
-		return a.rankEligibleLibraryParts(s, allowed, query, limit, observe)
-	}
-	var out []rankedLibraryHit
-	// Bound SQLite parameters for sequential reads.
+	return allowed, nil
+}
+
+func (a *App) visitLibraryRows(s libraryEntry, allowed []int64, visit func(rankedLibraryHit)) error {
 	for chunk := range slices.Chunk(allowed, 500) {
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		args := []any{}
+		ids := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, len(chunk))
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		args = append(args, limit-len(out))
-		rows, e = a.db.Query(`SELECT rowid,locator,heading,text,page FROM library_parts WHERE rowid IN (`+placeholders+`) ORDER BY rowid LIMIT ?`, args...)
-		if e != nil {
-			return nil, e
+		rows, err := a.db.Query(`SELECT rowid,locator,heading,text,page FROM library_parts WHERE rowid IN (`+ids+`) ORDER BY rowid`, args...)
+		if err != nil {
+			return err
 		}
 		for rows.Next() {
 			h := rankedLibraryHit{entry: s, libraryHit: libraryHit{ID: s.ID, Name: s.Name, Revision: s.Revision}}
-			if e = rows.Scan(&h.row, &h.Locator, &h.Heading, &h.Text, &h.Page); e != nil {
-				rows.Close()
-				return nil, e
+			if err = rows.Scan(&h.row, &h.Locator, &h.Heading, &h.Text, &h.Page); err != nil {
+				break
 			}
-			out = append(out, h)
+			visit(h)
 		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return nil, e
-		}
-		if len(out) >= limit {
-			break
+		err = errors.Join(err, rows.Err(), rows.Close())
+		if err != nil {
+			return err
 		}
 	}
-	return out, nil
+	return nil
 }
 
-// Rank only matching, eligible rows. The shared index's BM25 statistics would
-// let another campaign, newer revision or restricted section affect the result.
-func (a *App) rankEligibleLibraryParts(s libraryEntry, allowed []int64, query string, limit int, observe func(rankedLibraryHit)) ([]rankedLibraryHit, error) {
-	if len(allowed) == 0 {
+func (a *App) libraryParts(s libraryEntry, query string, limit int) ([]rankedLibraryHit, error) {
+	if limit == 0 {
 		return nil, nil
 	}
-	tx, err := a.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback() // The temporary index never outlives this lookup.
-	if _, err = tx.Exec(`CREATE VIRTUAL TABLE temp.research_rank USING fts5(locator UNINDEXED, heading, text, page UNINDEXED)`); err != nil {
-		return nil, err
-	}
-	for chunk := range slices.Chunk(allowed, 500) {
-		args := []any{query}
-		for _, id := range chunk {
-			args = append(args, id)
+	if query != "" {
+		matcher := newLibraryMatcher(libraryTopics(slices.Values([]string{query})))
+		if len(matcher.topics) == 0 {
+			return nil, nil
 		}
-		ids := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		if _, err = tx.Exec(`INSERT INTO research_rank(rowid,locator,heading,text,page)
-			SELECT rowid,locator,heading,text,page FROM library_parts WHERE library_parts MATCH ? AND rowid IN (`+ids+`)`, args...); err != nil {
+		ranked, _, err := a.rankLibraryTopics([]libraryEntry{s}, matcher, max(0, limit), false)
+		if err != nil {
 			return nil, err
 		}
+		return a.loadLibraryRanks([]libraryEntry{s}, ranked)
 	}
-	rows, err := tx.Query(`SELECT rowid,locator,heading,text,page,bm25(research_rank) AS score FROM research_rank WHERE research_rank MATCH ? ORDER BY score,rowid`, query)
+	allowed, err := a.libraryAllowedRows(s)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	if limit < 0 {
+		allowed = allowed[max(0, len(allowed)+limit):]
+	} else {
+		allowed = allowed[:min(limit, len(allowed))]
+	}
 	var out []rankedLibraryHit
-	for rows.Next() {
-		h := rankedLibraryHit{entry: s, libraryHit: libraryHit{ID: s.ID, Name: s.Name, Revision: s.Revision}}
-		if err := rows.Scan(&h.row, &h.Locator, &h.Heading, &h.Text, &h.Page, &h.score); err != nil {
-			return nil, err
-		}
-		if observe != nil {
-			observe(h)
-		}
-		if len(out) < limit {
-			out = append(out, h)
-		} else if observe == nil {
-			break
-		}
-	}
-	return out, rows.Err()
-}
-
-func libraryLiteralMatch(terms, text string) bool {
-	body := libraryPhrase(text)
-	for _, term := range strings.Split(terms, " OR ") {
-		if strings.Contains(body, " "+strings.Trim(term, `"`)+" ") {
-			return true
-		}
-	}
-	return false
-}
-
-func compareLibraryHits(a, b rankedLibraryHit) int {
-	if a.score < b.score {
-		return -1
-	}
-	if a.score > b.score {
-		return 1
-	}
-	if a.row < b.row {
-		return -1
-	}
-	if a.row > b.row {
-		return 1
-	}
-	return strings.Compare(a.ID, b.ID)
+	err = a.visitLibraryRows(s, allowed, func(h rankedLibraryHit) { out = append(out, h) })
+	return out, err
 }
 
 func eligibleLibraryEntries(entries []libraryEntry, before int) []libraryEntry {
@@ -334,7 +304,12 @@ func eligibleLibraryEntries(entries []libraryEntry, before int) []libraryEntry {
 		}
 		return 1
 	}
-	slices.SortStableFunc(entries, func(a, b libraryEntry) int { return priority(a) - priority(b) })
+	slices.SortFunc(entries, func(a, b libraryEntry) int {
+		if diff := priority(a) - priority(b); diff != 0 {
+			return diff
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
 	seen := map[string]bool{}
 	for _, s := range entries {
 		if !libraryEligible(s.librarySource, before) || superseded[s.ID] {
@@ -352,162 +327,441 @@ func eligibleLibraryEntries(entries []libraryEntry, before int) []libraryEntry {
 	return out
 }
 
-func libraryHitKey(h rankedLibraryHit) string { return fmt.Sprintf("%s:%d", h.ID, h.row) }
+const (
+	libraryExact = iota
+	libraryComplete
+	libraryPartial
+	libraryNameMatch
+	libraryPrimaryLimit = 12
+)
 
-func libraryPhraseMatch(phrase, head, body string) bool {
-	return strings.Contains(head, phrase) || strings.Contains(body, phrase)
+// The word-to-topic map lets each allowed passage contribute to independent
+// topic ranks in one scan. Only rows that match every word need a phrase check.
+type libraryMatcher struct {
+	topics []string
+	words  map[string][]int
+	needed []int
+}
+
+func newLibraryMatcher(topics []string) libraryMatcher {
+	m := libraryMatcher{topics: topics, words: map[string][]int{}, needed: make([]int, len(topics))}
+	for i, topic := range topics {
+		for _, word := range slices.Compact(slices.Sorted(strings.FieldsSeq(topic))) {
+			m.words[word] = append(m.words[word], i)
+			m.needed[i]++
+		}
+	}
+	return m
+}
+
+// Keep a bounded set of row references, never a set of corpus text per topic.
+type libraryTopicRank struct {
+	row             int64
+	source, quality int
+	bare            int
+	coalesced       bool
+	score           float64
+}
+
+type libraryCandidate struct {
+	libraryTopicRank
+	topic, depth    int
+	distinctiveness float64
+}
+
+func compareTopicRanks(a, b libraryTopicRank) int {
+	return cmp.Or(cmp.Compare(a.quality, b.quality), cmp.Compare(a.bare, b.bare), cmp.Compare(b.score, a.score),
+		cmp.Compare(a.row, b.row), cmp.Compare(a.source, b.source))
+}
+
+func keepLibraryRank(best []libraryTopicRank, rank libraryTopicRank, limit int) []libraryTopicRank {
+	if len(best) == limit && compareTopicRanks(rank, best[limit-1]) >= 0 {
+		return best
+	}
+	// The same row may be nominated by several terms or assigned by aliases.
+	for i, other := range best {
+		if other.row == rank.row {
+			if compareTopicRanks(rank, other) >= 0 {
+				return best
+			}
+			best = slices.Delete(best, i, i+1)
+			break
+		}
+	}
+	at, _ := slices.BinarySearchFunc(best, rank, compareTopicRanks)
+	if len(best) == limit {
+		best = best[:limit-1]
+	}
+	return slices.Insert(best, at, rank)
+}
+
+func (a *App) rankLibraryTopics(entries []libraryEntry, m libraryMatcher, limit int, nameFallback bool) ([]libraryCandidate, []libraryCandidate, error) {
+	if limit == 0 {
+		return nil, nil, nil
+	}
+	type termRanks struct {
+		df   int
+		best []libraryTopicRank
+	}
+	type domainRanks struct {
+		docs   int
+		seen   map[int64]bool // only for shared material
+		terms  map[string]*termRanks
+		topics [][]libraryTopicRank
+		solo   map[int]libraryTopicRank
+	}
+	var domains [2]domainRanks
+	var materials [2]map[string]int
+	for i := range domains {
+		domains[i] = domainRanks{seen: map[int64]bool{}, terms: map[string]*termRanks{}, topics: make([][]libraryTopicRank, len(m.topics)), solo: map[int]libraryTopicRank{}}
+		materials[i] = map[string]int{}
+	}
+	for _, s := range entries {
+		materials[libraryDomain(s)][s.Material]++
+	}
+	type occurrences struct{ total, body int }
+	terms := map[string]occurrences{}
+	counts := make([]int, len(m.topics))
+	bodyMatches := make([]int, len(m.topics))
+	scores := make([]float64, len(m.topics))
+	var touched []int
+	var multi []libraryCandidate
+	for source, s := range entries {
+		allowed, err := a.libraryAllowedRows(s)
+		if err != nil {
+			return nil, nil, err
+		}
+		d := libraryDomain(s)
+		domain := &domains[d]
+		shared := materials[d][s.Material] > 1
+		matched := make([]bool, len(m.topics))
+		err = a.visitLibraryRows(s, allowed, func(h rankedLibraryHit) {
+			first := !shared || !domain.seen[h.row]
+			if shared {
+				domain.seen[h.row] = true
+			}
+			if first {
+				domain.docs++
+			}
+			bodyWords := 0
+			for i, text := range []string{h.Heading, h.Text} {
+				for word := range strings.FieldsFuncSeq(text, libraryWordBoundary) {
+					bodyWords += i
+					word = strings.ToLower(word)
+					if len(m.words[word]) > 0 {
+						n := terms[word]
+						n.total++
+						n.body += i
+						terms[word] = n
+					}
+				}
+			}
+			// Visit matched words in deterministic order for floating-point sums.
+			for _, word := range slices.Sorted(maps.Keys(terms)) {
+				n := terms[word]
+				t := domain.terms[word]
+				if t == nil {
+					t = &termRanks{}
+					domain.terms[word] = t
+				}
+				if first {
+					t.df++
+				}
+				// Saturate repetition without rewarding the shortest row.
+				tf := float64(n.total) / (1 + float64(n.total))
+				t.best = keepLibraryRank(t.best, libraryTopicRank{row: h.row, source: source, quality: libraryPartial, score: tf}, limit)
+				for _, topic := range m.words[word] {
+					if counts[topic] == 0 {
+						touched = append(touched, topic)
+					}
+					counts[topic]++
+					bodyMatches[topic] += n.body
+					scores[topic] += tf
+				}
+			}
+			var head, body string
+			for _, topic := range touched {
+				if counts[topic] == m.needed[topic] {
+					phrase := m.topics[topic]
+					quality := libraryExact
+					multiword := strings.Contains(phrase, " ")
+					if multiword {
+						if head == "" {
+							head, body = libraryPhrase(h.Heading), libraryPhrase(h.Text)
+						}
+						literal := " " + phrase + " "
+						if !strings.Contains(head, literal) && !strings.Contains(body, literal) {
+							quality = libraryComplete
+							if m.needed[topic] == 1 {
+								quality = libraryPartial // One word is not a repeated phrase.
+							}
+						}
+					}
+					if quality <= libraryComplete {
+						rank := libraryTopicRank{row: h.row, source: source, quality: quality, score: scores[topic]}
+						if bodyWords == bodyMatches[topic] {
+							rank.bare = 1 // A label alone offers no surrounding text.
+						}
+						if multiword && len(m.topics) > 1 {
+							multi = append(multi, libraryCandidate{libraryTopicRank: rank, topic: topic})
+						} else {
+							domain.topics[topic] = keepLibraryRank(domain.topics[topic], rank, limit)
+						}
+					}
+				}
+				counts[topic], bodyMatches[topic], scores[topic] = 0, 0, 0
+				matched[topic] = true
+			}
+			for _, h := range multi {
+				rank := h.libraryTopicRank
+				rank.coalesced = len(multi) > 1
+				domain.topics[h.topic] = keepLibraryRank(domain.topics[h.topic], rank, limit)
+				if !rank.coalesced {
+					// Keep one standalone full match outside the regular shortlist:
+					// repeated shared hits can saturate it. Prefer context over a bare label.
+					best, ok := domain.solo[h.topic]
+					if !ok || cmp.Or(cmp.Compare(rank.bare, best.bare), compareTopicRanks(rank, best)) < 0 {
+						domain.solo[h.topic] = rank
+					}
+				}
+			}
+			clear(terms)
+			touched = touched[:0]
+			multi = multi[:0]
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if nameFallback {
+			for _, word := range libraryWords(s.Name) {
+				for _, topic := range m.words[word] {
+					if !matched[topic] {
+						for _, row := range allowed[:min(2, len(allowed))] {
+							rank := libraryTopicRank{row: row, source: source, quality: libraryNameMatch}
+							domain.topics[topic] = keepLibraryRank(domain.topics[topic], rank, limit)
+						}
+						matched[topic] = true
+					}
+				}
+			}
+		}
+	}
+	var ranked, alternatives []libraryCandidate
+	for _, domain := range domains {
+		distinctiveness := make([]float64, len(m.topics))
+		for _, word := range slices.Sorted(maps.Keys(domain.terms)) {
+			t := domain.terms[word]
+			idf := math.Log1p((float64(domain.docs-t.df) + .5) / (float64(t.df) + .5))
+			for _, topic := range m.words[word] {
+				distinctiveness[topic] += idf
+				// ponytail: use the strongest weighted term for partial matches.
+				// Shared term shortlists avoid keeping every matching row until DF is known.
+				for _, rank := range t.best {
+					rank.score *= idf
+					domain.topics[topic] = keepLibraryRank(domain.topics[topic], rank, limit)
+				}
+			}
+		}
+		for topic, best := range domain.topics {
+			if rank, ok := domain.solo[topic]; ok {
+				alternatives = append(alternatives, libraryCandidate{rank, topic, 0, distinctiveness[topic]})
+			}
+			for depth, rank := range best {
+				weight := distinctiveness[topic]
+				if rank.quality > libraryComplete {
+					weight = rank.score
+				}
+				ranked = append(ranked, libraryCandidate{rank, topic, depth, weight})
+			}
+		}
+	}
+	// Keep match quality for ranked fill and use only in-domain rarity for topic ties.
+	compare := func(a, b libraryCandidate) int {
+		return cmp.Or(cmp.Compare(a.quality, b.quality), cmp.Compare(a.depth, b.depth),
+			cmp.Compare(b.distinctiveness, a.distinctiveness), cmp.Compare(a.topic, b.topic), compareTopicRanks(a.libraryTopicRank, b.libraryTopicRank))
+	}
+	slices.SortFunc(ranked, compare)
+	slices.SortFunc(alternatives, func(a, b libraryCandidate) int {
+		return cmp.Or(cmp.Compare(a.bare, b.bare), compare(a, b))
+	})
+	return ranked, alternatives, nil
+}
+
+func libraryDomain(s libraryEntry) int {
+	if playedRole(s.Role) {
+		return 1
+	}
+	return 0
+}
+
+func (a *App) loadLibraryRanks(entries []libraryEntry, ranks []libraryCandidate) ([]rankedLibraryHit, error) {
+	var out []rankedLibraryHit
+	for _, rank := range ranks {
+		err := a.visitLibraryRows(entries[rank.source], []int64{rank.row}, func(h rankedLibraryHit) { out = append(out, h) })
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (a *App) librarySearch(entries []libraryEntry, before int, queries []string) ([]libraryHit, error) {
-	terms, phrases := librarySearchTerms(queries)
-	if terms == "" {
+	return a.searchLibraryTopics(entries, before, newLibraryMatcher(libraryTopics(slices.Values(queries))))
+}
+
+func (a *App) searchLibraryTopics(entries []libraryEntry, before int, matcher libraryMatcher) ([]libraryHit, error) {
+	if len(matcher.topics) == 0 {
 		return nil, nil
 	}
-	// Preserve the term budget, but make BM25 accumulation and topic ties
-	// independent of the order in which the retained queries were supplied.
-	terms = strings.Join(slices.Sorted(strings.SplitSeq(terms, " OR ")), " OR ")
-	slices.Sort(phrases)
-	var groups [][]string
-	for i, phrase := range phrases {
-		words := slices.Compact(slices.Sorted(strings.FieldsSeq(phrase)))
-		if len(words) > 1 {
-			groups = append(groups, words)
-		}
-		phrases[i] = " " + phrase + " "
-	}
-	// Exact and unordered matches have separate coverage and rarity counts.
-	matchTopics := func(h rankedLibraryHit, match func(int)) {
-		head, body := libraryPhrase(h.Heading), libraryPhrase(h.Text)
-		for i, phrase := range phrases {
-			if libraryPhraseMatch(phrase, head, body) {
-				match(i)
-			}
-		}
-		if len(groups) == 0 {
-			return
-		}
-		words := map[string]bool{}
-		for word := range strings.FieldsSeq(head) {
-			words[word] = true
-		}
-		for word := range strings.FieldsSeq(body) {
-			words[word] = true
-		}
-		for i, group := range groups {
-			if !slices.ContainsFunc(group, func(word string) bool { return !words[word] }) {
-				match(len(phrases) + i)
-			}
-		}
-	}
 	entries = eligibleLibraryEntries(slices.Clone(entries), before)
-	type topicWinner struct {
-		hit     rankedLibraryHit
-		topic   int
-		matches int
+	entries = slices.DeleteFunc(entries, func(s libraryEntry) bool { return before > 0 && mandatoryLibrarySource(s) })
+	ranked, alternatives, err := a.rankLibraryTopics(entries, matcher, libraryPrimaryLimit, true)
+	if err != nil {
+		return nil, err
 	}
-	n := len(phrases) + len(groups)
-	winners := map[bool][]topicWinner{false: make([]topicWinner, n), true: make([]topicWinner, n)}
-	covered := map[bool][]bool{false: make([]bool, n), true: make([]bool, n)}
-	var ranked []rankedLibraryHit
-	for _, s := range entries {
-		// Mandatory directives are included in full in the base context.
-		if before > 0 && mandatoryLibrarySource(s) {
-			continue
-		}
-		domain := winners[playedRole(s.Role)]
-		// Keep one best eligible match per topic/domain before the top 12 trim.
-		hits, e := a.libraryRankedParts(s, terms, 12, func(h rankedLibraryHit) {
-			matchTopics(h, func(i int) {
-				winner := &domain[i]
-				if winner.matches == 0 || compareLibraryHits(h, winner.hit) < 0 {
-					winner.hit, winner.topic = h, i
-				}
-				winner.matches++
-			})
-		})
-		if e != nil {
-			return nil, e
-		}
-		// A query may name the reference rather than quote its prose.
-		if len(hits) == 0 && libraryLiteralMatch(terms, s.Name) {
-			hits, e = a.libraryParts(s, "", 2)
-			if e != nil {
-				return nil, e
-			}
-		}
-		ranked = append(ranked, hits...)
+	rankKey := func(h libraryCandidate) [2]int64 {
+		return [2]int64{int64(libraryDomain(entries[h.source])), h.row}
 	}
-	slices.SortStableFunc(ranked, compareLibraryHits)
-	// Keep six ranked slots per domain, lending unused slots to the other.
-	// Protect the top three global matches in each domain first; use the
-	// other three for uncovered exact queries, then complete multiword groups
-	// (rarest eligible matches first in each pass), then fill by global score.
-	var selected []rankedLibraryHit
-	counts := map[bool]int{}
-	seen := map[string]bool{}
-	takeRanked := func(h rankedLibraryHit, limit int, counts map[bool]int, seen map[string]bool) bool {
-		history := playedRole(h.entry.Role)
-		if counts[false]+counts[true] >= 12 || counts[history] >= limit {
-			return false
-		}
-		key := libraryHitKey(h)
-		if seen[key] {
-			return false
-		}
-		seen[key] = true
-		counts[history]++
-		return true
-	}
-	addRanked := func(h rankedLibraryHit, limit int) {
-		if takeRanked(h, limit, counts, seen) {
-			selected = append(selected, h)
-			matchTopics(h, func(i int) { covered[playedRole(h.entry.Role)][i] = true })
-		}
-	}
+	// Coverage is shared by all retained exact/complete topics on a picked row.
+	coverage := map[[2]int64][]libraryCandidate{}
 	for _, h := range ranked {
-		addRanked(h, 3)
+		if h.quality <= libraryComplete {
+			key := rankKey(h)
+			coverage[key] = append(coverage[key], h)
+		}
 	}
-	var exactCount int
-	for _, unordered := range []bool{false, true} {
-		for _, history := range []bool{false, true} {
-			pass := winners[history][:len(phrases)]
-			if unordered {
-				pass = winners[history][len(phrases):]
-			}
-			slices.SortStableFunc(pass, func(a, b topicWinner) int { return a.matches - b.matches })
-			for _, winner := range pass {
-				if counts[history] >= 6 {
-					break
-				}
-				if winner.matches > 0 && !covered[history][winner.topic] {
-					addRanked(winner.hit, 6)
+	cover := func(unordered bool, seen map[[2]int64]bool, take func(libraryCandidate)) {
+		covered := map[[2]int]bool{}
+		mark := func(key [2]int64) {
+			for _, h := range coverage[key] {
+				if unordered || h.quality == libraryExact {
+					covered[[2]int{int(key[0]), h.topic}] = true
 				}
 			}
 		}
-		if !unordered {
-			exactCount = len(selected)
+		for key := range seen {
+			mark(key)
 		}
-	}
-	// Record the ranked fill without unordered promotions, including lending.
-	var rankedFill []rankedLibraryHit
-	var baselineCounts map[bool]int
-	var baselineSeen map[string]bool
-	if len(selected) > exactCount {
-		baselineCounts, baselineSeen = map[bool]int{}, map[string]bool{}
-		for _, h := range selected[:exactCount] {
-			baselineCounts[playedRole(h.entry.Role)]++
-			baselineSeen[libraryHitKey(h)] = true
-		}
-	}
-	for _, limit := range []int{6, 12} {
 		for _, h := range ranked {
-			if baselineSeen != nil && takeRanked(h, limit, baselineCounts, baselineSeen) {
-				rankedFill = append(rankedFill, h)
+			if h.quality > libraryComplete || !unordered && h.quality == libraryComplete {
+				continue
 			}
-			addRanked(h, limit)
+			key := rankKey(h)
+			if !covered[[2]int{int(key[0]), h.topic}] {
+				take(h)
+				if seen[key] {
+					mark(key)
+				}
+			}
 		}
 	}
-	slices.SortStableFunc(selected, compareLibraryHits)
+	// Canonicalize the retained topic sets independently of match quality and depth.
+	for _, topics := range coverage {
+		slices.SortFunc(topics, func(a, b libraryCandidate) int { return cmp.Compare(a.topic, b.topic) })
+	}
+	sameTopics := func(a, b []libraryCandidate) bool {
+		return slices.EqualFunc(a, b, func(a, b libraryCandidate) bool { return a.topic == b.topic })
+	}
+	keepAlternatives := func(seen map[[2]int64]bool, take func(libraryCandidate)) {
+		type evidence struct {
+			shared                []libraryCandidate
+			varied, solo, context bool
+		}
+		byTopic := map[[2]int]evidence{}
+		mark := func(key [2]int64) {
+			topics := coverage[key]
+			for _, h := range topics {
+				topic := [2]int{int(key[0]), h.topic}
+				e := byTopic[topic]
+				if h.coalesced {
+					if e.shared == nil {
+						e.shared = topics
+					} else {
+						e.varied = e.varied || !sameTopics(e.shared, topics)
+					}
+				} else {
+					e.solo = true
+					e.context = e.context || h.bare == 0
+				}
+				byTopic[topic] = e
+			}
+		}
+		for key := range seen {
+			mark(key)
+		}
+		keepSolo := func(bare int) {
+			for _, h := range alternatives {
+				if h.bare != bare {
+					continue
+				}
+				key := rankKey(h)
+				topic := [2]int{int(key[0]), h.topic}
+				e := byTopic[topic]
+				if e.shared == nil || e.context || bare != 0 && (e.solo || e.varied) {
+					continue
+				}
+				if !seen[key] {
+					take(h)
+				}
+				if bare == 0 && seen[key] {
+					e.context = true
+					byTopic[topic] = e
+				}
+			}
+		}
+		// Prefer standalone context, then a different retained topic set, then labels.
+		keepSolo(0)
+		for _, h := range ranked {
+			if !h.coalesced || h.bare != 0 {
+				continue
+			}
+			key := rankKey(h)
+			e := byTopic[[2]int{int(key[0]), h.topic}]
+			if e.shared != nil && !e.context && !e.varied && !seen[key] && !sameTopics(e.shared, coverage[key]) {
+				take(h)
+				if seen[key] {
+					mark(key)
+				}
+			}
+		}
+		keepSolo(1)
+	}
+	selectRanks := func(unordered bool) ([]libraryCandidate, [2]int) {
+		var selected []libraryCandidate
+		var counts [2]int
+		seen := map[[2]int64]bool{}
+		for _, limit := range []int{6, libraryPrimaryLimit} {
+			take := func(h libraryCandidate) {
+				key := rankKey(h)
+				domain := key[0]
+				if counts[domain] < limit && len(selected) < libraryPrimaryLimit && !seen[key] {
+					seen[key] = true
+					counts[domain]++
+					selected = append(selected, h)
+				}
+			}
+			cover(unordered, seen, take)
+			if unordered {
+				keepAlternatives(seen, take)
+			}
+			for _, h := range ranked {
+				if unordered || h.quality != libraryComplete {
+					take(h)
+				}
+			}
+		}
+		return selected, counts
+	}
+	primary, byDomain := selectRanks(true)
+	selected, err := a.loadLibraryRanks(entries, primary)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[bool]int{false: byDomain[0], true: byDomain[1]}
+	seen := map[[2]int64]bool{}
+	for _, h := range selected {
+		seen[[2]int64{int64(libraryDomain(h.entry)), h.row}] = true
+	}
 	var hits []libraryHit
 	for _, h := range selected {
 		hits = append(hits, h.libraryHit)
@@ -515,7 +769,7 @@ func (a *App) librarySearch(entries []libraryEntry, before int, queries []string
 	var extras []rankedLibraryHit
 	extraCounts := map[bool]int{}
 	addExtra := func(h rankedLibraryHit) {
-		key := libraryHitKey(h)
+		key := [2]int64{int64(libraryDomain(h.entry)), h.row}
 		history := playedRole(h.entry.Role)
 		if !seen[key] && extraCounts[history] < 24-len(selected) {
 			seen[key] = true
@@ -537,7 +791,23 @@ func (a *App) librarySearch(entries []libraryEntry, before int, queries []string
 			if (before > 0 && mandatoryLibrarySource(s)) || s.Target != h.ID || !slices.Contains([]string{"modifies", "converts", "supplements"}, s.Relation) {
 				continue
 			}
-			controls, e := a.libraryParts(s, terms, 2)
+			source := []libraryEntry{s}
+			ranks, _, e := a.rankLibraryTopics(source, matcher, 2, false)
+			if e != nil {
+				return nil, e
+			}
+			var best []libraryCandidate
+			used := map[int64]bool{}
+			for _, rank := range ranks {
+				if !used[rank.row] {
+					best = append(best, rank)
+					used[rank.row] = true
+				}
+				if len(best) == 2 {
+					break
+				}
+			}
+			controls, e := a.loadLibraryRanks(source, best)
 			if e != nil {
 				return nil, e
 			}
@@ -552,10 +822,32 @@ func (a *App) librarySearch(entries []libraryEntry, before int, queries []string
 			}
 		}
 	}
-	for _, h := range rankedFill {
-		addExtra(h) // Already-selected hits are skipped.
+	var extraErr error
+	addRank := func(rank libraryCandidate) {
+		if extraErr != nil || seen[rankKey(rank)] || extraCounts[playedRole(entries[rank.source].Role)] >= 24-len(selected) {
+			return
+		}
+		var rows []rankedLibraryHit
+		rows, extraErr = a.loadLibraryRanks(entries, []libraryCandidate{rank})
+		for _, h := range rows {
+			addExtra(h)
+		}
+	}
+	cover(true, seen, addRank)
+	if slices.ContainsFunc(primary, func(h libraryCandidate) bool { return h.quality == libraryComplete }) {
+		baseline, _ := selectRanks(false)
+		for _, rank := range baseline {
+			addRank(rank)
+		}
+	}
+	keepAlternatives(seen, addRank)
+	if extraErr != nil {
+		return nil, extraErr
 	}
 	for _, h := range selected {
+		if extraCounts[playedRole(h.entry.Role)] >= 24-len(selected) {
+			continue
+		}
 		// Retrieve immediate neighbors in the same assigned section, never through
 		// an excluded heading or across a material boundary.
 		rows, e := a.db.Query(`SELECT rowid,locator,heading,page FROM library_parts WHERE material=? AND rowid BETWEEN ? AND ? AND rowid<>? AND text<>'' ORDER BY rowid`, h.entry.Material, h.row-1, h.row+1, h.row)
@@ -764,11 +1056,11 @@ func (a *App) researchNotes(r Run, data RunData, queries []string) ([]ContextNot
 }
 
 func (a *App) rankedResearchNotes(pin libraryPin, queries []string) ([]ContextNote, error) {
-	terms := libraryTerms(queries)
-	if terms == "" {
+	topics := libraryTopics(slices.Values(queries))
+	if len(topics) == 0 {
 		return nil, nil
 	}
-	hits, err := a.librarySearch(pin.Sources, pin.Number, queries)
+	hits, err := a.searchLibraryTopics(pin.Sources, pin.Number, newLibraryMatcher(topics))
 	if err != nil {
 		return nil, err
 	}
@@ -780,7 +1072,7 @@ func (a *App) rankedResearchNotes(pin libraryPin, queries []string) ([]ContextNo
 	for _, h := range hits {
 		notes = append(notes, libraryNote(byID[h.ID], h))
 	}
-	memory, err := a.libraryMemoryNotes(pin, terms, false)
+	memory, err := a.libraryMemoryNotes(pin, strings.Join(topics, "\n"), false)
 	return append(notes, memory...), err
 }
 
@@ -830,7 +1122,11 @@ func (a *App) baseResearchNotes(pin libraryPin) ([]ContextNote, error) {
 
 // Lexical lookups require a literal match in an older cited cue. Semantic
 // lookups instead offer a bounded set of verified older cues to the analyst.
-func (a *App) libraryMemoryNotes(pin libraryPin, terms string, semantic bool) ([]ContextNote, error) {
+func (a *App) libraryMemoryNotes(pin libraryPin, topics string, semantic bool) ([]ContextNote, error) {
+	words := map[string]bool{}
+	for word := range strings.FieldsSeq(topics) {
+		words[word] = true
+	}
 	var notes []ContextNote
 	recent := map[int]bool{}
 	seen := map[ContextNote]bool{}
@@ -849,7 +1145,7 @@ func (a *App) libraryMemoryNotes(pin libraryPin, terms string, semantic bool) ([
 		if len(recent) < 3 {
 			recent[number] = true
 		}
-		if semantic && (recent[number] || corrections != key) || !semantic && recent[number] != (terms == "") {
+		if semantic && (recent[number] || corrections != key) || !semantic && recent[number] != (topics == "") {
 			continue
 		}
 		var leads []libraryLead
@@ -870,7 +1166,7 @@ func (a *App) libraryMemoryNotes(pin libraryPin, terms string, semantic bool) ([
 					continue
 				}
 				var excerpts []ContextNote
-				complete, supported, relevant := true, lead.Lookup, terms == ""
+				complete, supported, relevant := true, lead.Lookup, topics == ""
 				for _, cue := range lead.Cues {
 					var h libraryHit
 					var row int64
@@ -896,13 +1192,7 @@ func (a *App) libraryMemoryNotes(pin libraryPin, terms string, semantic bool) ([
 						continue
 					}
 					supported = supported || libraryLeadSupported(lead.Text, cueText)
-					if terms != "" && libraryLiteralMatch(terms, original) {
-						var hit int
-						if e = a.db.QueryRow(`SELECT count(*) FROM library_parts WHERE rowid=? AND library_parts MATCH ?`, row, terms).Scan(&hit); e != nil {
-							return nil, e
-						}
-						relevant = relevant || hit > 0
-					}
+					relevant = relevant || slices.ContainsFunc(libraryWords(original), func(word string) bool { return words[word] })
 					h.Text, h.Locator = libraryBoundExcerpt(original), fmt.Sprintf("%s; cue %d", h.Locator, cue)
 					note := libraryNote(s, h)
 					note.Path = "Private lookup hint — Provisional lead only (original dialogue; not independent evidence) — " + note.Path
@@ -935,7 +1225,7 @@ func (a *App) libraryMemoryNotes(pin libraryPin, terms string, semantic bool) ([
 				}
 			}
 		}
-		if !semantic && matched && (corrections != key || failedRelevant || verified < len(leads) && terms == "") {
+		if !semantic && matched && (corrections != key || failedRelevant || verified < len(leads) && topics == "") {
 			notes = append(notes, ContextNote{Path: fmt.Sprintf("Provisional memory incomplete — session %d, run %s", number, id), Text: "Some provisional leads could not be verified against eligible original cues and current pinned corrections; do not infer missing facts."})
 		}
 	}
