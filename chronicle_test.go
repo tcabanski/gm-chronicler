@@ -443,6 +443,14 @@ func TestChronicleEditionPromptsAndLongerCorrections(t *testing.T) {
 				if !strings.Contains(prompt, tc.marker) || strings.Contains(prompt, "100–175 body words") != tc.bounded || strings.Contains(prompt, "around 300 words") != tc.bounded || strings.Contains(prompt, "no prior played history") != (tc.mode == "initial") || strings.Contains(prompt, "ONLY the new passage") != (tc.mode == "continuation") {
 					t.Error("wrong edition rubric", prompt)
 				}
+				for _, guidance := range []string{"natural paragraph breaks when focus, location, or stakes shift", "Keep connected actions and consequences together", "A short, coherent passage may remain one paragraph"} {
+					if strings.Contains(prompt, guidance) != tc.bounded {
+						t.Errorf("wrong edition pacing guidance for %q: %s", guidance, prompt)
+					}
+				}
+				if strings.Contains(prompt, "one or two paragraphs") {
+					t.Error("obsolete paragraph target", prompt)
+				}
 				if !strings.Contains(payload, full) || (tc.aggregate != "" && !strings.Contains(payload, "Played history.")) {
 					t.Error("missing historical or current source", payload)
 				}

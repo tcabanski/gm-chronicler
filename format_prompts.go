@@ -79,7 +79,7 @@ func formatPrompt(kind, mode string) string {
 	case "campaign so far", "cumulative":
 		rubric = "Cumulative: Carry forward unresolved obligations; update only what the accepted full recap supports. Use a learned, dryly affectionate dwarven historian's voice, yielding humor to grief or sacrifice. The persona is not campaign lore.\n" + chronicleInstructions(mode)
 		if mode == "continuation" || mode == "initial" {
-			rubric += " No heading. Aim for one or two paragraphs and 100–175 body words; 50–100 for quiet sessions, 175–250 for significant ones, around 300 words for exceptional climaxes."
+			rubric += " No heading. Keep the passage concise, with natural paragraph breaks when focus, location, or stakes shift. Keep connected actions and consequences together. A short, coherent passage may remain one paragraph. Aim for 100–175 body words; 50–100 for quiet sessions, 175–250 for significant ones, around 300 words for exceptional climaxes."
 		}
 	case "teaser":
 		rubric = `Teaser: Write a spoiler-free hook from the accepted full recap only. Invite players back to the confirmed situation without predicting play or treating a completed action as pending. If a real choice remains, give players something concrete to anticipate. Select freely; completeness is not required. Prefer one paragraph of 50–80 body words, up to 100 if useful. Use a plain evocative subtitle (one line, at most 150 characters), then a blank line and the hook. Omit any session number or campaign prefix; delivery handles numbering. Review must request removal of any such prefix.`
