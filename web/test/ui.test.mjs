@@ -14,6 +14,9 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
   let campaigns = null // Legacy fixture initially has no campaign directory.
   let linkedSessions = [{id:'session-12',number:12,date:'2026-12-18',title:'A long journey through the northern mountains and beyond the forgotten keep'}]
   let sessionsUnavailable = false, importUnavailable = false
+  let preview = {state:'Ready',number:13,startsAt:'2026-12-25T19:30:00Z',title:{action:'update',current:'Old title',proposed:'New title'},teaser:{action:'keep',current:'Current teaser',proposed:'Current teaser'},token:'preview-token-ready'}
+  let previewFailures = 0
+  const previewRequests = []
   const server = createServer(async (req,res) => {
     const url = new URL(req.url,'http://localhost')
     if (url.pathname === '/api/events') {
@@ -22,6 +25,12 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     if (url.pathname.startsWith('/api/')) {
       res.setHeader('Content-Type','application/json')
       if (req.method === 'GET') {
+        const previewMatch = /^\/api\/runs\/([^/]+)\/next-preview$/.exec(url.pathname)
+        if(previewMatch) {
+          previewRequests.push(decodeURIComponent(previewMatch[1]))
+          if(previewFailures > 0){previewFailures--;res.statusCode=503;return res.end(JSON.stringify({error:'Scheduler preview unavailable'}))}
+          return res.end(JSON.stringify(preview))
+        }
         if(url.pathname === '/api/campaigns' && campaigns) return res.end(JSON.stringify(campaigns))
         if(url.pathname === '/api/campaigns/linked-fixture/sessions') {
           if(sessionsUnavailable){res.statusCode=503;return res.end(JSON.stringify({error:'Scheduler offline'}))}
@@ -80,8 +89,9 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     async function widths() {
       for(const width of [320,390,768,1280,1440,1920,2560]) {
         await page.setViewportSize({width,height:900})
-        const result=await page.evaluate(()=>({viewport:innerWidth,scroll:document.documentElement.scrollWidth,main:document.querySelector('main').getBoundingClientRect().width,short:[...document.querySelectorAll('button,input,select,textarea,summary,a.button')].filter(e=>e.getClientRects().length && e.getBoundingClientRect().height<44).map(e=>e.textContent),editor:document.querySelector('.document-editor')?.getBoundingClientRect().toJSON(),review:document.querySelector('.review-pane')?.getBoundingClientRect().toJSON(),steps:[...document.querySelectorAll('.model-step')].map(e=>e.getBoundingClientRect().toJSON())}))
+        const result=await page.evaluate(()=>({viewport:innerWidth,scroll:document.documentElement.scrollWidth,main:document.querySelector('main').getBoundingClientRect().width,short:[...document.querySelectorAll('button,input,select,textarea,summary,a.button')].filter(e=>e.getClientRects().length && e.getBoundingClientRect().height<44).map(e=>e.textContent),editor:document.querySelector('.document-editor')?.getBoundingClientRect().toJSON(),review:document.querySelector('.review-pane')?.getBoundingClientRect().toJSON(),steps:[...document.querySelectorAll('.model-step')].map(e=>e.getBoundingClientRect().toJSON()),preview:document.querySelector('.next-preview')?.getBoundingClientRect().toJSON()}))
         assert.equal(result.scroll,result.viewport,`horizontal overflow at ${width}`);assert.deepEqual(result.short,[],`short target at ${width}`)
+        if(result.preview){assert.ok(result.preview.width>0,`preview width at ${width}`);assert.ok(result.preview.left>=0 && result.preview.right<=result.viewport,`preview overflow at ${width}`)}
         if (width >= 1440) {
           assert.equal(result.main,width,`fluid main at ${width}`)
           if(result.editor){assert.ok(result.editor.width >= width * .55);assert.ok(result.review.x >= result.editor.right);assert.equal(result.editor.y,result.review.y)}
@@ -588,6 +598,94 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     assert.equal(await page.getByRole('button',{name:'Approve publication'}).count(),0)
     assert.equal(await page.getByRole('button',{name:'Release approved session'}).isDisabled(),true)
     await widths()
+    // Linked managed review: preview gates approval, failure refreshes, and an uncertain or intent next-content receipt permits Check Scheduler.
+    const managed = {...run,id:'managed-preview',campaign:'Managed Preview Expedition',private:false,standalone:false,approved:false,status:'review',reason:'Editorial checks complete; review release separately',version:1,receipts:[],documents:[{kind:'full',text:'Managed full recap.',revision:1,state:'accepted',used:0,max:3,findings:[],review:{verdict:'clean'}},{kind:'teaser',text:'Managed teaser.',revision:1,state:'accepted',used:0,max:3,findings:[],review:{verdict:'clean'}}]}
+    snapshot.runs.push(managed)
+    preview = {state:'Ready',message:'Scheduler preview is ready to review.',number:13,startsAt:'2026-12-25T19:30:00Z',title:{action:'update',current:'Old title',proposed:'New title'},teaser:{action:'keep',current:'Current teaser',proposed:'Current teaser'},token:'preview-token-ready'}
+    previewFailures = 1
+    previewRequests.length = 0
+    for(const stream of streams)stream.write('data: {"sequence":7}\n\n')
+    await page.getByRole('button',{name:'Sessions',exact:true}).click()
+    await page.getByRole('button',{name:'Open Managed Preview Expedition session 12'}).click()
+    const previewPanel = page.getByRole('region',{name:'Next game preview'})
+    await previewPanel.waitFor()
+    await previewPanel.getByRole('alert').filter({hasText:'Could not load next game preview.'}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Approve publication'}).isDisabled(),true)
+    assert.deepEqual(previewRequests,['managed-preview'])
+    await widths()
+    const previewRefresh = previewPanel.getByRole('button',{name:'Refresh',exact:true})
+    await previewRefresh.focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Shift+Tab')
+    assert.equal(await previewRefresh.evaluate(e=>e===document.activeElement && getComputedStyle(e).outlineStyle==='solid'),true)
+    await page.keyboard.press('Enter')
+    await previewPanel.getByText('Session 13',{exact:true}).waitFor()
+    await previewPanel.getByText('Scheduler preview is ready to review.',{exact:true}).waitFor()
+    await previewPanel.getByText('Managed Preview Expedition',{exact:true}).waitFor()
+    const localPreviewTime = await page.evaluate(()=>new Date('2026-12-25T19:30:00Z').toLocaleString())
+    await previewPanel.getByText(localPreviewTime,{exact:true}).waitFor()
+    await previewPanel.getByText('Old title',{exact:true}).waitFor()
+    await previewPanel.getByText('New title',{exact:true}).waitFor()
+    await previewPanel.getByText('Current teaser',{exact:true}).first().waitFor()
+    await previewPanel.getByText('Action: Update',{exact:true}).waitFor()
+    await previewPanel.getByText('Action: Keep',{exact:true}).waitFor()
+    assert.deepEqual(previewRequests,['managed-preview','managed-preview'])
+    assert.equal(await page.getByRole('button',{name:'Approve publication'}).isEnabled(),true)
+    preview = {...preview,message:'Scheduler preview refreshed.'}
+    await previewRefresh.focus(); await page.keyboard.press('Enter')
+    await previewPanel.getByText('Scheduler preview refreshed.',{exact:true}).waitFor()
+    assert.deepEqual(previewRequests,['managed-preview','managed-preview','managed-preview'])
+    await widths()
+    preview = {...preview,state:'Waiting for a date',number:undefined,startsAt:undefined}
+    managed.version++
+    for(const stream of streams)stream.write('data: {"sequence":8}\n\n')
+    await previewPanel.getByText('Approval requires a Ready or Off next game preview.',{exact:true}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Approve publication'}).isDisabled(),true)
+    preview = {...preview,state:'Ready',number:13,startsAt:'2026-12-25T19:30:00Z',token:''}
+    managed.version++
+    for(const stream of streams)stream.write('data: {"sequence":9}\n\n')
+    await previewPanel.getByText('Next game preview token is missing. Refresh before approving.',{exact:true}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Approve publication'}).isDisabled(),true)
+    preview = {...preview,state:'Off',token:'preview-token-off'}
+    managed.version++
+    for(const stream of streams)stream.write('data: {"sequence":10}\n\n')
+    await previewPanel.locator('dd').filter({hasText:/^Off$/}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Approve publication'}).isEnabled(),true)
+    preview = {...preview,state:'Ready',token:'preview-token-final'}
+    managed.version++
+    for(const stream of streams)stream.write('data: {"sequence":11}\n\n')
+    await previewPanel.locator('dd').filter({hasText:/^Ready$/}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Approve publication'}).isEnabled(),true)
+    const approveVersion = managed.version
+    await page.getByRole('button',{name:'Approve publication'}).click()
+    await page.getByText('Publication has been approved for this session.').waitFor()
+    const approval = JSON.parse(writes.filter(w=>w.path==='/api/runs/managed-preview/action').at(-1).body)
+    assert.equal(approval.action,'approve')
+    assert.equal(approval.nextToken,'preview-token-final')
+    assert.equal(approval.version,approveVersion)
+    managed.receipts = [{destination:'Scheduler next content',state:'uncertain',detail:'Next-content request uncertain'}]
+    managed.version++
+    for(const stream of streams)stream.write('data: {"sequence":12}\n\n')
+    const checkScheduler = page.getByRole('button',{name:'Check Scheduler',exact:true})
+    await checkScheduler.waitFor()
+    assert.equal(await page.getByRole('button',{name:'Continue release'}).count(),0)
+    const releaseResponse = page.waitForResponse(r=>r.url().endsWith('/api/runs/managed-preview/action') && r.request().method()==='POST')
+    await checkScheduler.click()
+    await releaseResponse
+    assert.equal(confirmation,'Check the saved title and teaser without resending them? If verified, release continues to remaining destinations.')
+    const releaseAction = JSON.parse(writes.filter(w=>w.path==='/api/runs/managed-preview/action').at(-1).body)
+    assert.equal(releaseAction.action,'release')
+    managed.receipts = [...managed.receipts,{destination:'Discord',state:'uncertain',detail:'Delivery uncertain'}]
+    managed.version++
+    for(const stream of streams)stream.write('data: {"sequence":13}\n\n')
+    await page.getByText(`Run version ${managed.version}`,{exact:true}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Continue release',exact:true}).isDisabled(),true)
+    managed.receipts = [{destination:'Scheduler next content',state:'intent',detail:'Next slot update reserved'}]
+    managed.version++
+    for(const stream of streams)stream.write('data: {"sequence":14}\n\n')
+    await page.getByText(`Run version ${managed.version}`,{exact:true}).waitFor()
+    const checkSchedulerIntent = page.getByRole('button',{name:'Check Scheduler',exact:true})
+    await checkSchedulerIntent.waitFor()
+    assert.equal(await checkSchedulerIntent.isEnabled(),true)
+    assert.equal(await page.getByRole('button',{name:'Continue release',exact:true}).count(),0)
     await page.getByRole('button',{name:'Models',exact:true}).click()
     await page.getByText('Advanced TOML (all settings)').click()
     const modelText = page.getByRole('textbox',{name:'Model configuration (TOML)'})

@@ -187,7 +187,7 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 		r.OperatorAssisted = true
 		a.active[id] = true
 		a.mu.Unlock()
-		e = a.prepareRelease(&r)
+		e = a.prepareReleaseWithToken(&r, in.NextToken)
 		a.mu.Lock()
 		delete(a.active, id)
 		if e != nil {
@@ -209,7 +209,7 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 			break
 		}
 		for _, v := range r.Receipts {
-			if (v.State == "intent" || v.State == "uncertain") && v.Destination != schedulerNotesDestination && v.Destination != schedulerResultDestination && v.Destination != driveTrashDestination {
+			if (v.State == "intent" || v.State == "uncertain") && v.Destination != schedulerNotesDestination && v.Destination != schedulerResultDestination && v.Destination != driveTrashDestination && v.Destination != "Scheduler next content" {
 				e = errors.New("Uncertain delivery requires reconciliation; no automatic resend")
 				break
 			}

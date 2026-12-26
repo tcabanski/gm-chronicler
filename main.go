@@ -145,14 +145,15 @@ type verdictDetail struct {
 	Review *EventReview `json:"review"`
 }
 type Action struct {
-	Action   string            `json:"action"`
-	Version  int               `json:"version"`
-	ActionID string            `json:"actionId"`
-	Kind     string            `json:"kind"`
-	Revision int               `json:"revision"`
-	Text     string            `json:"text"`
-	Reason   string            `json:"reason"`
-	Mapping  map[string]string `json:"mapping"`
+	Action    string            `json:"action"`
+	Version   int               `json:"version"`
+	ActionID  string            `json:"actionId"`
+	Kind      string            `json:"kind"`
+	Revision  int               `json:"revision"`
+	Text      string            `json:"text"`
+	Reason    string            `json:"reason"`
+	Mapping   map[string]string `json:"mapping"`
+	NextToken string            `json:"nextToken,omitempty"`
 }
 type App struct {
 	cfg             Config
@@ -534,6 +535,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/library/import", a.libraryImport)
 	mux.HandleFunc("POST /api/library/share", a.libraryShare)
 	mux.HandleFunc("GET /api/runs/{id}/research", a.libraryRunResearch)
+	mux.HandleFunc("GET /api/runs/{id}/next-preview", a.nextPreviewHTTP)
 	sub, _ := fs.Sub(assets, "web/dist")
 	mux.Handle("GET /", http.FileServerFS(sub))
 	return a.guard(mux)

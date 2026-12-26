@@ -9,44 +9,49 @@ import (
 	"net/http"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 )
 
 func (a *App) authority(r Run) (*SchedulerClient, SchedulerSession, *SchedulerSession, error) {
+	sc, current, next, _, e := a.authorityState(r)
+	return sc, current, next, e
+}
+
+func (a *App) authorityState(r Run) (*SchedulerClient, SchedulerSession, *SchedulerSession, bool, error) {
 	var current SchedulerSession
+	superseded := false
 	if r.Standalone {
-		return nil, current, nil, errors.New("Standalone runs have no Scheduler authority")
+		return nil, current, nil, false, errors.New("Standalone runs have no Scheduler authority")
 	}
 	data, e := runData(r)
 	if e != nil {
-		return nil, current, nil, e
+		return nil, current, nil, false, e
 	}
 	sc, e := a.scheduler(true)
 	if e != nil {
-		return nil, current, nil, e
+		return nil, current, nil, false, e
 	}
 	ctx := context.Background()
 	wf, e := sc.Workflow(ctx, r.CampaignID)
 	if e != nil {
-		return nil, current, nil, e
+		return nil, current, nil, false, e
 	}
 	if !r.OperatorAssisted && !frozenAutomaticPolicy(r, wf) {
-		return nil, current, nil, errors.New("Scheduler policy changed or unsupported for unattended work")
+		return nil, current, nil, false, errors.New("Scheduler policy changed or unsupported for unattended work")
 	}
 	var s CampaignSettings
 	var cast []CastMember
 	if json.Unmarshal(wf.Settings, &s) != nil || json.Unmarshal(wf.Cast, &cast) != nil || wf.Status != "active" || s != data.Settings {
-		return nil, current, nil, errors.New("Campaign policy or destinations changed")
+		return nil, current, nil, false, errors.New("Campaign policy or destinations changed")
 	}
 	b, _ := json.Marshal(cast)
 	old, _ := json.Marshal(data.Cast)
 	if string(b) != string(old) {
-		return nil, current, nil, errors.New("Scheduler roster changed")
+		return nil, current, nil, false, errors.New("Scheduler roster changed")
 	}
 	slots, e := sc.Sessions(ctx, r.CampaignID)
 	if e != nil {
-		return nil, current, nil, e
+		return nil, current, nil, false, e
 	}
 	sort.Slice(slots, func(i, j int) bool { return slots[i].StartsAt < slots[j].StartsAt })
 	found := false
@@ -61,22 +66,23 @@ func (a *App) authority(r Run) (*SchedulerClient, SchedulerSession, *SchedulerSe
 			v := slot
 			start, err := time.Parse(time.RFC3339, v.StartsAt)
 			if err != nil {
-				return nil, current, nil, errors.New("Upcoming slot has invalid start")
+				return nil, current, nil, false, errors.New("Upcoming slot has invalid start")
 			}
 			if start.After(time.Now()) {
 				next = &v
 			} else { // Catch-up: do not hand off an old teaser over a later played session.
+				superseded = true
 				break
 			}
 		}
 	}
 	if !found || current.Number == nil || *current.Number != r.Number || current.StartsAt != data.StartsAt || current.Duration != data.Duration || current.Skipped {
-		return nil, current, nil, errors.New("Scheduler session changed")
+		return nil, current, nil, false, errors.New("Scheduler session changed")
 	}
 	if r.Attempt > 0 && (current.Processing.Attempts != r.Attempt || current.Processing.Status != "processing") {
-		return nil, current, nil, errors.New("Scheduler attempt ownership changed")
+		return nil, current, nil, false, errors.New("Scheduler attempt ownership changed")
 	}
-	return sc, current, next, nil
+	return sc, current, next, superseded, nil
 }
 func (a *App) claim(r *Run) error {
 	if r.Private || r.Standalone || a.cfg.TestMode || r.Attempt > 0 {
@@ -109,6 +115,14 @@ func (a *App) claim(r *Run) error {
 // The caller reserves the run against concurrent decisions without holding a.mu:
 // a first Scheduler claim persists intent and receipt, advancing r.Version.
 func (a *App) prepareRelease(r *Run) error {
+	return a.prepareReleaseToken(r, "", false)
+}
+
+func (a *App) prepareReleaseWithToken(r *Run, token string) error {
+	return a.prepareReleaseToken(r, token, true)
+}
+
+func (a *App) prepareReleaseToken(r *Run, token string, requireToken bool) error {
 	if e := editionTeaserError(*r); e != nil {
 		return e
 	}
@@ -133,10 +147,35 @@ func (a *App) prepareRelease(r *Run) error {
 		return e
 	}
 	if !r.Standalone {
-		if r.Attempt == 0 {
-			if data.SourceHash == "" || data.DriveID == "" || data.DriveRevision == "" {
-				return errors.New("No managed recording authorized for Scheduler claim")
+		if r.Attempt == 0 && (data.SourceHash == "" || data.DriveID == "" || data.DriveRevision == "") {
+			return errors.New("No managed recording authorized for Scheduler claim")
+		}
+		updates := data.Settings.UpdateNextTitle || data.Settings.UpdateNextTeaser
+		target := ""
+		if updates {
+			_, _, next, superseded, e := a.authorityState(*r)
+			if e != nil {
+				return e
 			}
+			preview, err := nextPreviewFor(*r, next, superseded)
+			if err != nil {
+				return err
+			}
+			if preview.State == "Waiting for a date" {
+				return errors.New("Next Scheduler slot unavailable for content updates")
+			}
+			if requireToken && token != preview.Token {
+				return errors.New("Next slot preview changed; refresh before approval")
+			}
+			if preview.State == "Review next game" {
+				if e := a.checkTeaserHandoff(r, next); e != nil {
+					return e
+				}
+				return errors.New(preview.Message)
+			}
+			target = nextPreviewTarget(preview)
+		}
+		if r.Attempt == 0 {
 			if e = a.claim(r); e != nil {
 				return e
 			}
@@ -144,9 +183,18 @@ func (a *App) prepareRelease(r *Run) error {
 		if r.Attempt < 1 {
 			return errors.New("No Scheduler attempt owned")
 		}
-		_, _, next, e := a.authority(*r)
+		_, _, next, superseded, e := a.authorityState(*r)
 		if e != nil {
 			return e
+		}
+		if target != "" {
+			preview, err := nextPreviewFor(*r, next, superseded)
+			if err != nil {
+				return err
+			}
+			if nextPreviewTarget(preview) != target {
+				return errors.New("Next slot target changed during approval; refresh before approving")
+			}
 		}
 		if e = a.checkTeaserHandoff(r, next); e != nil {
 			return e
@@ -293,6 +341,48 @@ func (a *App) finishRelease(r *Run) error {
 	return nil
 }
 
+func nextContentMismatch(approved *SchedulerSession, patch SchedulerNextContent, got *SchedulerSession) string {
+	if approved == nil || got == nil || approved.Number == nil || got.Number == nil || patch.SlotID != approved.ID || patch.Number != *approved.Number || got.ID != approved.ID || got.StartsAt != approved.StartsAt || *got.Number != *approved.Number {
+		return "target"
+	}
+	want := approved.Content
+	if patch.Title != nil {
+		want.Title = *patch.Title
+	}
+	if patch.Teaser != nil {
+		want.Teaser = *patch.Teaser
+	}
+	if got.Content != want {
+		return "content"
+	}
+	return ""
+}
+
+func (a *App) reconcileNextContent(r *Run, data *RunData, observed *SchedulerSession) error {
+	var approved *SchedulerSession
+	if json.Unmarshal(data.Next, &approved) != nil || approved == nil {
+		return errors.New("Scheduler next content uncertain; approved target unavailable")
+	}
+	preview, e := nextPreviewFor(*r, approved, false)
+	if e != nil {
+		return e
+	}
+	patch := preview.patch
+	if patch.Title == nil && patch.Teaser == nil {
+		return errors.New("Scheduler next content uncertain; expected patch unavailable")
+	}
+	switch nextContentMismatch(approved, patch, observed) {
+	case "target":
+		return errors.New("Scheduler next content uncertain; GET target changed")
+	case "content":
+		return errors.New("Scheduler next content uncertain; GET content or locks changed")
+	}
+	detail := "Effective next slot content verified: " + nextContentDetail(preview)
+	data.Next, _ = json.Marshal(observed)
+	setData(r, *data)
+	return a.receipt(r, "Scheduler next content", "verified", detail)
+}
+
 func (a *App) publish(r *Run) error {
 	if e := editionTeaserError(*r); e != nil {
 		return e
@@ -307,7 +397,7 @@ func (a *App) publish(r *Run) error {
 		return errors.New("Legacy Discord delivery requires manual reconciliation; no resend or cleanup")
 	}
 	for _, v := range r.Receipts {
-		if (v.State == "intent" || v.State == "uncertain") && v.Destination != schedulerNotesDestination && v.Destination != schedulerResultDestination && v.Destination != driveTrashDestination {
+		if (v.State == "intent" || v.State == "uncertain") && v.Destination != schedulerNotesDestination && v.Destination != schedulerResultDestination && v.Destination != driveTrashDestination && v.Destination != "Scheduler next content" {
 			return errors.New("Uncertain delivery requires manual reconciliation; no automatic resend")
 		}
 	}
@@ -345,9 +435,14 @@ func (a *App) publish(r *Run) error {
 	if json.Unmarshal(data.Plan, &plan) != nil || plan.ID != r.ID {
 		return errors.New("Approved vault snapshot missing")
 	}
-	sc, _, next, e := a.authority(*r)
+	sc, _, next, superseded, e := a.authorityState(*r)
 	if e != nil {
 		return e
+	}
+	if state := receiptState(*r, "Scheduler next content"); state == "intent" || state == "uncertain" {
+		if e = a.reconcileNextContent(r, &data, next); e != nil {
+			return e
+		}
 	}
 	raw, _ := json.Marshal(next)
 	if e = teaserHandoffError(*r, next); e != nil {
@@ -382,8 +477,14 @@ func (a *App) publish(r *Run) error {
 		}
 	}
 	if next == nil {
-		if e = a.receipt(r, "Scheduler next content", "skipped", "No upcoming slot; handoff deferred"); e != nil {
-			return e
+		if receiptState(*r, "Scheduler next content") == "" {
+			detail := "No upcoming slot; handoff deferred"
+			if superseded {
+				detail = "Superseded by intervening played session; next content skipped"
+			}
+			if e = a.receipt(r, "Scheduler next content", "skipped", detail); e != nil {
+				return e
+			}
 		}
 	} else if receiptState(*r, "Scheduler next content") == "" {
 		if _, _, latest, err := a.authority(*r); err != nil {
@@ -391,42 +492,37 @@ func (a *App) publish(r *Run) error {
 		} else if b, _ := json.Marshal(latest); string(b) != string(data.Next) {
 			return errors.New("Next slot changed before content handoff")
 		}
-		title, teaser, _ := strings.Cut(strings.TrimSpace(findDoc(r, "teaser").Text), "\n\n")
-		patch := SchedulerNextContent{SlotID: next.ID, Number: *next.Number}
-		if settings.UpdateNextTitle && !next.Content.TitleManual {
-			title, finding := teaserSubtitle(title, settings.TitlePrefix, *next.Number)
-			if finding != "" {
-				return errors.New(finding)
-			}
-			patch.Title = &title
+		preview, err := nextPreviewFor(*r, next, superseded)
+		if err != nil {
+			return err
 		}
-		if settings.UpdateNextTeaser && !next.Content.TeaserManual {
-			if settings.FixedTeaser != "" {
-				teaser = settings.FixedTeaser
-			}
-			patch.Teaser = &teaser
-		}
+		patch := preview.patch
+		fields := nextContentDetail(preview)
 		if patch.Title != nil || patch.Teaser != nil {
-			if e = a.receipt(r, "Scheduler next content", "intent", "Next slot update reserved"); e != nil {
+			if e = a.receipt(r, "Scheduler next content", "intent", "Next slot update reserved: "+fields); e != nil {
 				return e
 			}
 			if e = sc.SetNextContent(ctx, r.CampaignID, patch); e != nil {
 				return errors.New("Next-content request uncertain")
 			}
 			_, _, v, e := a.authority(*r)
-			if e != nil || v == nil || v.ID != next.ID || v.StartsAt != next.StartsAt || v.Number == nil || *v.Number != *next.Number {
-				return errors.New("Next-content readback changed")
+			if e != nil {
+				return e
 			}
-			if patch.Title != nil && v.Content.Title != *patch.Title || patch.Teaser != nil && v.Content.Teaser != *patch.Teaser {
+			switch nextContentMismatch(next, patch, v) {
+			case "target":
+				return errors.New("Next-content readback changed")
+			case "content":
 				return errors.New("Next-content readback differs; review locks")
 			}
+			detail := "Effective next slot content verified: " + fields
 			next = v
 			data.Next, _ = json.Marshal(next)
 			setData(r, data)
-			if e = a.receipt(r, "Scheduler next content", "verified", "Effective next slot content verified"); e != nil {
+			if e = a.receipt(r, "Scheduler next content", "verified", detail); e != nil {
 				return e
 			}
-		} else if e = a.receipt(r, "Scheduler next content", "skipped", "No unlocked enabled fields"); e != nil {
+		} else if e = a.receipt(r, "Scheduler next content", "skipped", fields); e != nil {
 			return e
 		}
 	}
