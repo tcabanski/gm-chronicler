@@ -265,7 +265,7 @@ func (a *App) workflowResponse(doc *modelDocument, revision, scope, notice strin
 	resp := &workflowResponse{
 		Scope:       scope,
 		Revision:    revision,
-		Format:      "tiers",
+		Format:      doc.format(),
 		Notice:      notice,
 		UsageNotice: "Configured workflow only. Model receipts in session processing show what a session actually requested and returned.",
 		Limits: workflowLimits{
@@ -284,7 +284,7 @@ func (a *App) workflowResponse(doc *modelDocument, revision, scope, notice strin
 		resp.Format = "legacy"
 	}
 	secrets := a.workflowSecrets(m)
-	prefs := preferencesResponse(m, revision, doc.Legacy, "")
+	prefs := preferencesResponse(m, revision, doc.format(), "")
 	effectivePrefs := map[string]string{}
 	for _, format := range preferenceFormats {
 		value := prefs.Preferences[format]
@@ -375,14 +375,16 @@ func (a *App) workflowResponse(doc *modelDocument, revision, scope, notice strin
 		},
 	}
 	correction := workflowStage{
-		ID: "operator-correction", Label: "Operator correction", Order: 7, Enabled: m.Correction != nil, Conditional: true,
-		Condition:   "Operator correction directions are supplied and a correction route is configured",
-		Description: "Optional GM-directed corrections use the dedicated economy correction route. Without a correction route, directed rewrites use normal writer routes.",
+		ID: "operator-correction", Label: "Operator correction", Order: 7, Enabled: true, Conditional: true,
+		Condition:   "Operator correction directions are supplied",
+		Description: "GM-directed rewrites use a dedicated correction route when the pinned configuration provides one; otherwise they use the Writing model and each document's writer route.",
 	}
 	if m.Correction != nil {
+		correction.Condition = "Operator correction directions are supplied and a dedicated correction route is configured"
 		correction.Steps = []workflowStep{routeStep("correction-writer", "Directed correction writer", "correction", *m.Correction, routePromptVersion(WriterPromptVersion, *m.Correction), true, true, "Operator correction directions supplied with a rewrite", "Applies GM correction directions without silently discarding verified facts.")}
 	} else {
-		correction.Steps = []workflowStep{{ID: "correction-unconfigured", Name: "Directed correction writer", Role: "correction", Enabled: false, Conditional: true, Condition: "Dedicated correction route not configured", Description: "Not configured; ordinary writer routes handle directed rewrites."}}
+		correction.Condition = "Operator correction directions are supplied; GM-directed rewrites use the Writing model"
+		correction.Steps = []workflowStep{routeStep("correction-writing-route", "GM-directed rewrite writer", "writer", m.Writer, routePromptVersion(WriterPromptVersion, m.Writer), true, true, "Operator correction directions supplied with a rewrite", "Uses the Writing model and each document's writer route because no dedicated correction route is configured.")}
 	}
 	pdfs := workflowStage{
 		ID: "pdfs", Label: "PDFs", Order: 8, Enabled: true,

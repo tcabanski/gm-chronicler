@@ -79,18 +79,22 @@ function DocumentCard({doc}: {doc: WorkflowDocument}) {
 }
 
 function StageCard({stage}: {stage: WorkflowStage}) {
-  const steps = stage.steps ?? []
+  const steps = (stage.steps ?? []).filter(step => !(stage.id === 'operator-correction' && step.id === 'correction-unconfigured'))
   const documents = stage.documents ?? []
+  const noDedicatedCorrection = stage.id === 'operator-correction' && !steps.some(step => step.enabled && step.role === 'correction')
+  const available = stage.enabled || noDedicatedCorrection
+  const explainsWriting = `${stage.condition ?? ''} ${stage.description ?? ''}`.includes('Writing model') || steps.some(step => step.enabled && `${step.condition ?? ''} ${step.description ?? ''}`.includes('Writing model'))
   return <li className="processing-stage">
     <div className="section-heading">
       <div>
         <p className="eyebrow">Step {stage.order}</p>
         <h3>{stage.label}</h3>
       </div>
-      <span className="status">{stage.enabled ? (stage.conditional ? 'Conditional' : 'Enabled') : 'Not configured'}</span>
+      <span className="status">{available ? (stage.conditional ? 'Conditional' : 'Enabled') : 'Not configured'}</span>
     </div>
     {stage.condition && <p className="muted">When: {stage.condition}</p>}
     {stage.description && <p>{stage.description}</p>}
+    {noDedicatedCorrection && !explainsWriting && <p>GM-directed rewrites use the Writing model; no dedicated correction route is configured.</p>}
     {!!steps.length && <div>
       <h4>Model steps</h4>
       <ul className="step-list">{steps.map(step => <StepCard key={step.id} step={step}/>)}</ul>

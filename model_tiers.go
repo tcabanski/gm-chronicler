@@ -76,7 +76,9 @@ type ModelOverride struct {
 type modelDocument struct {
 	Models     *Models
 	Tier       *TierConfig
+	Role       *RoleConfig
 	TierBases  []ModelRoute
+	RoleBases  []ModelRoute
 	Legacy     bool
 	Connection string
 	Overrides  []ModelOverride
@@ -141,6 +143,7 @@ func collectModelBindings(routes []ModelRoute) []modelBinding {
 func modelBindings(doc *modelDocument) []modelBinding {
 	routes := append([]ModelRoute{}, doc.Models.Routes()...)
 	routes = append(routes, doc.TierBases...)
+	routes = append(routes, doc.RoleBases...)
 	return collectModelBindings(routes)
 }
 
@@ -435,6 +438,22 @@ func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, []Model
 }
 
 func decodeModelDocument(data []byte, c Config, install bool) (*modelDocument, error) {
+	role, err := hasRoleConfig(data)
+	if err != nil {
+		return nil, errors.New("invalid model configuration TOML")
+	}
+	if role {
+		rc, err := decodeRoleConfig(data)
+		if err != nil {
+			return nil, err
+		}
+		m, bases, err := resolveRoleConfig(rc, c, install)
+		if err != nil {
+			return nil, err
+		}
+		connection := commonConnection([]string{rc.Models.Writing.Connection, rc.Models.AnalysisReview.Connection})
+		return &modelDocument{Models: m, Role: rc, RoleBases: bases, Connection: connection, Overrides: roleOverrides(rc)}, nil
+	}
 	tier, err := hasTierConfig(data)
 	if err != nil {
 		return nil, errors.New("invalid model configuration TOML")
@@ -1058,53 +1077,34 @@ func compareModels(old, new *Models) []modelChange {
 					break
 				}
 			}
+			scope := "documents." + kind + ".writer_escalation[" + strconv.Itoa(step.FromRewrite) + "]"
 			if match != nil {
-				compareRoute("documents."+kind+".writer_escalation["+strconv.Itoa(step.FromRewrite)+"]", step.Route, *match, &changes)
+				compareRoute(scope, step.Route, *match, &changes)
+				continue
+			}
+			effective := new.writerRoute(kind, step.FromRewrite)
+			if !sameRoute(step.Route, effective) {
+				compareRoute(scope, step.Route, effective, &changes)
+			}
+		}
+		for _, step := range new.writerEscalations(kind) {
+			found := false
+			for _, oldStep := range old.writerEscalations(kind) {
+				if oldStep.FromRewrite == step.FromRewrite {
+					found = true
+					break
+				}
+			}
+			if found {
+				continue
+			}
+			effective := old.writerRoute(kind, step.FromRewrite)
+			if !sameRoute(effective, step.Route) {
+				compareRoute("documents."+kind+".writer_escalation["+strconv.Itoa(step.FromRewrite)+"]", effective, step.Route, &changes)
 			}
 		}
 	}
 	return changes
-}
-
-func conversionRetainedChanges(old *Models) []modelChange {
-	out := []modelChange{}
-	stageState := func(scope string, enabled bool) {
-		value := "disabled"
-		if enabled {
-			value = "enabled"
-		}
-		out = append(out, modelChange{Scope: scope, Field: "stage", From: value, To: value, Action: "retained"})
-	}
-	stageState("optional_stage.verifier", old.Verifier != nil)
-	stageState("optional_stage.correction", old.Correction != nil)
-	keys := make([]string, 0, len(old.Documents))
-	for kind := range old.Documents {
-		keys = append(keys, kind)
-	}
-	sort.Strings(keys)
-	for _, kind := range keys {
-		d := old.Documents[kind]
-		if d.MaxRewrites != nil {
-			v := strconv.Itoa(*d.MaxRewrites)
-			out = append(out, modelChange{Scope: "documents." + kind, Field: "max_rewrites", From: v, To: v, Action: "retained"})
-		}
-		if d.AcceptancePolicy != "" {
-			out = append(out, modelChange{Scope: "documents." + kind, Field: "acceptance_policy", From: d.AcceptancePolicy, To: d.AcceptancePolicy, Action: "retained"})
-		}
-		if d.Prompt != "" {
-			out = append(out, modelChange{Scope: "documents." + kind, Field: "prompt", Action: "retained"})
-		}
-		if len(d.WriterEscalation) > 0 {
-			baseWriter, _ := old.documentRoutes(kind)
-			for _, step := range d.WriterEscalation {
-				if !pureEffortEscalation(baseWriter, step.Route) {
-					out = append(out, modelChange{Scope: "documents." + kind, Field: "writer_escalation", Action: "retained"})
-					break
-				}
-			}
-		}
-	}
-	return out
 }
 
 func prepareTierUpdate(raw []byte, doc *modelDocument, sel tierSelection, c Config) (*migrationPreview, *TierConfig, *modelDocument, error) {
@@ -1134,7 +1134,6 @@ func prepareTierUpdate(raw []byte, doc *modelDocument, sel tierSelection, c Conf
 		preview.Convertible = true
 		preview.Changes = append(preview.Changes, compareTierSelection(before, selectionFromTier(tc))...)
 		preview.Changes = append(preview.Changes, compareModels(doc.Models, next.Models)...)
-		preview.Changes = append(preview.Changes, conversionRetainedChanges(doc.Models)...)
 		preview.Overrides = next.Overrides
 		return preview, tc, next, nil
 	}

@@ -35,11 +35,16 @@ func (a *App) pinnedModelDocument(r Run) (*modelDocument, error) {
 	}
 	cfg := a.cfg
 	var tierCfg *TierConfig
-	hasTier := false
+	hasTier, hasRole := false, false
 	actual := map[modelBinding]bool{}
+	if role, _ := hasRoleConfig(b); role {
+		hasRole = true
+	}
 	if tier, _ := hasTierConfig(b); tier {
 		hasTier = true
 		tierCfg, _ = decodeTierConfig(b)
+	}
+	if hasTier || hasRole {
 		rows, err := a.db.Query(`SELECT endpoint,ref_hash FROM model_bindings WHERE revision=?`, r.ModelRevision)
 		if err != nil {
 			return nil, errors.New("Pinned model revision unavailable")
@@ -86,7 +91,7 @@ func (a *App) pinnedModelDocument(r Run) (*modelDocument, error) {
 	}
 	doc, e := decodeModelTextForConfig(b, cfg)
 	if e == nil {
-		if hasTier && !bindingsMatch(actual, modelBindings(doc)) {
+		if (hasTier || hasRole) && !bindingsMatch(actual, modelBindings(doc)) {
 			return nil, errors.New("Pinned model settings invalid or endpoint not approved by installation")
 		}
 		return doc, nil

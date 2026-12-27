@@ -776,6 +776,10 @@ summary {
 .tier-fields label { margin: 0; min-width: 0; }
 .tier-fields input, .tier-fields select { width: 100%; min-width: 0; max-width: 100%; }
 .tier-fields select { text-overflow: ellipsis; }
+.conversion-changes { margin: 12px 0; padding-left: 20px; overflow-wrap: anywhere; }
+.conversion-changes li { margin: 4px 0; }
+.model-summary > .tier-row > dt { font: 700 1.1rem/1.2 Georgia, serif; }
+.model-summary > .tier-row > dd { margin: 0; min-width: 0; }
 .model-changes { list-style: none; margin: 12px 0; padding: 0; border-top: 1px solid var(--edge); }
 .model-change { padding: 12px 0; border-bottom: 1px solid var(--edge); min-width: 0; overflow-wrap: anywhere; }
 .model-change dl { margin: 4px 0 0; }

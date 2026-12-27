@@ -155,6 +155,15 @@ func TestWorkflowLegacyStylePreferenceSafety(t *testing.T) {
 	if wf.AdministratorStylePreferences["teaser"] != "Keep teaser short." {
 		t.Fatalf("safe style preference missing: %+v", wf.AdministratorStylePreferences)
 	}
+	correction := findWorkflowStage(t, wf, "operator-correction")
+	if !correction.Enabled || !correction.Conditional || !strings.Contains(correction.Condition, "Writing model") || !strings.Contains(correction.Description, "Writing model") {
+		t.Fatalf("legacy correction stage did not explain Writing model fallback: %+v", correction)
+	}
+	if len(correction.Steps) != 1 || !correction.Steps[0].Enabled || correction.Steps[0].Role != "writer" ||
+		correction.Steps[0].Route == nil || correction.Steps[0].Route.Model != "legacy-writer" ||
+		!strings.Contains(correction.Steps[0].Description, "Writing model") {
+		t.Fatalf("legacy correction step shown unavailable or without Writing model route: %+v", correction.Steps)
+	}
 	for _, forbidden := range []string{"/run/secrets/model_api_key", "model_api_key", "credential_file", "allowed_endpoints"} {
 		if strings.Contains(raw, forbidden) {
 			t.Fatalf("legacy workflow leaked %q", forbidden)

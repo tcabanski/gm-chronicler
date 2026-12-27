@@ -446,9 +446,11 @@ func (a *App) currentModels() ([]byte, string, error) {
 	}
 	rev := hash(b)
 	tier, _ := hasTierConfig(b)
+	role, _ := hasRoleConfig(b)
+	structured := tier || role
 	var bindings []modelBinding
 	var tierDoc *modelDocument
-	if tier {
+	if structured {
 		doc, err := decodeModelTextForConfig(b, a.cfg)
 		if err != nil {
 			return nil, "", err
@@ -475,7 +477,7 @@ func (a *App) currentModels() ([]byte, string, error) {
 				return b, rev, e
 			}
 		}
-	} else if tier {
+	} else if structured {
 		rows, e := tx.Query(`SELECT endpoint,ref_hash FROM model_bindings WHERE revision=?`, rev)
 		if e != nil {
 			return nil, "", e
@@ -495,7 +497,7 @@ func (a *App) currentModels() ([]byte, string, error) {
 			return nil, "", e
 		}
 		matched := bindingsMatch(actual, bindings)
-		if !matched && !tierHasExplicitConnections(tierDoc.Tier) {
+		if !matched && tier && !tierHasExplicitConnections(tierDoc.Tier) {
 			matched = bindingsMatch(actual, routeOnlyModelBindings(tierDoc))
 		}
 		if !matched {

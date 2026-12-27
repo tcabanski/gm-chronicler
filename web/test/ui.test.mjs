@@ -10,10 +10,10 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
   const run = {id:'fixture',campaign:'The Long Road Through the Mountains of the North',slot:'Friday table',date:'2026-12-18',number:12,status:'held',reason:'Review the local draft',version:2,source:{recording:'fixture.zip',voices:['GM','Player'],tracks:[{id:'1',name:'GM'},{id:'2',name:'Player'}]},mapping:{GM:'1',Player:'2'},documents:[{kind:'full',text:'The party entered the keep.',revision:1,state:'held',used:1,max:3,findings:['A name is unverified.'],review:{verdict:'minor'}},{kind:'teaser',text:'A new journey.',revision:1,state:'accepted',used:1,max:3,findings:[]}],receipts:[],modelRevision:'a'.repeat(64),approved:false,private:true}
   const snapshot = {runs:[run, ...['waiting','running','releasing','approved'].map(status=>({...run,id:status,campaign:`Fixture ${status}`,status,approved:status==='approved'}))],automation:false,testMode:true,events:[{sequence:1,run:run.id,at:'2026-12-18T14:00:00Z',stage:'review',detail:'Draft ready for editing'}],sequence:1,nextScan:'2026-12-22T01:00:00Z',csrf:'fixture-token',modelsRevision:'a'.repeat(64)}
   const endpoint = 'https://example.invalid/v1/chat/completions'
-  let models = {revision:snapshot.modelsRevision,format:'tiers',connection:endpoint,connections:[endpoint],tiers:{premium:{connection:endpoint,model:'premium-fixture',reasoningEffort:'high'},standard:{connection:endpoint,model:'standard-fixture',reasoningEffort:'medium'},economy:{connection:endpoint,model:'economy-fixture',reasoningEffort:'low'}},overrides:[{scope:'writer',tier:'standard',fields:['max_tokens']}]}
-  let preferences = {revision:snapshot.modelsRevision,format:'tiers',writable:true,preferences:{full:'',snarky:'',dramatic:'',limerick:'',cumulative:'',teaser:''},inherited:{snarky:'Variant house style.'}}
+  let models = {revision:snapshot.modelsRevision,format:'models',connection:endpoint,connections:[endpoint],models:{writing:{connection:endpoint,model:'standard-fixture',reasoningEffort:'medium'},analysisReview:{connection:endpoint,model:'premium-fixture',reasoningEffort:'high'}},overrides:[{scope:'writer',tier:'writing',fields:['max_tokens']}]}
+  let preferences = {revision:snapshot.modelsRevision,format:'models',writable:true,preferences:{full:'',snarky:'',dramatic:'',limerick:'',cumulative:'',teaser:''},inherited:{snarky:'Variant house style.'}}
   const route = model => ({endpoint,model,reasoningEffort:'medium',maxTokens:4000,contextTokens:128000})
-  const workflow = {scope:'effective',revision:snapshot.modelsRevision,format:'tiers',notice:'Effective configuration for new work today. It does not describe what any existing session used.',usageNotice:'Configured workflow only. Model receipts in session processing show what a session actually requested and returned.',limits:{timeoutSeconds:240,maxResponseBytes:2097152,wholeInputBytes:400000,defaultMaxRewrites:2,chronicleContextWords:1200},fileOnlyOverrides:[{scope:'documents.teaser.writer',tier:'standard',fields:['model']}],administratorStylePreferences:{teaser:'Keep teaser short.'},stages:[{id:'input',label:'Input',order:1,enabled:true,steps:[{id:'intake',name:'Recording intake and speaker mapping',enabled:true}]},{id:'evidence-research',label:'Evidence & research',order:2,enabled:true,steps:[{id:'evidence-extraction',name:'Evidence window extraction',role:'evidence',route:route('premium-fixture'),promptVersion:'evidence-v1',enabled:true}]},{id:'verify',label:'Verification',order:3,enabled:true,conditional:true,condition:'Whole-session verifier route configured',steps:[{id:'verify-ledger',name:'Independent ledger verification',role:'verifier',route:route('premium-fixture'),promptVersion:'verifier-v1',enabled:true}]},{id:'full-writing',label:'Full writing, review & rewrites',order:4,enabled:true,documents:[{kind:'full',label:'Full',required:true,writer:route('standard-fixture'),reviewer:route('premium-fixture'),writerPromptVersion:'writer-v1',reviewerPromptVersion:'reviewer-v1',rewriteLimit:2,acceptancePolicy:'accept_with_warnings'}]},{id:'compression-comparison',label:'Compression & comparison',order:5,enabled:true,conditional:true,condition:'After an accepted full review when safe shortening is available'},{id:'derivatives',label:'Derivatives',order:6,enabled:true,steps:[{id:'limerick-candidates',name:'Limerick candidates',role:'writer',route:route('standard-fixture'),promptVersion:'limerick-candidates-v1',enabled:true},{id:'limerick-selection',name:'Limerick selection',role:'reviewer',route:route('premium-fixture'),promptVersion:'limerick-selection-v1',enabled:true}],documents:[{kind:'teaser',label:'Teaser',required:true,writer:route('teaser-fixture'),reviewer:route('premium-fixture'),writerPromptVersion:'writer-v1',reviewerPromptVersion:'reviewer-v1',rewriteLimit:1,acceptancePolicy:'hold',stylePreference:true,writerEscalations:[{fromRewrite:1,route:route('premium-fixture'),writerPromptVersion:'writer-v1-escalated'}]}]},{id:'operator-correction',label:'Operator correction',order:7,enabled:true,conditional:true,condition:'Operator correction directions are supplied and a correction route is configured'},{id:'pdfs',label:'PDFs',order:8,enabled:true,steps:[{id:'pdf-render',name:'Document PDF rendering',enabled:true}]}]}
+  const workflow = {scope:'effective',revision:snapshot.modelsRevision,format:'models',notice:'Effective configuration for new work today. It does not describe what any existing session used.',usageNotice:'Configured workflow only. Model receipts in session processing show what a session actually requested and returned.',limits:{timeoutSeconds:240,maxResponseBytes:2097152,wholeInputBytes:400000,defaultMaxRewrites:2,chronicleContextWords:1200},fileOnlyOverrides:[{scope:'documents.teaser.writer',tier:'writing',fields:['model']}],administratorStylePreferences:{teaser:'Keep teaser short.'},stages:[{id:'input',label:'Input',order:1,enabled:true,steps:[{id:'intake',name:'Recording intake and speaker mapping',enabled:true}]},{id:'evidence-research',label:'Evidence & research',order:2,enabled:true,steps:[{id:'evidence-extraction',name:'Evidence window extraction',role:'evidence',route:route('premium-fixture'),promptVersion:'evidence-v1',enabled:true}]},{id:'verify',label:'Verification',order:3,enabled:true,conditional:true,condition:'Whole-session verifier route configured',steps:[{id:'verify-ledger',name:'Independent ledger verification',role:'verifier',route:route('premium-fixture'),promptVersion:'verifier-v1',enabled:true}]},{id:'full-writing',label:'Full writing, review & rewrites',order:4,enabled:true,documents:[{kind:'full',label:'Full',required:true,writer:route('standard-fixture'),reviewer:route('premium-fixture'),writerPromptVersion:'writer-v1',reviewerPromptVersion:'reviewer-v1',rewriteLimit:2,acceptancePolicy:'accept_with_warnings'}]},{id:'compression-comparison',label:'Compression & comparison',order:5,enabled:true,conditional:true,condition:'After an accepted full review when safe shortening is available'},{id:'derivatives',label:'Derivatives',order:6,enabled:true,steps:[{id:'limerick-candidates',name:'Limerick candidates',role:'writer',route:route('standard-fixture'),promptVersion:'limerick-candidates-v1',enabled:true},{id:'limerick-selection',name:'Limerick selection',role:'reviewer',route:route('premium-fixture'),promptVersion:'limerick-selection-v1',enabled:true}],documents:[{kind:'teaser',label:'Teaser',required:true,writer:route('teaser-fixture'),reviewer:route('premium-fixture'),writerPromptVersion:'writer-v1',reviewerPromptVersion:'reviewer-v1',rewriteLimit:1,acceptancePolicy:'hold',stylePreference:true,writerEscalations:[{fromRewrite:1,route:route('premium-fixture'),writerPromptVersion:'writer-v1-escalated'}]}]},{id:'operator-correction',label:'Operator correction',order:7,enabled:true,conditional:true,condition:'Operator correction directions are supplied and a correction route is configured'},{id:'pdfs',label:'PDFs',order:8,enabled:true,steps:[{id:'pdf-render',name:'Document PDF rendering',enabled:true}]}]}
   const processingFor = id => ({run:{id,campaign:id===run.id?run.campaign:'Fixture '+id,number:run.number,date:run.date,status:run.status,reason:run.reason,approved:run.approved,modelRevision:run.modelRevision,documents:[{kind:'full',state:'held',revision:1,usedRewrites:1,maxRewrites:3,findings:['A name is unverified.']},{kind:'teaser',state:'accepted',revision:1,usedRewrites:1,maxRewrites:3}]},configuration:{scope:'run-pinned',revision:run.modelRevision,currentRevision:snapshot.modelsRevision,matchesCurrent:true,status:'available',workflow:{...workflow,scope:'run-pinned',notice:'Model configuration pinned to this session. It may differ from the effective configuration for new work today.'}},timeline:{events:[{sequence:1,at:'2026-12-18T14:00:00Z',stage:'model usage',category:'usage',label:'Model call receipt',outcome:'HTTP 200 receipt recorded; later stage diagnostics determine acceptance',promptVersion:'writer-v1',legacyReceipt:true,unavailable:['Operation and document correlation not recorded (older receipt)'],usage:{role:'writer',configuredModel:'standard-fixture',providerReportedModel:'provider-fixture',reasoningEffort:'medium',promptVersion:'writer-v1',promptTokens:null,outputTokens:null,totalTokens:null,httpStatus:200,elapsedMs:120}},{sequence:2,at:'2026-12-18T14:01:00Z',stage:'attention',category:'failure',label:'Attention',outcome:'Work stopped or held; see session status and hold details',unavailable:['Free-form attention detail is not copied into the processing timeline']}],after:0,limit:100,hasMore:false,truncated:false}})
   const streams = new Set(), writes=[]
   let campaigns = null // Legacy fixture initially has no campaign directory.
@@ -66,27 +66,11 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
       if (url.pathname === '/api/import' && body.includes('name="standaloneId"') && !body.includes(`name="standaloneRevision"\r\n\r\n${campaigns.local[0].revision}\r\n`)) {
         res.statusCode=409;return res.end(JSON.stringify({error:'Campaign revision changed'}))
       }
-      if (url.pathname === '/api/models/preview') {
-        const update = JSON.parse(body)
-        if(update.revision && update.revision !== models.revision){res.statusCode=409;return res.end(JSON.stringify({error:'Model file changed; compare current revision'}))}
-        const changes = []
-        for(const name of ['premium','standard','economy']){
-          const before = models.tiers?.[name], after = update.tiers?.[name]
-          if(after && before){if(before.model!==after.model)changes.push({scope:`role.${name}`,field:'model',from:before.model,to:after.model,action:'changed'});if(before.reasoningEffort!==after.reasoningEffort)changes.push({scope:`role.${name}`,field:'reasoning_effort',from:before.reasoningEffort,to:after.reasoningEffort,action:'changed'})}
-        }
-        return res.end(JSON.stringify({revision:models.revision,required:models.format==='legacy',convertible:true,changes,overrides:models.overrides}))
-      }
-      if (url.pathname === '/api/models/test-connection') {
-        const update = JSON.parse(body)
-        assert.deepEqual(Object.keys(update).sort(),['confirm','revision','tiers'])
-        const connections=[...new Set(Object.values(update.tiers).map(tier=>tier.connection))]
-        return res.end(JSON.stringify({ok:true,mode:'validation-only',inference:false,connection:connections.length===1?connections[0]:undefined,connections,message:'Connection configuration and credential availability validated; no inference request was sent.'}))
-      }
       if (url.pathname === '/api/models') {
         const update = JSON.parse(body)
-        assert.equal(update.revision,models.revision);assert.equal(update.confirm,true);assert.equal(update.connection,undefined)
-        const urls=['premium','standard','economy'].map(name=>update.tiers[name].connection)
-        models={...models,revision:'b'.repeat(64),format:'tiers',connection:urls.every(url=>url===urls[0])?urls[0]:undefined,tiers:update.tiers}
+        assert.equal(update.revision,models.revision);assert.equal(update.confirm,undefined);assert.equal(update.tiers,undefined)
+        const urls=[update.models.writing.connection,update.models.analysisReview.connection]
+        models={...models,revision:'b'.repeat(64),format:'models',connection:urls.every(url=>url===urls[0])?urls[0]:undefined,connections:models.connections,models:update.models}
         snapshot.modelsRevision=models.revision
         return res.end(JSON.stringify({revision:models.revision,converted:false,changes:[],overrides:models.overrides}))
       }
@@ -341,56 +325,52 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByRole('link',{name:'Models',exact:true}).click()
     await page.getByText('Live updates',{exact:true}).waitFor()
     await page.getByRole('heading',{name:'Model settings',exact:true}).waitFor()
-    await page.getByText('Advanced route overrides are preserved.',{exact:false}).waitFor()
+    assert.equal(await page.getByRole('heading',{name:'Model roles',exact:true}).count(),0)
+    assert.equal(await page.getByText('Advanced route overrides are preserved.',{exact:false}).count(),0)
     assert.equal(await page.getByRole('textbox',{name:'Model configuration (TOML)'}).count(),0)
-    const premiumModel = page.getByLabel('Premium model')
-    const standardModel = page.getByLabel('Standard model')
-    const connections = ['Premium','Standard','Economy'].map(label => page.getByRole('combobox', {name:`${label} connection`, exact:true}))
+    assert.equal(await page.locator('fieldset.tier-row').count(),2)
+    assert.equal(await page.getByRole('button',{name:'Save changes'}).count(),0)
+    const writingModel = page.getByRole('textbox',{name:'Writing model',exact:true})
+    const analysisModel = page.getByRole('textbox',{name:'Analysis & review model',exact:true})
+    const connections = ['Writing','Analysis & review'].map(label => page.getByRole('combobox', {name:`${label} model connection`, exact:true}))
     assert.equal(await page.getByRole('combobox', {name:'Approved connection', exact:true}).count(),0)
     for (const connection of connections) {
       assert.equal(await connection.count(),1)
       assert.equal(await connection.locator('option').count(),2)
       assert.equal(await connection.inputValue(),endpoint)
     }
-    await premiumModel.fill('')
-    await page.getByText('Premium model is required.',{exact:true}).waitFor()
-    assert.equal(await page.getByRole('button',{name:'Compare changes'}).isDisabled(),true)
-    await premiumModel.fill('premium-fixture')
-    await page.getByRole('button',{name:'Check connections'}).click()
-    await page.getByText('Validation passed.',{exact:false}).waitFor()
-    await page.getByText('does not contact the provider, test reachability, or run inference',{exact:false}).waitFor()
-    const connectionCheck=JSON.parse(writes.filter(w=>w.path==='/api/models/test-connection').at(-1).body)
-    assert.deepEqual(['premium','standard','economy'].map(name=>connectionCheck.tiers[name].connection),[endpoint,endpoint,endpoint])
-    assert.equal(writes.filter(w=>w.path==='/api/models').length,0)
-    await standardModel.fill('proposed-model')
-    await page.getByRole('button',{name:'Compare changes'}).click()
-    const review = page.getByRole('region',{name:'Review changes'})
-    await review.getByText('Before',{exact:true}).first().waitFor()
-    await review.getByText('After',{exact:true}).first().waitFor()
-    await review.getByText('proposed-model',{exact:true}).waitFor()
+    await writingModel.fill('')
+    await page.getByText('Writing model is required.',{exact:true}).waitFor()
+    assert.equal(await page.getByRole('button',{name:'Save changes'}).isDisabled(),true)
+    await writingModel.fill('standard-fixture')
+    assert.equal(await page.getByRole('button',{name:'Save changes'}).count(),0)
+    await analysisModel.fill('proposed-model')
+    assert.equal(await page.getByRole('button',{name:'Compare changes'}).count(),0)
+    assert.equal(await page.getByRole('button',{name:'Check connections'}).count(),0)
+    assert.equal(await page.getByRole('region',{name:'Review changes'}).count(),0)
+    assert.equal(await page.getByRole('button',{name:'Confirm and save revision'}).count(),0)
     await widths()
-    await page.getByRole('button',{name:'Confirm and save revision'}).click()
-    await page.getByText('Model configuration saved.').waitFor()
-    assert.equal(models.tiers.standard.model,'proposed-model')
+    await page.getByRole('button',{name:'Save changes'}).click()
+    await page.getByText('Model settings saved. Changes apply to new sessions only.',{exact:true}).waitFor()
+    assert.equal(models.models.analysisReview.model,'proposed-model')
+    assert.equal(models.models.writing.model,'standard-fixture')
     assert.equal(models.connection,endpoint)
-    assert.deepEqual(['premium','standard','economy'].map(name=>models.tiers[name].connection),[endpoint,endpoint,endpoint])
+    assert.deepEqual([models.models.writing.connection,models.models.analysisReview.connection],[endpoint,endpoint])
     assert.equal(writes.filter(w=>w.path==='/api/models').length,1)
-    await standardModel.fill('conflict-draft')
+    await analysisModel.fill('conflict-draft')
     models={...models,revision:'c'.repeat(64)};snapshot.modelsRevision=models.revision
     for(const stream of streams)stream.write('data: {"sequence":3}\n\n')
     await page.getByText('Another model revision is current.',{exact:false}).waitFor()
-    assert.equal(await standardModel.inputValue(),'conflict-draft')
+    assert.equal(await analysisModel.inputValue(),'conflict-draft')
     await page.getByRole('button',{name:'Load latest revision, keep my changes'}).click()
     await page.waitForFunction(()=>!document.body.innerText.includes('Another model revision is current.'))
-    assert.equal(await standardModel.inputValue(),'conflict-draft')
-    await page.getByRole('button',{name:'Compare changes'}).click()
-    await review.getByText('conflict-draft',{exact:true}).waitFor()
-    await page.getByRole('button',{name:'Confirm and save revision'}).click()
-    await page.getByText('Model configuration saved.').waitFor()
-    assert.equal(models.tiers.standard.model,'conflict-draft')
+    assert.equal(await analysisModel.inputValue(),'conflict-draft')
+    await page.getByRole('button',{name:'Save changes'}).click()
+    await page.getByText('Model settings saved. Changes apply to new sessions only.',{exact:true}).waitFor()
+    assert.equal(models.models.analysisReview.model,'conflict-draft')
     await widths()
     if(process.env.SCREENSHOT_DIR)await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/ledger-models.png`,fullPage:true})
-    await page.getByRole('link',{name:/View processing workflow/}).click()
+    await page.getByRole('link',{name:/Technical details and effective routes in Processing/}).click()
     await page.getByText('Live updates',{exact:true}).waitFor()
     await page.getByRole('heading',{name:'Processing workflow',exact:true}).waitFor()
     await page.getByText('Effective configuration for new work today. It does not describe what any existing session used.',{exact:true}).waitFor()
@@ -763,13 +743,13 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByRole('link',{name:'Models',exact:true}).click()
     await page.getByText('Live updates',{exact:true}).waitFor()
     await page.getByRole('heading',{name:'Model settings',exact:true}).waitFor()
-    const offlineModel = page.getByLabel('Standard model')
+    const offlineModel = page.getByRole('textbox',{name:'Writing model',exact:true})
     await offlineModel.fill('unsaved config')
     await page.context().setOffline(true)
     for(const stream of streams)stream.destroy()
     await page.getByText('Live information may be out of date.',{exact:false}).waitFor()
     assert.equal(await offlineModel.inputValue(),'unsaved config')
-    assert.equal(await page.getByRole('button',{name:'Compare changes'}).isDisabled(),true)
+    assert.equal(await page.getByRole('button',{name:'Save changes'}).isDisabled(),true)
     assert.equal(await page.getByRole('button',{name:'Confirm and save revision'}).count(),0)
     assert.deepEqual(errors,[])
   } finally {await browser?.close();for(const stream of streams)stream.end();server.closeAllConnections();await new Promise(resolve=>server.close(resolve))}
@@ -780,7 +760,7 @@ test('Discord sign-in shell, denied guidance, protected SSE and sign out', async
   const run = {id:'private',campaign:'Private Ledger Campaign',slot:'Friday',date:'2026-12-18',number:12,status:'held',reason:'Review private draft',version:1,source:{recording:'fixture.zip',voices:['GM'],tracks:[{id:'1',name:'GM'}]},mapping:{GM:'1'},documents:[{kind:'full',text:'Secret private recap.',revision:1,state:'held',used:0,max:3,findings:[],review:{verdict:'clean'}}],receipts:[],modelRevision:'a'.repeat(64),approved:false,private:true}
   const snapshot = {runs:[run],automation:false,testMode:true,scanConfigured:false,events:[],sequence:1,nextScan:'',csrf:'oauth-fixture-token',modelsRevision:'a'.repeat(64)}
   const endpoint = 'https://example.invalid/v1/chat/completions'
-  let models = {revision:snapshot.modelsRevision,format:'tiers',connection:endpoint,connections:[endpoint],tiers:{premium:{connection:endpoint,model:'fixture',reasoningEffort:''},standard:{connection:endpoint,model:'fixture',reasoningEffort:''},economy:{connection:endpoint,model:'fixture',reasoningEffort:''}}}
+  let models = {revision:snapshot.modelsRevision,format:'models',connection:endpoint,connections:[endpoint],models:{writing:{connection:endpoint,model:'fixture',reasoningEffort:''},analysisReview:{connection:endpoint,model:'fixture',reasoningEffort:''}}}
   let signedIn = false
   let snapshotRequests = 0, eventConnections = 0
   const streams = new Set(), logoutRequests = [], snapshotAuth = []
@@ -871,7 +851,7 @@ test('Discord sign-in shell, denied guidance, protected SSE and sign out', async
     await page.getByRole('link',{name:'Models',exact:true}).click()
     await page.getByText('Live updates',{exact:true}).waitFor()
     await page.getByRole('heading',{name:'Model settings',exact:true}).waitFor()
-    const modelText = page.getByLabel('Standard model')
+    const modelText = page.getByRole('textbox',{name:'Writing model',exact:true})
     await modelText.fill('unsaved oauth config')
     cancelDialog = true
     await signOut.click()

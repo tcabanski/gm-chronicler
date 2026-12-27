@@ -24,7 +24,7 @@ test('GM library and research: safe writes, recovery, responsive keyboard flow',
   const run = {id:'fixture',campaign:'Fixture North',slot:'Friday',date:'2026-12-18',number:2,status:'held',reason:'',version:1,source:{recording:'fixture.zip',voices:[],tracks:[]},mapping:{},documents:[],receipts:[],modelRevision:'fixture',approved:false,private:true}
   const snapshot = {runs:[run],events:[],sequence:1,nextScan:'',csrf:'fixture-token',modelsRevision:'fixture',testMode:true}
   const connection = 'https://example.invalid/v1/chat/completions'
-  let models = {revision:'fixture',format:'tiers',connection,connections:[connection],tiers:{premium:{connection,model:'fixture',reasoningEffort:'high'},standard:{connection,model:'standard-fixture',reasoningEffort:'high'},economy:{connection,model:'economy-fixture',reasoningEffort:'high'}}}
+  let models = {revision:'fixture',format:'models',connection,connections:[connection],models:{writing:{connection,model:'fixture',reasoningEffort:'high'},analysisReview:{connection,model:'analysis-fixture',reasoningEffort:'high'}}}
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=','base64')
   const writes = [], reads = [], streams = new Set()
   let releaseUpload
@@ -63,8 +63,7 @@ test('GM library and research: safe writes, recovery, responsive keyboard flow',
       const body = req.headers['content-type']?.startsWith('application/json')?JSON.parse(raw):Object.fromEntries([...raw.matchAll(/name="([^"]+)"(?:; filename="([^"]+)")?\r\n(?:Content-Type: [^\r]+\r\n)?\r\n([^\r]*)/g)].map(m=>[m[1],m[2]??m[3]]))
       writes.push({method:req.method,path:u.pathname,body})
       if(failWrite){failWrite=false;await pendingUpload;return send({error:'Fixture upload failed; try again'},503)}
-      if(u.pathname==='/api/models/preview') {const update=JSON.parse(raw);return send({revision:models.revision,required:false,convertible:true,changes:[{scope:'role.premium',field:'model',from:models.tiers.premium.model,to:update.tiers.premium.model,action:'changed'}],overrides:[]})}
-      if(u.pathname==='/api/models') {assert.equal(body.revision,models.revision);assert.equal(body.confirm,true);assert.equal(body.connection,undefined);const urls=['premium','standard','economy'].map(name=>body.tiers[name].connection);models={...models,revision:'fixture-2',connection:urls.every(url=>url===urls[0])?urls[0]:undefined,tiers:body.tiers};snapshot.modelsRevision=models.revision;return send({revision:models.revision,converted:false,changes:[],overrides:[]})}
+      if(u.pathname==='/api/models') {assert.equal(body.revision,models.revision);assert.equal(body.confirm,undefined);assert.equal(body.tiers,undefined);const urls=[body.models.writing.connection,body.models.analysisReview.connection];models={...models,revision:'fixture-2',connection:urls.every(url=>url===urls[0])?urls[0]:undefined,connections:models.connections,models:body.models};snapshot.modelsRevision=models.revision;return send({revision:models.revision,converted:false,changes:[],overrides:[]})}
       assert.equal(body.campaign,campaign.id)
       const played=role=>['history','transcript'].includes(role)
       if(req.method==='PUT') {
@@ -264,14 +263,14 @@ test('GM library and research: safe writes, recovery, responsive keyboard flow',
     stale=true;for(const stream of streams)stream.write('data: {}\n\n');await page.getByText('Updates interrupted',{exact:true}).waitFor();assert.equal(await upload.isDisabled(),true)
     stale=false;for(const stream of streams)stream.write('data: {}\n\n');await page.getByText('Live updates',{exact:true}).waitFor()
     await nav.getByRole('link',{name:'Models',exact:true}).click();await page.getByRole('heading',{name:'Model settings',exact:true}).waitFor();await page.getByText('Live updates',{exact:true}).waitFor()
-    const connectionSelect=page.getByRole('combobox',{name:'Premium connection',exact:true}), model=page.getByLabel('Premium model')
+    const connectionSelect=page.getByRole('combobox',{name:'Writing model connection',exact:true}), model=page.getByRole('textbox',{name:'Writing model',exact:true})
     assert.equal(await page.getByRole('combobox',{name:'Approved connection',exact:true}).count(),0)
-    assert.deepEqual(await Promise.all(['Premium','Standard','Economy'].map(name=>page.getByRole('combobox',{name:`${name} connection`,exact:true}).inputValue())),[connection,connection,connection])
+    assert.deepEqual(await Promise.all(['Writing','Analysis & review'].map(label=>page.getByRole('combobox',{name:`${label} model connection`,exact:true}).inputValue())),[connection,connection])
     await model.fill('')
-    await page.getByText('Premium model is required.',{exact:true}).waitFor()
+    await page.getByText('Writing model is required.',{exact:true}).waitFor()
     assert.equal(await model.getAttribute('aria-invalid'),'true')
-    const compare=page.getByRole('button',{name:'Compare changes'})
-    assert.equal(await compare.isDisabled(),true)
+    const save=page.getByRole('button',{name:'Save changes'})
+    assert.equal(await save.isDisabled(),true)
     for(const width of [320,390,1440]) {
       await page.setViewportSize({width,height:900})
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),`Models overflow at ${width}px`)
@@ -280,16 +279,16 @@ test('GM library and research: safe writes, recovery, responsive keyboard flow',
         assert.ok(x>=0 && x+controlWidth<=width && height>=44,`Model control clips or is too short at ${width}px`)
       }
       await model.focus();await page.keyboard.press('Tab')
-      assert.equal(await page.getByLabel('Premium reasoning effort').evaluate(e=>document.activeElement===e && e.matches(':focus-visible') && getComputedStyle(e).outlineStyle==='solid'),true)
+      assert.equal(await page.getByRole('combobox',{name:'Writing model reasoning effort',exact:true}).evaluate(e=>document.activeElement===e && e.matches(':focus-visible') && getComputedStyle(e).outlineStyle==='solid'),true)
     }
     await page.keyboard.press('Shift+Tab');assert.equal(await model.evaluate(e=>document.activeElement===e),true)
     await model.fill('verify-fixture');assert.equal(await model.getAttribute('aria-invalid'),null)
     assert.equal(await connectionSelect.inputValue(),connection)
-    await compare.click()
-    await page.getByRole('region',{name:'Review changes'}).getByText('verify-fixture',{exact:true}).waitFor()
-    accept=true;await page.getByRole('button',{name:'Confirm and save revision'}).click();accept=false
-    await page.getByText('Model configuration saved.',{exact:true}).waitFor()
-    assert.equal(models.tiers.premium.model,'verify-fixture')
+    assert.equal(await save.isEnabled(),true)
+    await save.click()
+    await page.getByText('Model settings saved. Changes apply to new sessions only.',{exact:true}).waitFor()
+    assert.equal(models.models.writing.model,'verify-fixture')
+    assert.equal(models.models.analysisReview.model,'analysis-fixture')
     assert.equal(models.connection,connection)
     assert.ok(!reads.some(u=>u.includes('/research')))
     await nav.getByRole('link',{name:'Sessions',exact:true}).click();await page.getByRole('heading',{name:'Sessions',exact:true}).waitFor();await page.getByText('Live updates',{exact:true}).waitFor();await page.getByRole('link',{name:'Open Fixture North session 2'}).click();await page.getByRole('heading',{name:'Session workbench'}).waitFor();await page.getByText('Live updates',{exact:true}).waitFor()

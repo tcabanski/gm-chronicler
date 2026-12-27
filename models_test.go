@@ -217,7 +217,7 @@ func TestModelTransportBoundaries(t *testing.T) {
 		}
 	}
 	m, err := LoadModels("models.example.toml")
-	if err != nil || m.RewriteLimit("variant") != 2 || m.Verifier == nil || m.LegacyPlanner != nil || m.Correction == nil {
+	if err != nil || m.RewriteLimit("variant") != 2 || m.Verifier == nil || m.LegacyPlanner != nil || m.Correction != nil {
 		t.Fatalf("example config: %v", err)
 	}
 	for _, kind := range []string{"full", "snarky", "dramatic", "limerick", "campaign so far", "teaser"} {
@@ -227,13 +227,14 @@ func TestModelTransportBoundaries(t *testing.T) {
 			}
 		}
 	}
-	for _, route := range []ModelRoute{m.Evidence, *m.Verifier, *m.Correction, m.Reviewer} {
+	for _, route := range []ModelRoute{m.Evidence, *m.Verifier, m.Reviewer} {
 		if route.ReasoningEffort != "high" {
 			t.Fatal("wrong example control effort", route.Model)
 		}
 	}
-	if m.Evidence.Model != m.Reviewer.Model || m.Verifier.Model != m.Writer.Model || m.Correction.Model != "economy-model-placeholder" {
-		t.Fatal("wrong example tier assignment")
+	if m.Evidence.Model != m.Reviewer.Model || m.Verifier.Model != m.Writer.Model ||
+		m.Writer.Model != "writing-model-placeholder" || m.Evidence.Model != "analysis-review-model-placeholder" {
+		t.Fatal("wrong example role assignment")
 	}
 }
 

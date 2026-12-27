@@ -108,15 +108,11 @@ func TestLegacyModelConversionPreviewHoldAndPinnedIsolation(t *testing.T) {
 	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Format != "legacy" || got.Conversion == nil || !got.Conversion.Required || !got.Conversion.Convertible {
-		t.Fatalf("unexpected legacy read: %+v", got)
+	if got.Format != "legacy" || got.Conversion != nil || strings.Contains(read.Body.String(), `"conversion"`) {
+		t.Fatalf("unexpected legacy read: %+v %s", got, read.Body.String())
 	}
-	if !hasModelChange(got.Conversion.Changes, "role.reviewer", "model", "changed", "legacy-reviewer", "legacy-premium") ||
-		!hasModelChange(got.Conversion.Changes, "role.reviewer", "reasoning_effort", "changed", "low", "high") ||
-		!hasModelChange(got.Conversion.Changes, "documents.teaser", "max_rewrites", "retained", "1", "1") ||
-		!hasModelChange(got.Conversion.Changes, "optional_stage.verifier", "stage", "retained", "disabled", "disabled") ||
-		!hasModelChange(got.Conversion.Changes, "optional_stage.correction", "stage", "retained", "disabled", "disabled") {
-		t.Fatalf("preview missing exact conversion changes: %+v", got.Conversion.Changes)
+	if got.Tiers["premium"].Model != "legacy-premium" || got.Tiers["standard"].Model != "legacy-writer" {
+		t.Fatalf("legacy read did not preserve saved role base tiers: %+v", got.Tiers)
 	}
 	afterRead, _ := os.ReadFile(path)
 	if !bytes.Equal(before, afterRead) {
@@ -139,6 +135,11 @@ func TestLegacyModelConversionPreviewHoldAndPinnedIsolation(t *testing.T) {
 	if !hasModelChange(pv.Changes, "role.writer", "model", "changed", "legacy-writer", "new-standard") ||
 		!hasModelChange(pv.Changes, "documents.teaser.writer", "model", "changed", "legacy-writer", "new-standard") {
 		t.Fatalf("preview missed collapsed document identities: %+v", pv.Changes)
+	}
+	for _, change := range pv.Changes {
+		if change.Action == "retained" {
+			t.Fatalf("tier conversion preview retained unchanged rows: %+v", pv.Changes)
+		}
 	}
 	afterPreview, _ := os.ReadFile(path)
 	if !bytes.Equal(before, afterPreview) {

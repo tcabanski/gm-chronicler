@@ -46,8 +46,10 @@ func selectionFromTier(tc *TierConfig) tierSelection {
 type modelSettingsRequest struct {
 	Revision   string                 `json:"revision"`
 	Confirm    bool                   `json:"confirm"`
+	Migration  bool                   `json:"migrate,omitempty"`
 	Connection string                 `json:"connection"`
 	Tiers      map[string]tierSetting `json:"tiers"`
+	Models     *roleSettings          `json:"models,omitempty"`
 }
 
 type modelsReadResponse struct {
@@ -55,6 +57,7 @@ type modelsReadResponse struct {
 	Format      string                 `json:"format"`
 	Connection  string                 `json:"connection,omitempty"`
 	Tiers       map[string]tierSetting `json:"tiers,omitempty"`
+	Models      *roleSettings          `json:"models,omitempty"`
 	Connections []string               `json:"connections"`
 	Overrides   []ModelOverride        `json:"overrides,omitempty"`
 	Conversion  *migrationPreview      `json:"conversion,omitempty"`
@@ -73,19 +76,16 @@ func (a *App) getModels(w http.ResponseWriter, r *http.Request) {
 		problem(w, 500, "Model file unavailable")
 		return
 	}
-	resp := modelsReadResponse{Revision: rev, Format: "tiers", Connections: a.approvedConnections(),
+	resp := modelsReadResponse{Revision: rev, Format: doc.format(), Connections: a.approvedConnections(),
 		Connection: doc.Connection, Overrides: doc.Overrides}
-	if doc.Legacy {
-		resp.Format = "legacy"
+	switch {
+	case doc.Role != nil:
+		ms := roleSettingsFromConfig(doc.Role)
+		resp.Models = &ms
+	case doc.Legacy:
 		sel := derivedTierSelection(doc.Models)
 		resp.Connection, resp.Tiers = sel.Connection, sel.Tiers
-		preview, _, _, err := prepareTierUpdate(b, doc, sel, a.cfg)
-		if err != nil {
-			preview = &migrationPreview{Required: true, Reason: "Conversion could not be validated safely; keep the legacy file unchanged."}
-		}
-		preview.Revision = rev
-		resp.Conversion = preview
-	} else {
+	default:
 		sel := selectionFromTier(doc.Tier)
 		resp.Connection, resp.Tiers = sel.Connection, sel.Tiers
 	}
@@ -114,7 +114,21 @@ func (a *App) previewModels(w http.ResponseWriter, r *http.Request) {
 		problem(w, 500, "Model file unavailable")
 		return
 	}
-	preview, _, _, e := prepareTierUpdate(b, doc, tierSelection{Connection: in.Connection, Tiers: in.Tiers}, a.cfg)
+	if in.Tiers != nil && doc.Role == nil {
+		preview, _, _, e := prepareTierUpdate(b, doc, tierSelection{Connection: in.Connection, Tiers: in.Tiers}, a.cfg)
+		if e != nil {
+			problem(w, 400, "Invalid model configuration or unapproved connection")
+			return
+		}
+		preview.Revision = rev
+		respond(w, preview)
+		return
+	}
+	if doc.Role != nil {
+		problem(w, 400, "Preview is only available for legacy model migration")
+		return
+	}
+	preview, _, _, e := prepareRoleMigration(doc, a.cfg, in.Models)
 	if e != nil {
 		problem(w, 400, "Invalid model configuration or unapproved connection")
 		return
@@ -125,8 +139,8 @@ func (a *App) previewModels(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) putModels(w http.ResponseWriter, r *http.Request) {
 	var in modelSettingsRequest
-	if decode(w, r, &in) != nil || !in.Confirm {
-		problem(w, 400, "Confirm model configuration")
+	if decode(w, r, &in) != nil {
+		problem(w, 400, "Invalid model configuration request")
 		return
 	}
 	a.mu.Lock()
@@ -139,6 +153,84 @@ func (a *App) putModels(w http.ResponseWriter, r *http.Request) {
 	doc, e := decodeModelTextForConfig(b, a.cfg)
 	if e != nil {
 		problem(w, 500, "Model file unavailable")
+		return
+	}
+	if doc.Role != nil {
+		if in.Models == nil || in.Tiers != nil {
+			problem(w, 400, "Invalid model configuration request")
+			return
+		}
+		if err := validateRoleSettings(*in.Models); err != nil {
+			problem(w, 400, err.Error())
+			return
+		}
+		if roleSettingsFromConfig(doc.Role) == *in.Models {
+			respond(w, map[string]any{"revision": rev, "converted": false, "changes": []modelChange{}, "overrides": doc.Overrides})
+			return
+		}
+		rc := *doc.Role
+		applyRoleModels(&rc, *in.Models)
+		filterRoleBypass(&rc)
+		next, _, err := resolveRoleConfig(&rc, a.cfg, true)
+		if err != nil {
+			problem(w, 400, "Invalid model configuration or unapproved connection")
+			return
+		}
+		encoded, err := encodeRoleConfig(&rc)
+		if err != nil || validateModelText(encoded, a.cfg) != nil {
+			problem(w, 400, "Invalid model configuration or unapproved connection")
+			return
+		}
+		if err = atomicFile(a.cfg.Models, encoded); err != nil {
+			problem(w, 500, "Model file could not be replaced")
+			return
+		}
+		_, newRev, err := a.currentModels()
+		if err != nil {
+			problem(w, 500, "New file written; refresh to confirm revision")
+			return
+		}
+		a.event("", "models", "Operator activated model revision "+newRev)
+		nextDoc := &modelDocument{Models: next, Role: &rc, Overrides: roleOverrides(&rc)}
+		respond(w, map[string]any{"revision": newRev, "converted": false,
+			"changes": compareModels(doc.Models, next), "overrides": nextDoc.Overrides})
+		return
+	}
+	if in.Tiers == nil {
+		if !in.Confirm {
+			problem(w, 400, "Confirm model configuration migration")
+			return
+		}
+		preview, rc, _, e := prepareRoleMigration(doc, a.cfg, in.Models)
+		if e != nil {
+			problem(w, 400, "Invalid model configuration or unapproved connection")
+			return
+		}
+		if !preview.Convertible {
+			problem(w, 409, preview.Reason)
+			return
+		}
+		encoded, e := encodeRoleConfig(rc)
+		if e != nil || validateModelText(encoded, a.cfg) != nil {
+			problem(w, 400, "Invalid model configuration or unapproved connection")
+			return
+		}
+		if e = atomicFile(a.cfg.Models, encoded); e != nil {
+			problem(w, 500, "Model file could not be replaced")
+			return
+		}
+		_, newRev, e := a.currentModels()
+		if e != nil {
+			problem(w, 500, "New file written; refresh to confirm revision")
+			return
+		}
+		a.event("", "models", "Operator activated model revision "+newRev)
+		respond(w, map[string]any{"revision": newRev, "converted": true,
+			"changes": preview.Changes, "overrides": preview.Overrides})
+		return
+	}
+	if !in.Confirm {
+		problem(w, 400, "Confirm model configuration")
 		return
 	}
 	preview, tc, _, e := prepareTierUpdate(b, doc, tierSelection{Connection: in.Connection, Tiers: in.Tiers}, a.cfg)
@@ -175,6 +267,7 @@ func (a *App) testModelConnection(w http.ResponseWriter, r *http.Request) {
 		Revision   string                 `json:"revision"`
 		Confirm    bool                   `json:"confirm"`
 		Tiers      map[string]tierSetting `json:"tiers"`
+		Models     *roleSettings          `json:"models,omitempty"`
 	}
 	if decode(w, r, &in) != nil {
 		problem(w, 400, "Select an approved connection")
@@ -183,6 +276,7 @@ func (a *App) testModelConnection(w http.ResponseWriter, r *http.Request) {
 	type connectionCheck struct {
 		connection string
 		tiers      []string
+		roles      []string
 	}
 	var checks []connectionCheck
 	index := map[string]int{}
@@ -200,7 +294,22 @@ func (a *App) testModelConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		checks = append(checks, connectionCheck{connection: connection, tiers: tiers})
 	}
-	if in.Tiers != nil {
+	addRole := func(connection, role string) {
+		if at, ok := index[connection]; ok {
+			checks[at].roles = append(checks[at].roles, role)
+			return
+		}
+		index[connection] = len(checks)
+		checks = append(checks, connectionCheck{connection: connection, roles: []string{role}})
+	}
+	if in.Models != nil {
+		if err := validateRoleSettings(*in.Models); err != nil {
+			problem(w, 400, "Select an approved connection for Writing model and Analysis & review model")
+			return
+		}
+		addRole(in.Models.Writing.Connection, "Writing model")
+		addRole(in.Models.AnalysisReview.Connection, "Analysis & review model")
+	} else if in.Tiers != nil {
 		for _, name := range tierNames {
 			t, ok := in.Tiers[name]
 			if !ok {
@@ -225,6 +334,9 @@ func (a *App) testModelConnection(w http.ResponseWriter, r *http.Request) {
 		add(in.Connection, "")
 	}
 	labelFor := func(check connectionCheck) string {
+		if len(check.roles) > 0 {
+			return " for " + strings.Join(check.roles, " and ")
+		}
 		if len(check.tiers) == 0 {
 			return ""
 		}
@@ -276,16 +388,34 @@ func (a *App) testModelConnection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if in.Tiers != nil {
+	if in.Tiers != nil || in.Models != nil {
 		doc, err := decodeModelTextForConfig(b, a.cfg)
 		if err != nil {
 			problem(w, 500, "Model file unavailable")
 			return
 		}
-		preview, _, _, err := prepareTierUpdate(b, doc, tierSelection{Connection: in.Connection, Tiers: in.Tiers}, a.cfg)
-		if err != nil || !preview.Convertible {
-			problem(w, 400, "Model configuration or connection is invalid")
-			return
+		if in.Models != nil {
+			if doc.Role != nil {
+				rc := *doc.Role
+				applyRoleModels(&rc, *in.Models)
+				filterRoleBypass(&rc)
+				if _, _, err = resolveRoleConfig(&rc, a.cfg, true); err != nil {
+					problem(w, 400, "Model configuration or connection is invalid")
+					return
+				}
+			} else {
+				preview, _, _, err := prepareRoleMigration(doc, a.cfg, in.Models)
+				if err != nil || !preview.Convertible {
+					problem(w, 400, "Model configuration or connection is invalid")
+					return
+				}
+			}
+		} else {
+			preview, _, _, err := prepareTierUpdate(b, doc, tierSelection{Connection: in.Connection, Tiers: in.Tiers}, a.cfg)
+			if err != nil || !preview.Convertible {
+				problem(w, 400, "Model configuration or connection is invalid")
+				return
+			}
 		}
 	}
 	connections := make([]string, 0, len(checks))
@@ -309,12 +439,9 @@ type writingPreferencesResponse struct {
 	Message     string            `json:"message,omitempty"`
 }
 
-func preferencesResponse(m *Models, rev string, legacy bool, message string) writingPreferencesResponse {
-	resp := writingPreferencesResponse{Revision: rev, Format: "tiers", Writable: !legacy,
+func preferencesResponse(m *Models, rev, format string, message string) writingPreferencesResponse {
+	resp := writingPreferencesResponse{Revision: rev, Format: format, Writable: format != "legacy",
 		Preferences: map[string]string{}, Inherited: map[string]string{}, Message: message}
-	if legacy {
-		resp.Format = "legacy"
-	}
 	for _, format := range preferenceFormats {
 		key := preferenceDocKey(format)
 		resp.Preferences[format] = m.Documents[key].Prompt
@@ -340,7 +467,7 @@ func (a *App) getModelPreferences(w http.ResponseWriter, r *http.Request) {
 		problem(w, 500, "Model file unavailable")
 		return
 	}
-	respond(w, preferencesResponse(doc.Models, rev, doc.Legacy, ""))
+	respond(w, preferencesResponse(doc.Models, rev, doc.format(), ""))
 }
 
 func (a *App) putModelPreferences(w http.ResponseWriter, r *http.Request) {
@@ -383,21 +510,32 @@ func (a *App) putModelPreferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if doc.Legacy {
-		problem(w, 409, "Preview and save model settings conversion before writing preferences")
+		problem(w, 409, "Convert model settings before editing writing preferences")
 		return
 	}
-	tc, e := decodeTierConfig(b)
-	if e != nil {
-		problem(w, 500, "Model file unavailable")
-		return
-	}
-	if tc.Documents == nil {
-		tc.Documents = map[string]TierDocument{}
+	var docs map[string]TierDocument
+	var tc *TierConfig
+	var encoded []byte
+	if doc.Role != nil {
+		if doc.Role.Documents == nil {
+			doc.Role.Documents = map[string]TierDocument{}
+		}
+		docs = doc.Role.Documents
+	} else {
+		tc, e = decodeTierConfig(b)
+		if e != nil {
+			problem(w, 500, "Model file unavailable")
+			return
+		}
+		if tc.Documents == nil {
+			tc.Documents = map[string]TierDocument{}
+		}
+		docs = tc.Documents
 	}
 	var reset []string
 	for format, value := range in.Preferences {
 		key := preferenceDocKey(format)
-		td := tc.Documents[key]
+		td := docs[key]
 		if value == nil || strings.TrimSpace(*value) == "" {
 			reset = append(reset, format)
 			td.Prompt = ""
@@ -405,12 +543,17 @@ func (a *App) putModelPreferences(w http.ResponseWriter, r *http.Request) {
 			td.Prompt = strings.TrimSpace(*value)
 		}
 		if td.MaxRewrites == nil && td.AcceptancePolicy == "" && td.Prompt == "" && td.Writer == nil && td.Reviewer == nil && len(td.WriterEscalation) == 0 {
-			delete(tc.Documents, key)
+			delete(docs, key)
 		} else {
-			tc.Documents[key] = td
+			docs[key] = td
 		}
 	}
-	encoded, e := encodeTierConfig(tc)
+	if doc.Role != nil {
+		encoded, e = encodeRoleConfig(doc.Role)
+	} else {
+		tc.Documents = docs
+		encoded, e = encodeTierConfig(tc)
+	}
 	if e != nil || validateModelText(encoded, a.cfg) != nil {
 		problem(w, 400, "Invalid writing preferences")
 		return
@@ -429,7 +572,7 @@ func (a *App) putModelPreferences(w http.ResponseWriter, r *http.Request) {
 		problem(w, 500, "Model file unavailable")
 		return
 	}
-	resp := preferencesResponse(next.Models, newRev, false, "")
+	resp := preferencesResponse(next.Models, newRev, next.format(), "")
 	sort.Strings(reset)
 	var notices []string
 	for _, format := range reset {
