@@ -172,15 +172,13 @@ func TestLibraryUploadDeclaredSize(t *testing.T) {
 			if e := m.Close(); e != nil {
 				t.Fatal(e)
 			}
-			w := localRequest(a, "POST", "/api/library", &body, m.FormDataContentType(), a.csrf)
+			w := localRequest(a, "POST", "/api/library", &body, m.FormDataContentType(), testCSRF)
 			if w.Code != 400 || !strings.Contains(w.Body.String(), tc.message.Error()) {
 				t.Fatal(w.Code, w.Body.String())
 			}
 		})
 	}
-	req := httptest.NewRequest("POST", "/api/library", strings.NewReader("synthetic"))
-	req.SetBasicAuth(a.cfg.Operator, a.password)
-	req.Header.Set("X-CSRF-Token", a.csrf)
+	req := testAuthRequest(a, httptest.NewRequest("POST", "/api/library", strings.NewReader("synthetic")), testCSRF)
 	req.ContentLength = maxPDFBytes + (128 << 10) + 1
 	w := httptest.NewRecorder()
 	a.routes().ServeHTTP(w, req)
@@ -258,7 +256,7 @@ func TestLibraryHTTPRevisionAndTrace(t *testing.T) {
 	if w := upload(fields, ""); w.Code != 403 {
 		t.Fatal(w.Code)
 	}
-	if w := upload(fields, a.csrf); w.Code != 200 {
+	if w := upload(fields, testCSRF); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	entries, e := libraryEntries(a.db, c.ID)
@@ -266,7 +264,7 @@ func TestLibraryHTTPRevisionAndTrace(t *testing.T) {
 		t.Fatal(entries, e)
 	}
 	s := entries[0]
-	if w := upload(fields, a.csrf); w.Code != 200 {
+	if w := upload(fields, testCSRF); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	entries, e = libraryEntries(a.db, c.ID)
@@ -276,16 +274,16 @@ func TestLibraryHTTPRevisionAndTrace(t *testing.T) {
 	fields["id"] = s.ID
 	fields["revision"] = "1"
 	fields["text"] = "# Boundary\n\nReplacement directive."
-	if w := upload(fields, a.csrf); w.Code != 200 {
+	if w := upload(fields, testCSRF); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if w := upload(fields, a.csrf); w.Code != 409 {
+	if w := upload(fields, testCSRF); w.Code != 409 {
 		t.Fatal("Stale revision", w.Code)
 	}
 	delete(fields, "id")
 	delete(fields, "revision")
 	fields["text"] = "# Boundary\n\nSynthetic directive."
-	if w := upload(fields, a.csrf); w.Code != 200 {
+	if w := upload(fields, testCSRF); w.Code != 200 {
 		t.Fatal("Historical duplicate upload", w.Code)
 	}
 	entries, e = libraryEntries(a.db, c.ID)
@@ -388,12 +386,12 @@ func TestLibraryImmutableRecording(t *testing.T) {
 	if e = m.Close(); e != nil {
 		t.Fatal(e)
 	}
-	if w := localRequest(a, "POST", "/api/library", &body, m.FormDataContentType(), a.csrf); w.Code == 200 {
+	if w := localRequest(a, "POST", "/api/library", &body, m.FormDataContentType(), testCSRF); w.Code == 200 {
 		t.Fatal("Verified transcript replaced")
 	}
 	s.Scope, s.Description = "disabled", "Altered provenance"
 	b, _ := json.Marshal(map[string]any{"campaign": c.ID, "source": s.librarySource})
-	if w := localRequest(a, "PUT", "/api/library", bytes.NewBuffer(b), "application/json", a.csrf); w.Code != 200 {
+	if w := localRequest(a, "PUT", "/api/library", bytes.NewBuffer(b), "application/json", testCSRF); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	current, e := libraryRevision(a.db, c.ID, s.ID, 0)
@@ -412,7 +410,7 @@ func TestLibraryCatalogControl(t *testing.T) {
 	foreign := libraryTestSource(t, a, other.ID, "guide", "reference", 0, "", part("Foreign book"))
 	update := func(s librarySource) int {
 		b, _ := json.Marshal(map[string]any{"campaign": c.ID, "source": s})
-		return localRequest(a, "PUT", "/api/library", bytes.NewBuffer(b), "application/json", a.csrf).Code
+		return localRequest(a, "PUT", "/api/library", bytes.NewBuffer(b), "application/json", testCSRF).Code
 	}
 	newer.Relation, newer.Target = "supersedes", foreign.ID
 	if code := update(newer.librarySource); code == 200 {
@@ -489,7 +487,7 @@ func TestLibraryUnchangedRefreshSkipsParser(t *testing.T) {
 	if e = m.Close(); e != nil {
 		t.Fatal(e)
 	}
-	if w := localRequest(a, "POST", "/api/library", &body, m.FormDataContentType(), a.csrf); w.Code != 200 {
+	if w := localRequest(a, "POST", "/api/library", &body, m.FormDataContentType(), testCSRF); w.Code != 200 {
 		t.Fatal("Unchanged upload parsed again", w.Code, w.Body.String())
 	}
 	after, e := libraryEntries(a.db, c.ID)
@@ -555,7 +553,7 @@ func TestLibraryRediscoveryPolicy(t *testing.T) {
 	}
 	book.Role, book.Scope, book.Restricted = "adaptation", "current", "Secret"
 	b, _ := json.Marshal(map[string]any{"campaign": c.ID, "source": book.librarySource})
-	if w := localRequest(a, "PUT", "/api/library", bytes.NewBuffer(b), "application/json", a.csrf); w.Code != 200 {
+	if w := localRequest(a, "PUT", "/api/library", bytes.NewBuffer(b), "application/json", testCSRF); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	sourceFixture(t, a.cfg.Vault, base+"Sources.md", "## Rulings\n- [[Volume]]\n## Guides\n- [[Later Volume]]\n")
@@ -601,7 +599,7 @@ func TestLibraryRediscoveryPolicy(t *testing.T) {
 		}
 		s.Scope, s.Retired = "current", false
 		b, _ := json.Marshal(map[string]any{"campaign": c.ID, "source": s.librarySource})
-		if w := localRequest(a, "PUT", "/api/library", bytes.NewBuffer(b), "application/json", a.csrf); w.Code == 200 {
+		if w := localRequest(a, "PUT", "/api/library", bytes.NewBuffer(b), "application/json", testCSRF); w.Code == 200 {
 			t.Fatal("Retired assignment edited")
 		}
 		path := "/api/library/file?campaign=" + c.ID + "&id=" + s.ID + "&revision=1"
@@ -752,7 +750,7 @@ func TestLibrarySessionZero(t *testing.T) {
 	if original.Role != "history" || original.Scope != "previous" || original.Parts != 1 || row(aggregate) != original || len(entries()) != 3 {
 		t.Fatal("session zero missing, misclassified, or duplicated on reimport")
 	}
-	if w := localRequest(a, "GET", "/api/library?campaign="+c.ID+"&q=Lantern", nil, "", a.csrf); w.Code != 200 || !strings.Contains(w.Body.String(), "Lantern gate opened.") || !strings.Contains(w.Body.String(), "Lantern later.") || strings.Contains(w.Body.String(), "Lantern setup") {
+	if w := localRequest(a, "GET", "/api/library?campaign="+c.ID+"&q=Lantern", nil, "", testCSRF); w.Code != 200 || !strings.Contains(w.Body.String(), "Lantern gate opened.") || !strings.Contains(w.Body.String(), "Lantern later.") || strings.Contains(w.Body.String(), "Lantern setup") {
 		t.Fatal("wrong catalog search", w.Code, w.Body.String())
 	}
 	research(0)
@@ -762,7 +760,7 @@ func TestLibrarySessionZero(t *testing.T) {
 		s := row(aggregate)
 		s.Scope = scope
 		body, _ := json.Marshal(map[string]any{"campaign": c.ID, "source": s})
-		if w := localRequest(a, "PUT", "/api/library", bytes.NewReader(body), "application/json", a.csrf); w.Code != 200 {
+		if w := localRequest(a, "PUT", "/api/library", bytes.NewReader(body), "application/json", testCSRF); w.Code != 200 {
 			t.Fatal(w.Code, w.Body.String())
 		}
 		research(1)
@@ -995,7 +993,7 @@ func TestLibraryRememberVerifiedHistory(t *testing.T) {
 	}
 	ruling.Description = "Revised GM ruling"
 	edit, _ := json.Marshal(map[string]any{"campaign": c.ID, "source": ruling.librarySource})
-	if w := localRequest(a, "PUT", "/api/library", bytes.NewReader(edit), "application/json", a.csrf); w.Code != 200 {
+	if w := localRequest(a, "PUT", "/api/library", bytes.NewReader(edit), "application/json", testCSRF); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	nd = RunData{Settings: c.settings()}

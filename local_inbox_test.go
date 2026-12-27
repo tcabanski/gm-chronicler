@@ -96,7 +96,7 @@ func localInboxApp(t *testing.T, allowed ...string) (*App, string) {
 func localInboxClient(t *testing.T, a *App, srv *httptest.Server) *SchedulerClient {
 	t.Helper()
 	a.cfg.SchedulerURL = srv.URL + "/api/v1"
-	a.cfg.SchedulerTokenFile = a.cfg.PasswordFile
+	a.cfg.SchedulerTokenFile = a.cfg.DiscordClientSecretFile
 	a.cfg.FirstManagedDate = "2026-01-01"
 	sc, err := NewSchedulerClient(a.cfg.SchedulerURL, "synthetic", false)
 	if err != nil {

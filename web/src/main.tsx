@@ -1,7 +1,7 @@
-import {StrictMode, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react'
+import {StrictMode, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react'
 import {createRoot} from 'react-dom/client'
 import {QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {actionId, json, label, localTime, request, stamp, type Action, type Campaign, type Document, type Finding, type Highest, type LinkedSession, type Models, type NextPreview, type Run, type Snapshot} from './api'
+import {AuthError, actionId, json, label, localTime, onUnauthorized, request, stamp, type Action, type Campaign, type Document, type Finding, type Highest, type LinkedSession, type Models, type NextPreview, type Run, type Snapshot} from './api'
 import {ModelForm, modelForm} from './model-form'
 import {CampaignDirectory, Targets, useCampaigns} from './campaigns'
 import {ResearchTrace, SourceLibrary} from './library'
@@ -68,8 +68,29 @@ function Activity({snapshot, open}: {snapshot: Snapshot; open: (id: string) => v
 
 type View = 'morning' | 'sessions' | 'attention' | 'activity' | 'campaigns' | 'library' | 'import' | 'models' | 'settings' | 'workbench'
 const navigation: {id: View; name: string}[] = [{id:'morning',name:'Morning report'},{id:'sessions',name:'Sessions'},{id:'attention',name:'Attention'},{id:'activity',name:'Activity'},{id:'campaigns',name:'Campaigns'},{id:'library',name:'Source library'},{id:'import',name:'Import recording'},{id:'models',name:'Models'},{id:'settings',name:'Settings'}]
+const authMessages: Record<string,string> = {
+  denied: 'Discord sign-in was denied because this account is not on the list. Ask a superadmin to add you, then try again.',
+  cancelled: 'Discord sign-in was cancelled. Choose Sign in with Discord to try again.',
+  failed: 'Discord sign-in failed. Choose Sign in with Discord to try again. If it keeps failing, ask a superadmin to check the sign-in setup.',
+}
+
+function PublicShell({children}: {children: ReactNode}) {
+  return <div className="auth-shell"><main id="main" className="auth-page" tabIndex={-1}>{children}</main></div>
+}
+
+function SignedOut() {
+  const auth = (new URLSearchParams(window.location.search).get('auth') ?? '').toLowerCase()
+  const message = Object.hasOwn(authMessages, auth) ? authMessages[auth] : undefined
+  return <PublicShell><section className="auth-panel" aria-labelledby="auth-title">
+    <p className="eyebrow">Campaign operations</p>
+    <h1 id="auth-title">GM Chronicler</h1>
+    <p className="muted">Sign in with a Discord account listed as a Chronicler superadmin.</p>
+    {message && <p className="notice" role="alert">{message}</p>}
+    <a className="button primary auth-signin" href="/auth/login">Sign in with Discord</a>
+  </section></PublicShell>
+}
+
 function App() {
-  const query = useQuery({queryKey: snapshotKey, queryFn: () => request<Snapshot>('/snapshot')})
   const qc = useQueryClient()
   const [view, setView] = useState<View>('morning')
   const [runId, setRunId] = useState('')
@@ -77,19 +98,39 @@ function App() {
   const [connection, setConnection] = useState<'connecting'|'live'|'stale'>('connecting')
   const [dirty, setDirty] = useState(false)
   const [libraryBusy, setLibraryBusy] = useState(false)
+  const [signedOut, setSignedOut] = useState(false)
+  const [logoutBusy, setLogoutBusy] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
   const heading = useRef<HTMLElement>(null)
+  const query = useQuery({queryKey: snapshotKey, queryFn: () => request<Snapshot>('/snapshot'), enabled: !signedOut})
+  const authError = query.error instanceof AuthError
+  const authenticated = !!query.data && !signedOut && !authError
+  const loseAuth = useCallback(() => {
+    setSignedOut(true); setDirty(false); setLogoutError(''); setConnection('stale')
+    void qc.cancelQueries(); qc.clear()
+  }, [qc])
+  useEffect(() => onUnauthorized(loseAuth), [loseAuth])
+  useEffect(() => { if (authError) loseAuth() }, [authError, loseAuth])
   useEffect(() => {
+    if (!authenticated) return
     const sequence = qc.getQueryData<Snapshot>(snapshotKey)?.sequence ?? 0
     const stream = new EventSource(`/api/events?after=${sequence}`)
-    const refresh = () => {setConnection('connecting'); void qc.fetchQuery({queryKey:snapshotKey,queryFn:()=> request<Snapshot>('/snapshot'),staleTime:0}).then(()=>{if(stream.readyState===EventSource.OPEN)setConnection('live')},()=>setConnection('stale')); void qc.invalidateQueries({queryKey: modelsKey})}
-    stream.onopen = refresh
+    let reconnecting = false
+    const refetch = () => qc.fetchQuery({queryKey:snapshotKey,queryFn:()=> request<Snapshot>('/snapshot'),staleTime:0}).then(()=>{if(stream.readyState===EventSource.OPEN)setConnection('live')},error=>{if(!(error instanceof AuthError))setConnection('stale')})
+    const refresh = () => {setConnection('connecting'); void refetch(); void qc.invalidateQueries({queryKey: modelsKey})}
+    stream.onopen = () => {reconnecting = false; refresh()}
     stream.onmessage = refresh
     stream.addEventListener('update', refresh)
     stream.addEventListener('snapshot', refresh)
     stream.addEventListener('event', refresh)
-    stream.onerror = () => setConnection('stale')
+    stream.onerror = () => {
+      setConnection('stale')
+      if (reconnecting) return
+      reconnecting = true
+      void refetch()
+    }
     return () => stream.close()
-  }, [qc])
+  }, [qc, authenticated])
   useEffect(() => {
     if (!dirty) return
     const warn = (event: BeforeUnloadEvent) => {event.preventDefault(); event.returnValue = ''}
@@ -109,15 +150,30 @@ function App() {
   const next = issues[0] ?? runs.find(actionable)
   const scan = useMutation({mutationFn: () => request('/scan', json('POST', snapshot!.csrf, {})), onSuccess: () => qc.invalidateQueries({queryKey:snapshotKey})})
   const stale = query.isError || connection !== 'live'
+  const signOut = async () => {
+    if (dirty && !window.confirm('Discard unsaved changes and sign out?')) return
+    setLogoutBusy(true); setLogoutError('')
+    try {
+      await request('/logout', {method:'POST', headers:{'X-CSRF-Token': snapshot?.csrf ?? ''}})
+      if (window.location.search) window.history.replaceState(null, '', window.location.pathname)
+      loseAuth()
+    } catch (error) {
+      if (!(error instanceof AuthError)) setLogoutError(error instanceof Error ? error.message : 'Sign out failed.')
+    } finally { setLogoutBusy(false) }
+  }
+  if (signedOut || authError) return <SignedOut/>
+  if (!snapshot) return query.isError
+    ? <PublicShell><section className="auth-panel"><p className="eyebrow">Session ledger</p><h1>Could not read ledger</h1><ErrorNotice error={query.error}/><button onClick={() => void query.refetch()}>Try again</button></section></PublicShell>
+    : <PublicShell><section className="auth-panel"><p role="status">Opening ledger…</p></section></PublicShell>
   return <><a className="skip" href="#main">Skip to content</a><div className="shell">
     <aside><div className="masthead"><p className="eyebrow">Campaign operations</p><div className="brand">GM Chronicler</div><p className="muted">The session ledger</p></div>
       <nav aria-label="Main navigation">{navigation.map(n => <button key={n.id} disabled={libraryBusy} className={view === n.id ? 'active' : ''} aria-current={view === n.id ? 'page' : undefined} onClick={() => navigate(n.id)}>{n.name}{n.id === 'attention' && issues.length > 0 && <span className="count">{issues.length}</span>}</button>)}</nav>
       <div className="sidebar-foot"><span className="eyebrow">Publication policy</span><p>Private imports never publish. Standalone campaigns release manually; managed scans follow Scheduler policy.</p></div>
     </aside>
     <main id="main" ref={heading} tabIndex={-1}>
-      <div className="topline"><span className="eyebrow">Ledger / {view === 'workbench' ? 'Session workbench' : view === 'import' ? 'Manual intake' : navigation.find(n => n.id === view)?.name}</span><span role="status" className="connection">{query.isError || connection === 'stale' ? 'Updates interrupted' : connection === 'live' ? 'Live updates' : 'Connecting…'}</span></div>
+      <div className="topline"><span className="eyebrow">Ledger / {view === 'workbench' ? 'Session workbench' : view === 'import' ? 'Manual intake' : navigation.find(n => n.id === view)?.name}</span><div className="topline-actions"><span role="status" className="connection">{query.isError || connection === 'stale' ? 'Updates interrupted' : connection === 'live' ? 'Live updates' : 'Connecting…'}</span><button className="signout" disabled={logoutBusy} onClick={() => void signOut()}>{logoutBusy ? 'Signing out…' : 'Sign out'}</button></div></div>
       {(query.isError || connection === 'stale') && <div className="notice" role="alert">Live information may be out of date. Your edits are kept. <button onClick={() => void query.refetch()} disabled={query.isFetching}>Refresh ledger</button></div>}
-      {!snapshot ? <><Heading eyebrow="Session ledger" title={query.isError ? 'Could not read ledger' : 'Opening ledger…'}/><ErrorNotice error={query.error}/>{query.isError && <button onClick={() => void query.refetch()}>Try again</button>}</> : <>
+      {logoutError && <div className="notice" role="alert">{logoutError} You are still signed in. Try signing out again when connected.</div>}
         {view === 'morning' && <><Heading eyebrow={new Date().toLocaleDateString(undefined,{weekday:'long',year:'numeric',month:'long',day:'numeric'})} title="Morning report">Review the latest sessions before anything leaves the ledger.</Heading>
           <div className="morning-grid"><section className="lead"><p className="eyebrow">Next action</p>{next ? <><h2>{next.campaign} · session {next.number}</h2><p className="muted">{next.date} · {label(next.status)}{next.reason && ` — ${next.reason}`}</p><button className="primary" onClick={() => open(next.id)}>Open session workbench →</button></> : <><h2>Ledger is clear</h2><p className="muted">No session needs a decision right now. {snapshot.scanConfigured === false ? 'Open Campaigns to set up or import a standalone session. Scheduler and automatic scans are optional.' : 'Scan linked recordings or upload a recording from Campaigns.'}</p>{snapshot.scanConfigured === false ? <button className="primary" onClick={() => navigate('campaigns')}>Open campaigns →</button> : <button className="primary" disabled={scan.isPending || snapshot.scanning || stale} onClick={() => scan.mutate()}>{(scan.isPending || snapshot.scanning) ? 'Scanning…' : 'Scan for recordings'}</button>}</>}</section>
           <div className="summary"><div><span className="eyebrow">Sessions</span><strong>{runs.length}</strong><button className="text-button" onClick={() => navigate('sessions')}>View ledger →</button></div><div><span className="eyebrow">Need attention</span><strong>{issues.length}</strong><button className="text-button" onClick={() => navigate('attention')}>Review queue →</button></div><div><span className="eyebrow">Next scan</span><strong className="scan-date">{nextScan(snapshot)}</strong>{snapshot.scanConfigured === false ? <span className="muted">Scheduler and Drive optional</span> : <button disabled={scan.isPending || snapshot.scanning || stale} className="text-button" onClick={() => scan.mutate()}>{(scan.isPending || snapshot.scanning) ? 'Scanning…' : 'Scan now →'}</button>}</div></div></div><ErrorNotice error={scan.error}/>
@@ -132,7 +188,6 @@ function App() {
         {view === 'settings' && <><Heading eyebrow="Installation" title="Settings">Read-only installation status. Change installation settings on the server; model settings are edited in Models.</Heading><section className="panel"><h2>Installed configuration</h2><dl className="settings-grid"><div><dt>Nightly automation</dt><dd>{snapshot.scanConfigured === false ? 'Scan not configured (optional)' : snapshot.automation === undefined ? 'Not reported' : snapshot.automation ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Test mode</dt><dd>{snapshot.testMode === undefined ? 'Not reported' : snapshot.testMode ? 'Enabled — no external publication' : 'Disabled'}</dd></div><div><dt>Next scan</dt><dd>{nextScan(snapshot)}</dd></div><div><dt>Config location</dt><dd><code>/config/config.toml</code> <span className="muted">(default; active path not reported)</span></dd></div></dl></section></>}
         {view === 'library' && <SourceLibrary csrf={snapshot.csrf} stale={stale} setDirty={setDirty} setNavigationBusy={setLibraryBusy}/>}
       {view === 'workbench' && (() => {const run = runs.find(r => r.id === runId); return run ? <Workbench key={run.id} run={run} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty}/> : <><Heading eyebrow="Workbench" title="Session not found"/><button onClick={() => navigate('sessions')}>Return to sessions</button></>})()}
-      </>}
     </main></div></>
 }
 

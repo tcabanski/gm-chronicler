@@ -631,7 +631,7 @@ func combineAnalysis(batches []analysisBatch, cues []SourceCue) (analysisResult,
 
 // Screen every private response before parsing or retaining any derived state.
 func (a *App) analysisSafe(m *Models, text string) bool {
-	if escapedSecret(text, a.password) {
+	if escapedSecret(text, a.clientSecret) {
 		return false
 	}
 	for _, route := range m.Routes() {

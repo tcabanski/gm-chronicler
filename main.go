@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"embed"
 	"encoding/hex"
@@ -16,7 +15,6 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,32 +34,34 @@ import (
 var assets embed.FS
 
 type Config struct {
-	Listen             string            `toml:"listen"`
-	State              string            `toml:"state"`
-	Vault              string            `toml:"vault"`
-	Models             string            `toml:"models"`
-	Operator           string            `toml:"operator"`
-	PasswordFile       string            `toml:"password_file"`
-	Timezone           string            `toml:"timezone"`
-	Nightly            string            `toml:"nightly"`
-	Automation         bool              `toml:"automation"`
-	AutoPublish        bool              `toml:"auto_publish"`
-	AutoCampaigns      []string          `toml:"auto_campaigns"`
-	FirstManagedDate   string            `toml:"first_managed_date"`
-	TestMode           bool              `toml:"test_mode"`
-	SchedulerURL       string            `toml:"scheduler_url"`
-	SchedulerTokenFile string            `toml:"scheduler_token_file"`
-	DiscordTokenFile   string            `toml:"discord_token_file"`
-	DriveFolder        string            `toml:"drive_folder"`
-	DriveClientFile    string            `toml:"drive_client_file"`
-	DriveTokenFile     string            `toml:"drive_token_file"`
-	LocalInbox         string            `toml:"local_inbox"`
-	LocalCampaigns     []string          `toml:"local_campaigns"`
-	TrashAfterDelivery bool              `toml:"trash_after_delivery"`
-	FoundryURL         string            `toml:"foundry_url"`
-	FoundryTimezone    string            `toml:"foundry_timezone"`
-	ModelEndpoints     []string          `toml:"model_endpoints"`
-	ModelCredentials   map[string]string `toml:"model_credentials"`
+	Listen                  string            `toml:"listen"`
+	State                   string            `toml:"state"`
+	Vault                   string            `toml:"vault"`
+	Models                  string            `toml:"models"`
+	AppOrigin               string            `toml:"app_origin"`
+	DiscordClientID         string            `toml:"discord_client_id"`
+	DiscordClientSecretFile string            `toml:"discord_client_secret_file"`
+	AdminsFile              string            `toml:"admins_file"`
+	Timezone                string            `toml:"timezone"`
+	Nightly                 string            `toml:"nightly"`
+	Automation              bool              `toml:"automation"`
+	AutoPublish             bool              `toml:"auto_publish"`
+	AutoCampaigns           []string          `toml:"auto_campaigns"`
+	FirstManagedDate        string            `toml:"first_managed_date"`
+	TestMode                bool              `toml:"test_mode"`
+	SchedulerURL            string            `toml:"scheduler_url"`
+	SchedulerTokenFile      string            `toml:"scheduler_token_file"`
+	DiscordTokenFile        string            `toml:"discord_token_file"`
+	DriveFolder             string            `toml:"drive_folder"`
+	DriveClientFile         string            `toml:"drive_client_file"`
+	DriveTokenFile          string            `toml:"drive_token_file"`
+	LocalInbox              string            `toml:"local_inbox"`
+	LocalCampaigns          []string          `toml:"local_campaigns"`
+	TrashAfterDelivery      bool              `toml:"trash_after_delivery"`
+	FoundryURL              string            `toml:"foundry_url"`
+	FoundryTimezone         string            `toml:"foundry_timezone"`
+	ModelEndpoints          []string          `toml:"model_endpoints"`
+	ModelCredentials        map[string]string `toml:"model_credentials"`
 }
 
 type SourceView struct {
@@ -160,8 +160,12 @@ type Action struct {
 type App struct {
 	cfg             Config
 	db              *sql.DB
-	password        string
-	csrf            string
+	clientSecret    string
+	adminIDs        map[string]struct{}
+	authMu          sync.Mutex
+	authStates      map[string]time.Time
+	sessions        map[string]authSession
+	authHTTP        *http.Client
 	loc             *time.Location
 	mu              sync.Mutex // serializes state transitions and admission, never remote calls
 	scanning        bool
@@ -246,9 +250,9 @@ func openApp(c Config) (*App, error) {
 			return nil, errors.New("automation requires first_managed_date")
 		}
 	}
-	p, e := secret(c.PasswordFile)
-	if e != nil || len(p) < 16 || c.Operator == "" {
-		return nil, errors.New("operator and password of at least 16 characters required")
+	clientSecret, adminIDs, e := loadAuthConfig(&c)
+	if e != nil {
+		return nil, e
 	}
 	if c.State == "" || c.Vault == "" || c.Models == "" {
 		return nil, errors.New("state, vault and models paths required")
@@ -300,7 +304,7 @@ func openApp(c Config) (*App, error) {
 		db.Close()
 		return nil, e
 	}
-	a := &App{cfg: c, db: db, password: p, csrf: randomID(), loc: loc, active: map[string]bool{}, lock: lock}
+	a := &App{cfg: c, db: db, clientSecret: clientSecret, adminIDs: adminIDs, authStates: map[string]time.Time{}, sessions: map[string]authSession{}, authHTTP: newAuthHTTPClient(), loc: loc, active: map[string]bool{}, lock: lock}
 	if _, _, e = a.currentModels(); e != nil {
 		db.Close()
 		return nil, e
@@ -484,43 +488,9 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	}
 	return nil
 }
-func equal(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
-func (a *App) guard(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		u, p, ok := r.BasicAuth()
-		if !ok || !equal(u, a.cfg.Operator) || !equal(p, a.password) {
-			w.Header().Set("WWW-Authenticate", `Basic realm="GM Chronicler", charset="UTF-8"`)
-			problem(w, 401, "Operator authentication required")
-			return
-		}
-		if r.Method != "GET" && r.Method != "HEAD" {
-			origin := r.Header.Get("Origin")
-			if origin != "" {
-				o, e := url.Parse(origin)
-				scheme := "http"
-				if r.TLS != nil {
-					scheme = "https"
-				}
-				if e != nil || o.Host != r.Host || o.Scheme != scheme {
-					problem(w, 403, "Cross-origin request rejected")
-					return
-				}
-			}
-			if r.Header.Get("Sec-Fetch-Site") == "cross-site" || !equal(r.Header.Get("X-CSRF-Token"), a.csrf) {
-				problem(w, 403, "Refresh the page to revalidate the operator session")
-				return
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
-}
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/logout", a.logout)
 	mux.HandleFunc("GET /api/snapshot", a.snapshot)
 	mux.HandleFunc("GET /api/events", a.stream)
 	mux.HandleFunc("GET /api/models", a.getModels)
@@ -542,8 +512,25 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/runs/{id}/research", a.libraryRunResearch)
 	mux.HandleFunc("GET /api/runs/{id}/next-preview", a.nextPreviewHTTP)
 	sub, _ := fs.Sub(assets, "web/dist")
-	mux.Handle("GET /", http.FileServerFS(sub))
-	return a.guard(mux)
+	files := http.FileServerFS(sub)
+	guarded := a.guard(mux)
+	return securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			switch r.URL.Path {
+			case "/auth/login":
+				a.login(w, r)
+				return
+			case "/auth/callback":
+				a.callback(w, r)
+				return
+			}
+		}
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && publicAssetPath(r.URL.Path) {
+			files.ServeHTTP(w, r)
+			return
+		}
+		guarded.ServeHTTP(w, r)
+	}))
 }
 func (a *App) managedCampaignAllowed(id string) bool {
 	if a.cfg.LocalInbox == "" {
@@ -601,6 +588,11 @@ func (a *App) scanConfigured() bool {
 	return true
 }
 func (a *App) snapshot(w http.ResponseWriter, r *http.Request) {
+	session, ok := requestSession(r)
+	if !ok {
+		problem(w, 401, "Authentication required")
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	runs, e := a.runs()
@@ -626,9 +618,14 @@ func (a *App) snapshot(w http.ResponseWriter, r *http.Request) {
 		problem(w, 500, "Model revision unavailable")
 		return
 	}
-	respond(w, map[string]any{"runs": runs, "events": ev, "sequence": seq, "nextScan": a.nextScan(time.Now()).Format(time.RFC3339), "csrf": a.csrf, "modelsRevision": rev, "testMode": a.cfg.TestMode, "automation": a.cfg.Automation, "scanning": a.scanning, "scanConfigured": a.scanConfigured()})
+	respond(w, map[string]any{"runs": runs, "events": ev, "sequence": seq, "nextScan": a.nextScan(time.Now()).Format(time.RFC3339), "csrf": session.csrf, "modelsRevision": rev, "testMode": a.cfg.TestMode, "automation": a.cfg.Automation, "scanning": a.scanning, "scanConfigured": a.scanConfigured()})
 }
 func (a *App) stream(w http.ResponseWriter, r *http.Request) {
+	session, ok := requestSession(r)
+	if !ok {
+		problem(w, 401, "Authentication required")
+		return
+	}
 	if _, ok := w.(http.Flusher); !ok {
 		problem(w, 500, "Event stream unavailable")
 		return
@@ -662,6 +659,9 @@ func (a *App) stream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-t.C:
+			if !a.sessionActive(session.id) {
+				return
+			}
 		}
 	}
 }

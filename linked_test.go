@@ -36,7 +36,7 @@ func TestLinkedPrivateImport(t *testing.T) {
 	unnumbered.ID, unnumbered.Number = "unnumbered", nil
 	var unavailable, inactive atomic.Bool
 	scheduler := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != "GET" || req.Header.Get("Authorization") != "Bearer "+a.password {
+		if req.Method != "GET" || req.Header.Get("Authorization") != "Bearer "+a.clientSecret {
 			t.Error("unexpected scheduler access", req.Method, req.URL.Path)
 			w.WriteHeader(403)
 			return
@@ -70,7 +70,7 @@ func TestLinkedPrivateImport(t *testing.T) {
 		}
 	}))
 	defer scheduler.Close()
-	a.cfg.SchedulerURL, a.cfg.SchedulerTokenFile = scheduler.URL, a.cfg.PasswordFile
+	a.cfg.SchedulerURL, a.cfg.SchedulerTokenFile = scheduler.URL, a.cfg.DiscordClientSecretFile
 	ctxPath := filepath.Join(a.cfg.Vault, "RPG", "Campaigns", settings.ObsidianFolder)
 	if err := os.MkdirAll(ctxPath, 0700); err != nil {
 		t.Fatal(err)

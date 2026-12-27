@@ -143,7 +143,7 @@ func readerRevisionUpload(t *testing.T, a *App, campaign string, source libraryE
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return localRequest(a, "POST", "/api/library", &body, m.FormDataContentType(), a.csrf).Code
+	return localRequest(a, "POST", "/api/library", &body, m.FormDataContentType(), testCSRF).Code
 }
 
 func TestLibraryReaderRevisionScopedTranscript(t *testing.T) {

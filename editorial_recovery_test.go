@@ -475,7 +475,7 @@ func TestEditorialRejectedRetention(t *testing.T) {
 	name := "review-rejected-synthetic.txt"
 	path := filepath.Join(a.cfg.State, name)
 	large := strings.Repeat("x", 65<<10)
-	for _, secret := range []string{`synthetic\u002dsecret`, a.password} {
+	for _, secret := range []string{`synthetic\u002dsecret`, a.clientSecret} {
 		a.retainRejected(r, m, "review", name, large+secret)
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatal("secret beyond retention limit was not screened", err)

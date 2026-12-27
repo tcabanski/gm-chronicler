@@ -22,11 +22,7 @@ func standalonePublicationFixture(t *testing.T, foundryURL string) (*App, Run) {
 	if err := os.Mkdir(vault, 0700); err != nil {
 		t.Fatal(err)
 	}
-	pw := filepath.Join(dir, "password")
-	if err := os.WriteFile(pw, []byte("synthetic-password-only"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	a, err := openApp(Config{State: filepath.Join(dir, "state"), Vault: vault, Models: "models.example.toml", Operator: "operator", PasswordFile: pw, ModelEndpoints: []string{"https://example.invalid/v1/chat/completions"}, ModelCredentials: map[string]string{"/run/secrets/model_api_key": "https://example.invalid/v1/chat/completions"}, FoundryURL: foundryURL, FoundryTimezone: "UTC"})
+	a, err := openApp(testAuthConfig(t, dir, Config{State: filepath.Join(dir, "state"), Vault: vault, Models: "models.example.toml", ModelEndpoints: []string{"https://example.invalid/v1/chat/completions"}, ModelCredentials: map[string]string{"/run/secrets/model_api_key": "https://example.invalid/v1/chat/completions"}, FoundryURL: foundryURL, FoundryTimezone: "UTC"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,10 +78,8 @@ func standalonePublicationFixture(t *testing.T, foundryURL string) (*App, Run) {
 
 func standalonePublicationRequest(t *testing.T, a *App, path, contentType string, body io.Reader, result any) {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, path, body)
-	req.SetBasicAuth("operator", "synthetic-password-only")
+	req := testAuthRequest(a, httptest.NewRequest(http.MethodPost, path, body), testCSRF)
 	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("X-CSRF-Token", a.csrf)
 	w := httptest.NewRecorder()
 	a.routes().ServeHTTP(w, req)
 	if w.Code < 200 || w.Code >= 300 {

@@ -14,9 +14,28 @@ export type NextField = {action: string; current: string; proposed: string}
 export type NextPreview = {state: string; message?: string; number?: number; startsAt?: string; title: NextField; teaser: NextField; token: string}
 export type Action = {action: string; version: number; actionId: string; kind?: string; revision?: number; text?: string; reason?: string; mapping?: Record<string,string>; nextToken?: string}
 
+export class AuthError extends Error {
+  constructor(message = 'Sign in required.') {
+    super(message)
+    this.name = 'AuthError'
+  }
+}
+
+const unauthorizedListeners = new Set<() => void>()
+
+export function onUnauthorized(listener: () => void) {
+  unauthorizedListeners.add(listener)
+  return () => { unauthorizedListeners.delete(listener) }
+}
+
 export async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {cache: 'no-store', credentials: 'same-origin', ...options})
   const payload = await response.json().catch(() => null)
+  if (response.status === 401) {
+    const error = new AuthError(payload?.error || 'Sign in required.')
+    for (const listener of unauthorizedListeners) listener()
+    throw error
+  }
   if (!response.ok) throw new Error(payload?.error || `Request failed (${response.status}).`)
   return payload as T
 }

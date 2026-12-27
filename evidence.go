@@ -79,7 +79,7 @@ func (a *App) retainEvidence(r Run, m *Models, start, end int, content string) {
 }
 
 func (a *App) retainRejected(r Run, m *Models, role, name, content string) {
-	if escapedSecret(content, a.password) {
+	if escapedSecret(content, a.clientSecret) {
 		return
 	}
 	for _, route := range m.Routes() {

@@ -19,11 +19,7 @@ func privateTestApp(t *testing.T) *App {
 	if e := os.Mkdir(vault, 0700); e != nil {
 		t.Fatal(e)
 	}
-	pw := filepath.Join(dir, "password")
-	if e := os.WriteFile(pw, []byte("synthetic-password-only"), 0600); e != nil {
-		t.Fatal(e)
-	}
-	a, e := openApp(Config{State: filepath.Join(dir, "state"), Vault: vault, Models: "models.example.toml", Operator: "operator", PasswordFile: pw, TestMode: true, ModelEndpoints: []string{"https://example.invalid/v1/chat/completions"}, ModelCredentials: map[string]string{"/run/secrets/model_api_key": "https://example.invalid/v1/chat/completions"}})
+	a, e := openApp(testAuthConfig(t, dir, Config{State: filepath.Join(dir, "state"), Vault: vault, Models: "models.example.toml", TestMode: true, ModelEndpoints: []string{"https://example.invalid/v1/chat/completions"}, ModelCredentials: map[string]string{"/run/secrets/model_api_key": "https://example.invalid/v1/chat/completions"}}))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -36,10 +32,8 @@ func TestPrivateImportAndDecisions(t *testing.T) {
 	var e error
 	handler := a.routes()
 	call := func(method, path string, b []byte, ct, csrf string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path, bytes.NewReader(b))
-		req.SetBasicAuth("operator", "synthetic-password-only")
+		req := testAuthRequest(a, httptest.NewRequest(method, path, bytes.NewReader(b)), csrf)
 		req.Header.Set("Content-Type", ct)
-		req.Header.Set("X-CSRF-Token", csrf)
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		return w
@@ -60,7 +54,7 @@ func TestPrivateImportAndDecisions(t *testing.T) {
 	}
 	_, _ = f.Write([]byte("1\n00:00:00,000 --> 00:00:03,000\nSpeaker: A synthetic turn.\n"))
 	m.Close()
-	w := call("POST", "/api/import", b.Bytes(), m.FormDataContentType(), a.csrf)
+	w := call("POST", "/api/import", b.Bytes(), m.FormDataContentType(), testCSRF)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -74,17 +68,17 @@ func TestPrivateImportAndDecisions(t *testing.T) {
 	in := Action{Action: "map", Version: r.Version, ActionID: "synthetic-action-1", Mapping: map[string]string{"Speaker": "1"}}
 	raw, _ := json.Marshal(in)
 	path := "/api/runs/" + r.ID + "/action"
-	w = call("POST", path, raw, "application/json", a.csrf)
+	w = call("POST", path, raw, "application/json", testCSRF)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	w = call("POST", path, raw, "application/json", a.csrf)
+	w = call("POST", path, raw, "application/json", testCSRF)
 	if w.Code != 200 {
 		t.Fatal("idempotent replay", w.Code)
 	}
 	in.ActionID = "synthetic-action-2"
 	raw, _ = json.Marshal(in)
-	w = call("POST", path, raw, "application/json", a.csrf)
+	w = call("POST", path, raw, "application/json", testCSRF)
 	if w.Code != 409 {
 		t.Fatal("stale decision", w.Code)
 	}
@@ -101,14 +95,14 @@ func TestPrivateImportAndDecisions(t *testing.T) {
 	}
 	in = Action{Action: "approve", Version: r.Version, ActionID: "synthetic-approve"}
 	raw, _ = json.Marshal(in)
-	w = call("POST", path, raw, "application/json", a.csrf)
+	w = call("POST", path, raw, "application/json", testCSRF)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	r, _ = a.load(r.ID)
 	in = Action{Action: "release", Version: r.Version, ActionID: "synthetic-release"}
 	raw, _ = json.Marshal(in)
-	w = call("POST", path, raw, "application/json", a.csrf)
+	w = call("POST", path, raw, "application/json", testCSRF)
 	if w.Code != 409 {
 		t.Fatal("private release accepted", w.Code)
 	}
@@ -130,7 +124,7 @@ func TestScanConfig(t *testing.T) {
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &snapshot) != nil || snapshot.ScanConfigured == nil || *snapshot.ScanConfigured != want {
 			t.Fatalf("scanConfigured=%t expected, got %d %s", want, w.Code, w.Body.String())
 		}
-		w = localRequest(a, "POST", "/api/scan", nil, "", a.csrf)
+		w = localRequest(a, "POST", "/api/scan", nil, "", testCSRF)
 		if !want {
 			if w.Code != 409 || !bytes.Contains(w.Body.Bytes(), []byte("Manual scan requires Scheduler")) || a.scanning {
 				t.Fatalf("unconfigured scan: %d %s", w.Code, w.Body.String())

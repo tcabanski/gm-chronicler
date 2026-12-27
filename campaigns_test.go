@@ -68,7 +68,7 @@ func localTestApp(t *testing.T) *App {
 	if err := os.Mkdir(vault, 0700); err != nil {
 		t.Fatal(err)
 	}
-	a, err := openApp(Config{State: filepath.Join(dir, "state"), Vault: vault, Models: write("models.toml", b), Operator: "operator", PasswordFile: write("password", []byte("synthetic-password-only")), ModelEndpoints: m.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": m.Writer.Endpoint}})
+	a, err := openApp(testAuthConfig(t, dir, Config{State: filepath.Join(dir, "state"), Vault: vault, Models: write("models.toml", b), ModelEndpoints: m.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": m.Writer.Endpoint}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,10 +77,8 @@ func localTestApp(t *testing.T) *App {
 }
 
 func localRequest(a *App, method, path string, body io.Reader, contentType, csrf string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, body)
-	req.SetBasicAuth(a.cfg.Operator, a.password)
+	req := testAuthRequest(a, httptest.NewRequest(method, path, body), csrf)
 	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("X-CSRF-Token", csrf)
 	w := httptest.NewRecorder()
 	a.routes().ServeHTTP(w, req)
 	return w
@@ -88,7 +86,7 @@ func localRequest(a *App, method, path string, body io.Reader, contentType, csrf
 
 func localJSON(a *App, path string, v any) *httptest.ResponseRecorder {
 	b, _ := json.Marshal(v)
-	return localRequest(a, "POST", path, bytes.NewReader(b), "application/json", a.csrf)
+	return localRequest(a, "POST", path, bytes.NewReader(b), "application/json", testCSRF)
 }
 
 func localResult[T any](t *testing.T, w *httptest.ResponseRecorder) T {
@@ -122,7 +120,7 @@ func localUpload(t *testing.T, a *App, fields map[string]string, source []byte) 
 	if err = m.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return localRequest(a, "POST", "/api/import", &b, m.FormDataContentType(), a.csrf)
+	return localRequest(a, "POST", "/api/import", &b, m.FormDataContentType(), testCSRF)
 }
 
 func sampleCampaign() Campaign {
@@ -190,7 +188,7 @@ func TestLocalCampaignCatalog(t *testing.T) {
 		json.NewEncoder(w).Encode([]SchedulerCampaign{{ID: "linked-one", Name: "Linked table"}, {ID: c.ID, Name: "Reserved namespace"}})
 	}))
 	a.cfg.SchedulerURL = s.URL
-	a.cfg.SchedulerTokenFile = a.cfg.PasswordFile // synthetic test file only
+	a.cfg.SchedulerTokenFile = a.cfg.DiscordClientSecretFile // synthetic test file only
 	if v := get(); v.Scheduler != "connected" || len(v.Linked) != 1 || v.Linked[0].ID != "linked-one" || v.Local[0] != updated {
 		t.Fatal(v)
 	}
@@ -310,7 +308,7 @@ func TestStandaloneAdmissionAndMapping(t *testing.T) {
 
 func TestStandaloneFrozenRoutes(t *testing.T) {
 	a := localTestApp(t)
-	a.cfg.DiscordTokenFile = a.cfg.PasswordFile
+	a.cfg.DiscordTokenFile = a.cfg.DiscordClientSecretFile
 	a.cfg.FoundryURL, a.cfg.FoundryTimezone = "http://127.0.0.1:1", "UTC"
 	c := sampleCampaign()
 	c.GuildID, c.NotesChannelID, c.NotesDelivery = "111", "222", true

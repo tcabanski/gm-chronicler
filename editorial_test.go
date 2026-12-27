@@ -82,11 +82,9 @@ func TestDurableEditorialWorkflow(t *testing.T) {
 	stronger.Model, stronger.ReasoningEffort = "stronger-writer", "high"
 	m.Documents = map[string]DocumentModels{"full": {AcceptancePolicy: "accept_minor", WriterEscalation: []WriterEscalation{{FromRewrite: 1, Route: stronger}}}}
 	dir := t.TempDir()
-	password := filepath.Join(dir, "pw")
 	modelPath := filepath.Join(dir, "models.toml")
 	vault := filepath.Join(dir, "vault")
 	_ = os.Mkdir(vault, 0700)
-	_ = os.WriteFile(password, []byte("synthetic-password-only"), 0600)
 	b, e := toml.Marshal(m)
 	if e != nil {
 		t.Fatal(e)
@@ -94,7 +92,7 @@ func TestDurableEditorialWorkflow(t *testing.T) {
 	if e = os.WriteFile(modelPath, b, 0600); e != nil {
 		t.Fatal(e)
 	}
-	a, e := openApp(Config{State: filepath.Join(dir, "state"), Vault: vault, Models: modelPath, Operator: "operator", PasswordFile: password, TestMode: true, ModelEndpoints: m.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": m.Writer.Endpoint}})
+	a, e := openApp(testAuthConfig(t, dir, Config{State: filepath.Join(dir, "state"), Vault: vault, Models: modelPath, TestMode: true, ModelEndpoints: m.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": m.Writer.Endpoint}}))
 	if e != nil {
 		t.Fatal(e)
 	}

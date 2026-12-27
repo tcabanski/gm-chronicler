@@ -699,3 +699,142 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     assert.deepEqual(errors,[])
   } finally {await browser?.close();for(const stream of streams)stream.end();server.closeAllConnections();await new Promise(resolve=>server.close(resolve))}
 })
+
+// Focused OAuth fixture: public signed-out shell, denied guidance, protected SSE, unsaved sign-out and session expiry.
+test('Discord sign-in shell, denied guidance, protected SSE and sign out', async () => {
+  const run = {id:'private',campaign:'Private Ledger Campaign',slot:'Friday',date:'2026-12-18',number:12,status:'held',reason:'Review private draft',version:1,source:{recording:'fixture.zip',voices:['GM'],tracks:[{id:'1',name:'GM'}]},mapping:{GM:'1'},documents:[{kind:'full',text:'Secret private recap.',revision:1,state:'held',used:0,max:3,findings:[],review:{verdict:'clean'}}],receipts:[],modelRevision:'a'.repeat(64),approved:false,private:true}
+  const snapshot = {runs:[run],automation:false,testMode:true,scanConfigured:false,events:[],sequence:1,nextScan:'',csrf:'oauth-fixture-token',modelsRevision:'a'.repeat(64)}
+  let models = {text:'[writer]\nmodel = "fixture"\n',revision:snapshot.modelsRevision}
+  let signedIn = false
+  let snapshotRequests = 0, eventConnections = 0
+  const streams = new Set(), logoutRequests = [], snapshotAuth = []
+  const server = createServer(async (req,res) => {
+    const url = new URL(req.url,'http://localhost')
+    if (url.pathname === '/api/snapshot') {
+      snapshotRequests++; snapshotAuth.push(req.headers.authorization)
+      res.setHeader('Content-Type','application/json')
+      if (!signedIn) {res.statusCode=401;return res.end(JSON.stringify({error:'Sign in required'}))}
+      return res.end(JSON.stringify(snapshot))
+    }
+    if (url.pathname === '/api/events') {
+      eventConnections++
+      if (!signedIn) {res.writeHead(401,{'Content-Type':'application/json'});return res.end(JSON.stringify({error:'Sign in required'}))}
+      res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});res.write(': contact\n\n');streams.add(res);req.on('close',()=>streams.delete(res));return
+    }
+    if (url.pathname === '/api/logout') {
+      logoutRequests.push({method:req.method,csrf:req.headers['x-csrf-token'],authorization:req.headers.authorization,site:req.headers['sec-fetch-site']})
+      signedIn=false;res.writeHead(204);return res.end()
+    }
+    if (url.pathname.startsWith('/api/')) {
+      res.setHeader('Content-Type','application/json')
+      if (!signedIn) {res.statusCode=401;return res.end(JSON.stringify({error:'Sign in required'}))}
+      if (req.method === 'GET') return res.end(JSON.stringify(url.pathname === '/api/models' ? models : snapshot))
+      return res.end('{}')
+    }
+    const path = resolve(process.env.UI_DIST || 'dist',`.${url.pathname === '/' ? '/index.html' : url.pathname}`)
+    try {const content = await readFile(path);res.setHeader('Content-Type',path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html');res.end(content)}catch {res.writeHead(404).end()}
+  })
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve))
+  let browser
+  try {
+    browser = await chromium.launch({executablePath:process.env.CHROME_BIN || 'chromium',headless:true,args:['--no-sandbox']})
+    const page = await browser.newPage()
+    let cancelDialog = false, confirmation = ''
+    page.on('dialog', dialog => {confirmation = dialog.message(); return cancelDialog ? dialog.dismiss() : dialog.accept()})
+    const errors=[];page.on('pageerror', e => errors.push(e.message))
+    const base = `http://127.0.0.1:${server.address().port}`
+
+    await page.goto(`${base}/`)
+    await page.getByRole('heading',{name:'GM Chronicler',exact:true}).waitFor()
+    assert.equal(await page.getByRole('heading',{name:'GM Chronicler',exact:true}).count(),1)
+    assert.match(await page.locator('body').innerText(),/superadmin/i)
+    assert.equal(await page.getByRole('navigation').count(),0)
+    assert.equal(await page.getByRole('alert').count(),0)
+    const signIn = page.getByRole('link',{name:'Sign in with Discord',exact:true})
+    assert.equal(await signIn.getAttribute('href'),'/auth/login')
+    await signIn.focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Shift+Tab')
+    assert.equal(await signIn.evaluate(e=>e===document.activeElement && getComputedStyle(e).outlineStyle==='solid'),true)
+    assert.ok((await signIn.evaluate(e=>e.getBoundingClientRect().height)) >= 44)
+    for (const width of [320,390,768,1280,1920]) {
+      await page.setViewportSize({width,height:900})
+      const layout = await page.evaluate(()=>({viewport:innerWidth,scroll:document.documentElement.scrollWidth}))
+      assert.equal(layout.scroll,layout.viewport,`signed-out overflow at ${width}`)
+    }
+    await page.waitForTimeout(100)
+    assert.equal(eventConnections,0)
+    assert.equal(streams.size,0)
+    const initialSnapshots = snapshotRequests
+    await page.waitForTimeout(100)
+    assert.equal(snapshotRequests,initialSnapshots,'signed-out snapshot retried')
+    assert.ok(snapshotAuth.every(value=>value === undefined))
+
+    for (const [kind,pattern] of Object.entries({denied:/not on the list.*try again/i,cancelled:/cancelled.*try again/i,failed:/failed.*try again/i})) {
+      await page.goto(`${base}/?auth=${kind}`)
+      const alert = page.getByRole('alert')
+      await alert.waitFor()
+      assert.match(await alert.innerText(),pattern)
+      assert.equal(await page.getByRole('heading',{name:'GM Chronicler',exact:true}).count(),1)
+      assert.equal(await page.getByRole('link',{name:'Sign in with Discord',exact:true}).getAttribute('href'),'/auth/login')
+    }
+    assert.equal(eventConnections,0)
+
+    signedIn = true
+    await page.setViewportSize({width:1280,height:900})
+    await page.goto(`${base}/`)
+    await page.getByText('Live updates',{exact:true}).waitFor()
+    await page.getByRole('heading',{name:/Private Ledger Campaign/}).first().waitFor()
+    assert.ok(eventConnections > 0)
+    const signOut = page.getByRole('button',{name:'Sign out',exact:true})
+    assert.equal(await signOut.isVisible(),true)
+    await page.setViewportSize({width:320,height:900})
+    assert.equal(await signOut.isVisible(),true)
+    assert.ok((await signOut.evaluate(e=>e.getBoundingClientRect().height)) >= 44)
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth),true)
+    await page.setViewportSize({width:1280,height:900})
+
+    await page.getByRole('button',{name:'Models',exact:true}).click()
+    await page.getByText('Advanced TOML (all settings)').click()
+    const modelText = page.getByRole('textbox',{name:'Model configuration (TOML)'})
+    await modelText.fill('unsaved oauth config')
+    cancelDialog = true
+    await signOut.click()
+    assert.match(confirmation,/unsaved/i)
+    assert.equal(logoutRequests.length,0)
+    assert.equal(await modelText.inputValue(),'unsaved oauth config')
+    assert.equal(await page.getByRole('heading',{name:'GM Chronicler',exact:true}).count(),0)
+
+    cancelDialog = false
+    await signOut.click()
+    await page.getByRole('heading',{name:'GM Chronicler',exact:true}).waitFor()
+    assert.equal(logoutRequests.length,1)
+    assert.equal(logoutRequests[0].method,'POST')
+    assert.equal(logoutRequests[0].csrf,snapshot.csrf)
+    assert.equal(logoutRequests[0].authorization,undefined)
+    assert.equal(logoutRequests[0].site,'same-origin')
+    assert.ok(!(await page.locator('body').innerText()).includes('Private Ledger Campaign'))
+    assert.equal(await page.getByRole('navigation').count(),0)
+    for (let i=0;i<50 && streams.size;i++) await page.waitForTimeout(20)
+    assert.equal(streams.size,0)
+    const afterLogoutEvents = eventConnections, afterLogoutSnapshots = snapshotRequests
+    await page.waitForTimeout(150)
+    assert.equal(eventConnections,afterLogoutEvents,'SSE retried after sign out')
+    assert.equal(snapshotRequests,afterLogoutSnapshots,'snapshot retried after sign out')
+
+    signedIn = true
+    await page.goto(`${base}/`)
+    await page.getByText('Live updates',{exact:true}).waitFor()
+    await page.getByRole('heading',{name:/Private Ledger Campaign/}).first().waitFor()
+    const beforeExpiry = snapshotRequests
+    signedIn = false
+    for (const stream of streams) stream.destroy()
+    await page.getByRole('heading',{name:'GM Chronicler',exact:true}).waitFor()
+    assert.ok(!(await page.locator('body').innerText()).includes('Private Ledger Campaign'))
+    assert.equal(await page.getByRole('navigation').count(),0)
+    assert.ok(snapshotRequests > beforeExpiry,'SSE disconnect did not refetch snapshot')
+    const expirySnapshots = snapshotRequests, expiryEvents = eventConnections
+    await page.waitForTimeout(200)
+    assert.equal(snapshotRequests,expirySnapshots,'snapshot retried after 401')
+    assert.equal(eventConnections,expiryEvents,'SSE retried after 401')
+    assert.deepEqual(errors,[])
+  } finally {await browser?.close();for(const stream of streams)stream.end();server.closeAllConnections();await new Promise(resolve=>server.close(resolve))}
+})

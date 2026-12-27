@@ -29,7 +29,7 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 	in := DocumentInput{Kind: "variant", Style: "limerick", Title: fmt.Sprintf("Session %d", r.Number), Backbone: full.Text}
 	call := func(role, version string, route ModelRoute, system string, input any, structured bool) (string, error) {
 		encoded, err := json.Marshal(input)
-		if err != nil || escapedSecret(string(encoded), a.password) || escapedSecret(system+"\n"+route.Prompt, a.password) {
+		if err != nil || escapedSecret(string(encoded), a.clientSecret) || escapedSecret(system+"\n"+route.Prompt, a.clientSecret) {
 			return "", errors.New("Unsafe limerick input")
 		}
 		text, u, err := m.complete(context.Background(), role, version, route, system, input, structured)
@@ -178,7 +178,7 @@ func (a *App) tryLimerickCorrection(r *Run, d *Document, m *Models, cues []Sourc
 	original := *d
 	in := documentInput(*r, original, cues, ev, m)
 	in.editReason = diagnostic
-	text, u, err := m.Write(context.Background(), in, a.password)
+	text, u, err := m.Write(context.Background(), in, a.clientSecret)
 	a.usage(*r, u)
 	if err != nil {
 		if _, ok := err.(rejectedEdit); ok {

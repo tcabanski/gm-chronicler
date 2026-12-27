@@ -114,13 +114,13 @@ func (a *App) cues(r Run) ([]SourceCue, error) {
 	return out, nil
 }
 func (a *App) usage(r Run, u UsageReceipt) {
-	if escapedSecret(u.Model, a.password) || escapedSecret(u.Endpoint, a.password) {
+	if escapedSecret(u.Model, a.clientSecret) || escapedSecret(u.Endpoint, a.clientSecret) {
 		u.Model, u.Endpoint = "", ""
 	}
-	if escapedSecret(u.RequestID, a.password) {
+	if escapedSecret(u.RequestID, a.clientSecret) {
 		u.RequestID = ""
 	}
-	if escapedSecret(u.EffectiveModel, a.password) {
+	if escapedSecret(u.EffectiveModel, a.clientSecret) {
 		u.EffectiveModel = ""
 	}
 	b, _ := json.Marshal(u)
@@ -363,7 +363,7 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 				return errors.New("Full dialogue exceeds writer or reviewer input budget; use larger pinned model routes for a new run")
 			}
 		}
-		txt, u, e := m.Write(context.Background(), in, a.password)
+		txt, u, e := m.Write(context.Background(), in, a.clientSecret)
 		a.usage(*r, u)
 		rejected, localRejection := e.(rejectedEdit)
 		if e != nil && !localRejection {
@@ -557,7 +557,7 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 	}
 	route := m.writerRoute("full", 0)
 	encoded, err := json.Marshal(in)
-	if err != nil || !a.analysisSafe(m, string(encoded)) || escapedSecret(prompt, a.password) || escapedSecret(route.Prompt, a.password) {
+	if err != nil || !a.analysisSafe(m, string(encoded)) || escapedSecret(prompt, a.clientSecret) || escapedSecret(route.Prompt, a.clientSecret) {
 		a.event(r.ID, "scene compression", detail("unsafe input; prior copy locked"))
 		return errors.New("Unsafe compression input")
 	}
@@ -702,7 +702,7 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 		a.usage(*r, u)
 	}
 	encoded, _ := json.Marshal(v)
-	if escapedSecret(string(encoded), a.password) {
+	if escapedSecret(string(encoded), a.clientSecret) {
 		return editorialFailure("Independent review", u, errors.New("unsafe model output"))
 	}
 	for _, route := range m.Routes() {

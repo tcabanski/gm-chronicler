@@ -336,7 +336,7 @@ func TestSemanticResearchAcrossThreeSessions(t *testing.T) {
 	}
 	ref.Scope = "disabled"
 	edit, _ := json.Marshal(map[string]any{"campaign": c.ID, "source": ref.librarySource})
-	if w := localRequest(a, "PUT", "/api/library", bytes.NewReader(edit), "application/json", a.csrf); w.Code != 200 {
+	if w := localRequest(a, "PUT", "/api/library", bytes.NewReader(edit), "application/json", testCSRF); w.Code != 200 {
 		t.Fatal("could not revise the catalog after pinning", w.Code, w.Body.String())
 	}
 	restart := func() {

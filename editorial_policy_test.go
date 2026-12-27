@@ -161,7 +161,7 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 				if w.Code != 401 {
 					t.Fatal("unauthenticated activity", w.Code)
 				}
-				req.SetBasicAuth(a.cfg.Operator, a.password)
+				testAuthRequest(a, req, testCSRF)
 				ctx, cancel := context.WithCancel(req.Context())
 				cancel() // SSE sends the initial batch before checking cancellation.
 				w = httptest.NewRecorder()

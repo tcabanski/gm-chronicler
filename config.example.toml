@@ -4,8 +4,15 @@ listen = "0.0.0.0:8080"
 state = "/state"
 vault = "/vault"
 models = "/config/models.toml"
-operator = "operator"
-password_file = "/run/secrets/operator_password"
+# Browser origin with no trailing slash: HTTPS, or HTTP only for loopback.
+# Discord OAuth redirect URI is <app_origin>/auth/callback.
+app_origin = "http://127.0.0.1:8080"
+# Separate Discord OAuth application client ID: 17-20 digit string.
+discord_client_id = "123456789012345678"
+# Raw Discord OAuth client secret (not a bot token); read-only secret file.
+discord_client_secret_file = "/run/secrets/discord_client_secret"
+# Local superadmin list copied from admins.example.json; restart to reread.
+admins_file = "/config/admins.json"
 timezone = "UTC"
 nightly = "03:00"
 automation = false

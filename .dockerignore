@@ -7,5 +7,6 @@ config
 vault
 secrets
 .env
+/admins.json
 *.sqlite*
 gm-chronicler

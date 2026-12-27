@@ -26,7 +26,7 @@ func TestVaultTranscriptLiteralWitness(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := localRequest(a, "POST", "/api/library/import", bytes.NewReader(body), "application/json", a.csrf)
+		w := localRequest(a, "POST", "/api/library/import", bytes.NewReader(body), "application/json", testCSRF)
 		return w.Code, w.Body.String()
 	}
 	sourceFixture(t, a.cfg.Vault, md, raw)

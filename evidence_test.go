@@ -21,17 +21,15 @@ func evidenceTestRun(t *testing.T, handler http.HandlerFunc, count int) (*App, R
 	m := modelFixture(t, handler)
 	m.MaxResponseBytes = 64 << 10
 	dir := t.TempDir()
-	pw, models := filepath.Join(dir, "pw"), filepath.Join(dir, "models.toml")
+	models := filepath.Join(dir, "models.toml")
 	b, err := toml.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for path, text := range map[string][]byte{pw: []byte("synthetic-password-only"), models: b} {
-		if err := os.WriteFile(path, text, 0600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(models, b, 0600); err != nil {
+		t.Fatal(err)
 	}
-	a, err := openApp(Config{State: filepath.Join(dir, "state"), Vault: filepath.Join(dir, "vault"), Models: models, Operator: "operator", PasswordFile: pw, TestMode: true, ModelEndpoints: m.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": m.Evidence.Endpoint}})
+	a, err := openApp(testAuthConfig(t, dir, Config{State: filepath.Join(dir, "state"), Vault: filepath.Join(dir, "vault"), Models: models, TestMode: true, ModelEndpoints: m.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": m.Evidence.Endpoint}}))
 	if err != nil {
 		t.Fatal(err)
 	}

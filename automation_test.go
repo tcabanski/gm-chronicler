@@ -413,7 +413,7 @@ func testAutomaticLiveEdition(t *testing.T, local bool) {
 			t.Fatal(err)
 		}
 	}
-	cfg := Config{State: filepath.Join(dir, "state"), Vault: vault, Models: write("models.toml", modelBytes), Operator: "operator", PasswordFile: write("pw", []byte("synthetic-password-only")), Automation: true, AutoCampaigns: []string{"c"}, AutoPublish: true, FirstManagedDate: "2026-01-01", SchedulerURL: scheduler.URL + "/api/v1", SchedulerTokenFile: write("scheduler", []byte("synthetic")), ModelEndpoints: models.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": models.Writer.Endpoint}}
+	cfg := testAuthConfig(t, dir, Config{State: filepath.Join(dir, "state"), Vault: vault, Models: write("models.toml", modelBytes), Automation: true, AutoCampaigns: []string{"c"}, AutoPublish: true, FirstManagedDate: "2026-01-01", SchedulerURL: scheduler.URL + "/api/v1", SchedulerTokenFile: write("scheduler", []byte("synthetic")), ModelEndpoints: models.AllowedEndpoints, ModelCredentials: map[string]string{"CHRONICLER_TEST_KEY": models.Writer.Endpoint}})
 	if local {
 		cfg.LocalInbox, cfg.LocalCampaigns = inbox, []string{"c"}
 	} else {
