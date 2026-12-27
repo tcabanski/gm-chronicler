@@ -33,6 +33,16 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 			return "", errors.New("Unsafe limerick input")
 		}
 		text, u, err := m.complete(context.Background(), role, version, route, system, input, structured)
+		u.DocumentKind = "limerick"
+		u.DocumentRevision = intPointer(d.Revision)
+		u.RewriteAttempt = intPointer(d.Used)
+		if strings.HasPrefix(version, limerickCandidateVersion) {
+			u.Operation = "limerick candidate"
+		} else if strings.HasPrefix(version, limerickSelectionVersion) {
+			u.Operation = "limerick selection"
+		} else {
+			u.Operation = role
+		}
 		a.usage(*r, u)
 		if err == nil && !a.analysisSafe(m, text) {
 			err = errors.New("unsafe model output")
@@ -179,6 +189,9 @@ func (a *App) tryLimerickCorrection(r *Run, d *Document, m *Models, cues []Sourc
 	in := documentInput(*r, original, cues, ev, m)
 	in.editReason = diagnostic
 	text, u, err := m.Write(context.Background(), in, a.clientSecret)
+	u.DocumentKind = d.Kind
+	u.DocumentRevision = intPointer(d.Revision)
+	u.RewriteAttempt = intPointer(d.Used)
 	a.usage(*r, u)
 	if err != nil {
 		if _, ok := err.(rejectedEdit); ok {
@@ -216,6 +229,10 @@ func (a *App) tryLimerickCorrection(r *Run, d *Document, m *Models, cues []Sourc
 		return "", errors.New("Limerick comparison reservation could not be saved")
 	}
 	response, u, err := m.complete(context.Background(), "reviewer", limerickComparisonVersion, reviewer, prompt, payload, true)
+	u.Operation = "limerick comparison"
+	u.DocumentKind = d.Kind
+	u.DocumentRevision = intPointer(d.Revision)
+	u.RewriteAttempt = intPointer(d.Used)
 	a.usage(*r, u)
 	if err == nil && !a.analysisSafe(m, response) {
 		err = errors.New("unsafe model output")

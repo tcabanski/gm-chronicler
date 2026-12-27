@@ -41,6 +41,7 @@ trash_after_delivery = false
 foundry_url = ""
 foundry_timezone = ""
 # Exact provider destinations and credential references; browser cannot edit these.
+# models.toml selects one of these approved, credential-bound connections for all tiers.
 model_endpoints = ["https://example.invalid/v1/chat/completions"]
 [model_credentials]
 "/run/secrets/model_api_key" = "https://example.invalid/v1/chat/completions"

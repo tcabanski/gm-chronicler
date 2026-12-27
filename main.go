@@ -299,7 +299,8 @@ func openApp(c Config) (*App, error) {
  CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY,run TEXT NOT NULL,body_hash TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS local_campaigns(id TEXT PRIMARY KEY,name TEXT NOT NULL COLLATE NOCASE UNIQUE,folder TEXT NOT NULL COLLATE NOCASE UNIQUE,body BLOB NOT NULL);
- CREATE TABLE IF NOT EXISTS model_versions(revision TEXT PRIMARY KEY,body BLOB NOT NULL,created TEXT NOT NULL);` + librarySchema)
+ CREATE TABLE IF NOT EXISTS model_versions(revision TEXT PRIMARY KEY,body BLOB NOT NULL,created TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS model_bindings(revision TEXT NOT NULL,endpoint TEXT NOT NULL,ref_hash TEXT NOT NULL,PRIMARY KEY(revision,endpoint,ref_hash));` + librarySchema)
 	if e != nil {
 		db.Close()
 		return nil, e
@@ -444,8 +445,68 @@ func (a *App) currentModels() ([]byte, string, error) {
 		return nil, "", errors.New("Model configuration or installation allowlist invalid")
 	}
 	rev := hash(b)
-	_, e = a.db.Exec(`INSERT OR IGNORE INTO model_versions VALUES(?,?,?)`, rev, b, stamp())
-	return b, rev, e
+	tier, _ := hasTierConfig(b)
+	var bindings []modelBinding
+	if tier {
+		doc, err := decodeModelTextForConfig(b, a.cfg)
+		if err != nil {
+			return nil, "", err
+		}
+		bindings = modelBindings(doc)
+	}
+	tx, e := a.db.Begin()
+	if e != nil {
+		return b, rev, e
+	}
+	defer tx.Rollback()
+	res, e := tx.Exec(`INSERT OR IGNORE INTO model_versions VALUES(?,?,?)`, rev, b, stamp())
+	if e != nil {
+		return b, rev, e
+	}
+	inserted, e := res.RowsAffected()
+	if e != nil {
+		return b, rev, e
+	}
+	if inserted > 0 {
+		for _, binding := range bindings {
+			if _, e = tx.Exec(`INSERT INTO model_bindings VALUES(?,?,?)`, rev, binding.endpoint, binding.refHash); e != nil {
+				return b, rev, e
+			}
+		}
+	} else if tier {
+		rows, e := tx.Query(`SELECT endpoint,ref_hash FROM model_bindings WHERE revision=?`, rev)
+		if e != nil {
+			return nil, "", e
+		}
+		actual := map[modelBinding]bool{}
+		for rows.Next() {
+			var v modelBinding
+			if e = rows.Scan(&v.endpoint, &v.refHash); e != nil {
+				rows.Close()
+				return nil, "", e
+			}
+			actual[v] = true
+		}
+		e = rows.Err()
+		rows.Close()
+		if e != nil {
+			return nil, "", e
+		}
+		matched := len(actual) == len(bindings)
+		for _, binding := range bindings {
+			if !actual[binding] {
+				matched = false
+				break
+			}
+		}
+		if !matched {
+			return nil, "", errors.New("Model revision credential bindings differ from installed selection")
+		}
+	}
+	if e = tx.Commit(); e != nil {
+		return b, rev, e
+	}
+	return b, rev, nil
 }
 func (a *App) publicRun(r Run) Run {
 	r.CanRetryEvidence = false
@@ -495,6 +556,10 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/events", a.stream)
 	mux.HandleFunc("GET /api/models", a.getModels)
 	mux.HandleFunc("PUT /api/models", a.putModels)
+	mux.HandleFunc("POST /api/models/preview", a.previewModels)
+	mux.HandleFunc("POST /api/models/test-connection", a.testModelConnection)
+	mux.HandleFunc("GET /api/models/preferences", a.getModelPreferences)
+	mux.HandleFunc("PUT /api/models/preferences", a.putModelPreferences)
 	mux.HandleFunc("POST /api/import", a.importRun)
 	mux.HandleFunc("GET /api/campaigns", a.getCampaigns)
 	mux.HandleFunc("GET /api/campaigns/{id}/sessions", a.getLinkedSessions)
@@ -511,6 +576,8 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/library/share", a.libraryShare)
 	mux.HandleFunc("GET /api/runs/{id}/research", a.libraryRunResearch)
 	mux.HandleFunc("GET /api/runs/{id}/next-preview", a.nextPreviewHTTP)
+	mux.HandleFunc("GET /api/workflow", a.getWorkflowHTTP)
+	mux.HandleFunc("GET /api/runs/{id}/processing", a.processingHTTP)
 	sub, _ := fs.Sub(assets, "web/dist")
 	files := http.FileServerFS(sub)
 	guarded := a.guard(mux)
@@ -665,49 +732,7 @@ func (a *App) stream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
-func (a *App) getModels(w http.ResponseWriter, r *http.Request) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	b, rev, e := a.currentModels()
-	if e != nil {
-		problem(w, 500, "Model file unavailable")
-		return
-	}
-	respond(w, map[string]string{"text": string(b), "revision": rev})
-}
-func (a *App) putModels(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Text     string `json:"text"`
-		Revision string `json:"revision"`
-		Confirm  bool   `json:"confirm"`
-	}
-	if decode(w, r, &in) != nil || !in.Confirm || len(in.Text) > 1<<20 {
-		problem(w, 400, "Confirm the reviewed model configuration")
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	_, rev, e := a.currentModels()
-	if e != nil || rev != in.Revision {
-		problem(w, 409, "Model file changed; compare with the current revision")
-		return
-	}
-	if e = validateModelText([]byte(in.Text), a.cfg); e != nil {
-		problem(w, 400, "Invalid model configuration or unapproved endpoint")
-		return
-	}
-	if e = atomicFile(a.cfg.Models, []byte(in.Text)); e != nil {
-		problem(w, 500, "Model file could not be replaced")
-		return
-	}
-	_, rev, e = a.currentModels()
-	if e != nil {
-		problem(w, 500, "New file written; refresh to confirm revision")
-		return
-	}
-	a.event("", "models", "Operator activated model revision "+rev)
-	respond(w, map[string]string{"revision": rev})
-}
+
 func (a *App) nextScan(now time.Time) time.Time {
 	n := now.In(a.loc)
 	target := a.cfg.Nightly

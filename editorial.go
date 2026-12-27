@@ -8,39 +8,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 func validateModelText(b []byte, c Config) error {
-	var m Models
-	if e := toml.NewDecoder(strings.NewReader(string(b))).DisallowUnknownFields().Decode(&m); e != nil {
-		return e
-	}
-	if e := m.Validate(); e != nil {
-		return e
-	}
-	for _, u := range m.AllowedEndpoints {
-		ok := false
-		for _, v := range c.ModelEndpoints {
-			if u == v {
-				ok = true
-			}
-		}
-		if !ok {
-			return errors.New("Model endpoint is not in installation allowlist")
-		}
-	}
-	for _, route := range m.Routes() {
-		ref := route.CredentialFile
-		if ref == "" {
-			ref = route.CredentialEnv
-		}
-		if c.ModelCredentials[ref] != route.Endpoint {
-			return errors.New("Credential reference not authorized for model endpoint")
-		}
-	}
-	return nil
+	_, e := decodeModelTextForConfig(b, c)
+	return e
 }
 func (a *App) pinnedModels(r Run) (*Models, error) {
 	m, err := a.pinnedModelSettings(r)
@@ -53,7 +25,7 @@ func (a *App) pinnedModels(r Run) (*Models, error) {
 	return m, nil
 }
 
-func (a *App) pinnedModelSettings(r Run) (*Models, error) {
+func (a *App) pinnedModelDocument(r Run) (*modelDocument, error) {
 	var b []byte
 	if e := a.db.QueryRow(`SELECT body FROM model_versions WHERE revision=?`, r.ModelRevision).Scan(&b); e != nil {
 		return nil, errors.New("Pinned model revision unavailable")
@@ -61,14 +33,64 @@ func (a *App) pinnedModelSettings(r Run) (*Models, error) {
 	if hash(b) != r.ModelRevision {
 		return nil, errors.New("Pinned model revision changed")
 	}
-	if e := validateModelText(b, a.cfg); e != nil {
+	cfg := a.cfg
+	if tier, _ := hasTierConfig(b); tier {
+		rows, err := a.db.Query(`SELECT endpoint,ref_hash FROM model_bindings WHERE revision=?`, r.ModelRevision)
+		if err != nil {
+			return nil, errors.New("Pinned model revision unavailable")
+		}
+		defer rows.Close()
+		type binding struct{ endpoint, refHash string }
+		var bindings []binding
+		for rows.Next() {
+			var v binding
+			if err = rows.Scan(&v.endpoint, &v.refHash); err != nil {
+				return nil, errors.New("Pinned model revision unavailable")
+			}
+			bindings = append(bindings, v)
+		}
+		if err = rows.Err(); err != nil || len(bindings) == 0 {
+			return nil, errors.New("Pinned model settings invalid or endpoint not approved by installation")
+		}
+		pinned := make(map[string]string)
+		for _, v := range bindings {
+			allowed := false
+			for _, endpoint := range a.cfg.ModelEndpoints {
+				if endpoint == v.endpoint {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return nil, errors.New("Pinned model settings invalid or endpoint not approved by installation")
+			}
+			matched := false
+			for ref, endpoint := range a.cfg.ModelCredentials {
+				if endpoint == v.endpoint && hash([]byte(ref)) == v.refHash {
+					pinned[ref] = endpoint
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return nil, errors.New("Pinned model settings invalid or endpoint not approved by installation")
+			}
+		}
+		cfg.ModelCredentials = pinned
+	}
+	doc, e := decodeModelTextForConfig(b, cfg)
+	if e != nil {
 		return nil, errors.New("Pinned model settings invalid or endpoint not approved by installation")
 	}
-	var m Models
-	if e := toml.Unmarshal(b, &m); e != nil {
-		return nil, errors.New("Pinned model settings invalid")
+	return doc, nil
+}
+
+func (a *App) pinnedModelSettings(r Run) (*Models, error) {
+	doc, err := a.pinnedModelDocument(r)
+	if err != nil {
+		return nil, err
 	}
-	return &m, nil
+	return doc.Models, nil
 }
 func (a *App) cues(r Run) ([]SourceCue, error) {
 	if e := a.verifySource(r); e != nil {
@@ -364,6 +386,9 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 			}
 		}
 		txt, u, e := m.Write(context.Background(), in, a.clientSecret)
+		u.DocumentKind = d.Kind
+		u.DocumentRevision = intPointer(d.Revision)
+		u.RewriteAttempt = intPointer(d.Used)
 		a.usage(*r, u)
 		rejected, localRejection := e.(rejectedEdit)
 		if e != nil && !localRejection {
@@ -562,6 +587,10 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 		return errors.New("Unsafe compression input")
 	}
 	response, u, err := m.complete(context.Background(), "compressor", compressorVersion, route, prompt, in, true)
+	u.Operation = "compression"
+	u.DocumentKind = "full"
+	u.DocumentRevision = intPointer(original.Revision)
+	u.RewriteAttempt = intPointer(original.Used)
 	a.usage(*r, u)
 	if err == nil && !a.analysisSafe(m, response) {
 		err = errors.New("unsafe model output")
@@ -607,6 +636,10 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 		return errors.New("Unsafe compression comparison input")
 	}
 	response, u, err = m.complete(context.Background(), "reviewer", comparisonVersion, reviewer, fullComparisonPrompt, comparison, true)
+	u.Operation = "compression comparison"
+	u.DocumentKind = "full"
+	u.DocumentRevision = intPointer(original.Revision)
+	u.RewriteAttempt = intPointer(original.Used)
 	a.usage(*r, u)
 	if err == nil && !a.analysisSafe(m, response) {
 		err = errors.New("unsafe model output")
@@ -676,6 +709,10 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 		}
 	}
 	v, u, e := m.Review(context.Background(), in, d.Text)
+	u.Operation = "review"
+	u.DocumentKind = d.Kind
+	u.DocumentRevision = intPointer(d.Revision)
+	u.RewriteAttempt = intPointer(d.Used)
 	a.usage(*r, u)
 	for attempt := 1; e != nil; attempt++ {
 		rejected, ok := e.(*rejectedReview)
@@ -699,6 +736,10 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 			return errors.New("Corrective review reservation could not be saved")
 		}
 		v, u, e = m.review(context.Background(), in, d.Text, rejected.detail)
+		u.Operation = "review correction"
+		u.DocumentKind = d.Kind
+		u.DocumentRevision = intPointer(d.Revision)
+		u.RewriteAttempt = intPointer(d.Used)
 		a.usage(*r, u)
 	}
 	encoded, _ := json.Marshal(v)

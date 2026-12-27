@@ -1,10 +1,11 @@
 import {StrictMode, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react'
 import {createRoot} from 'react-dom/client'
 import {QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {AuthError, actionId, json, label, localTime, onUnauthorized, request, stamp, type Action, type Campaign, type Document, type Finding, type Highest, type LinkedSession, type Models, type NextPreview, type Run, type Snapshot} from './api'
-import {ModelForm, modelForm} from './model-form'
+import {AuthError, actionId, json, label, localTime, onUnauthorized, request, stamp, type Action, type Campaign, type Document, type Finding, type Highest, type LinkedSession, type NextPreview, type Run, type Snapshot} from './api'
+import {ModelsEditor, PreferencesEditor} from './model-form'
 import {CampaignDirectory, Targets, useCampaigns} from './campaigns'
 import {ResearchTrace, SourceLibrary} from './library'
+import {ProcessingView} from './processing'
 import './style.css'
 
 const client = new QueryClient({defaultOptions: {queries: {retry: false, staleTime: 0}}})
@@ -66,7 +67,7 @@ function Activity({snapshot, open}: {snapshot: Snapshot; open: (id: string) => v
   })}</ol> : <Empty>No activity has been recorded.</Empty>
 }
 
-type View = 'morning' | 'sessions' | 'attention' | 'activity' | 'campaigns' | 'library' | 'import' | 'models' | 'settings' | 'workbench'
+type View = 'morning' | 'sessions' | 'attention' | 'activity' | 'campaigns' | 'library' | 'import' | 'models' | 'workflow' | 'settings' | 'workbench'
 const navigation: {id: View; name: string}[] = [{id:'morning',name:'Morning report'},{id:'sessions',name:'Sessions'},{id:'attention',name:'Attention'},{id:'activity',name:'Activity'},{id:'campaigns',name:'Campaigns'},{id:'library',name:'Source library'},{id:'import',name:'Import recording'},{id:'models',name:'Models'},{id:'settings',name:'Settings'}]
 const authMessages: Record<string,string> = {
   denied: 'Discord sign-in was denied because this account is not on the list. Ask a superadmin to add you, then try again.',
@@ -117,7 +118,7 @@ function App() {
     const stream = new EventSource(`/api/events?after=${sequence}`)
     let reconnecting = false
     const refetch = () => qc.fetchQuery({queryKey:snapshotKey,queryFn:()=> request<Snapshot>('/snapshot'),staleTime:0}).then(()=>{if(stream.readyState===EventSource.OPEN)setConnection('live')},error=>{if(!(error instanceof AuthError))setConnection('stale')})
-    const refresh = () => {setConnection('connecting'); void refetch(); void qc.invalidateQueries({queryKey: modelsKey})}
+    const refresh = () => {setConnection('connecting'); void refetch(); void qc.invalidateQueries({queryKey: modelsKey}); void qc.invalidateQueries({queryKey:['workflow']}); void qc.invalidateQueries({queryKey:['processing']})}
     stream.onopen = () => {reconnecting = false; refresh()}
     stream.onmessage = refresh
     stream.addEventListener('update', refresh)
@@ -171,7 +172,7 @@ function App() {
       <div className="sidebar-foot"><span className="eyebrow">Publication policy</span><p>Private imports never publish. Standalone campaigns release manually; managed scans follow Scheduler policy.</p></div>
     </aside>
     <main id="main" ref={heading} tabIndex={-1}>
-      <div className="topline"><span className="eyebrow">Ledger / {view === 'workbench' ? 'Session workbench' : view === 'import' ? 'Manual intake' : navigation.find(n => n.id === view)?.name}</span><div className="topline-actions"><span role="status" className="connection">{query.isError || connection === 'stale' ? 'Updates interrupted' : connection === 'live' ? 'Live updates' : 'Connecting…'}</span><button className="signout" disabled={logoutBusy} onClick={() => void signOut()}>{logoutBusy ? 'Signing out…' : 'Sign out'}</button></div></div>
+      <div className="topline"><span className="eyebrow">Ledger / {view === 'workbench' ? 'Session workbench' : view === 'import' ? 'Manual intake' : view === 'workflow' ? 'Processing workflow' : navigation.find(n => n.id === view)?.name}</span><div className="topline-actions"><span role="status" className="connection">{query.isError || connection === 'stale' ? 'Updates interrupted' : connection === 'live' ? 'Live updates' : 'Connecting…'}</span><button className="signout" disabled={logoutBusy} onClick={() => void signOut()}>{logoutBusy ? 'Signing out…' : 'Sign out'}</button></div></div>
       {(query.isError || connection === 'stale') && <div className="notice" role="alert">Live information may be out of date. Your edits are kept. <button onClick={() => void query.refetch()} disabled={query.isFetching}>Refresh ledger</button></div>}
       {logoutError && <div className="notice" role="alert">{logoutError} You are still signed in. Try signing out again when connected.</div>}
         {view === 'morning' && <><Heading eyebrow={new Date().toLocaleDateString(undefined,{weekday:'long',year:'numeric',month:'long',day:'numeric'})} title="Morning report">Review the latest sessions before anything leaves the ledger.</Heading>
@@ -184,10 +185,11 @@ function App() {
         {view === 'campaigns' && <><Heading eyebrow="Campaign register" title="Campaigns">Set up standalone campaigns or find campaigns managed by Scheduler.</Heading><CampaignDirectory csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} upload={c=>navigate('import','',c)} sessions={()=>navigate('sessions')}/></>}
 
         {view === 'import' && <ImportForm key={importCampaign?.id ?? 'private'} initialCampaign={importCampaign} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} campaigns={()=>navigate('campaigns')} sessions={()=>navigate('sessions')}/>}
-        {view === 'models' && <ModelsEditor csrf={snapshot.csrf} stale={stale} currentRevision={snapshot.modelsRevision} setDirty={setDirty}/>}
-        {view === 'settings' && <><Heading eyebrow="Installation" title="Settings">Read-only installation status. Change installation settings on the server; model settings are edited in Models.</Heading><section className="panel"><h2>Installed configuration</h2><dl className="settings-grid"><div><dt>Nightly automation</dt><dd>{snapshot.scanConfigured === false ? 'Scan not configured (optional)' : snapshot.automation === undefined ? 'Not reported' : snapshot.automation ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Test mode</dt><dd>{snapshot.testMode === undefined ? 'Not reported' : snapshot.testMode ? 'Enabled — no external publication' : 'Disabled'}</dd></div><div><dt>Next scan</dt><dd>{nextScan(snapshot)}</dd></div><div><dt>Config location</dt><dd><code>/config/config.toml</code> <span className="muted">(default; active path not reported)</span></dd></div></dl></section></>}
+        {view === 'models' && <ModelsEditor csrf={snapshot.csrf} stale={stale} currentRevision={snapshot.modelsRevision} setDirty={setDirty} onViewWorkflow={() => navigate('workflow')}/>}
+        {view === 'workflow' && <ProcessingView key={runId || 'workflow'} runs={runs} initialRunId={runId} onOpenWorkbench={id => navigate('workbench', id)} onModels={() => navigate('models')}/>}
+        {view === 'settings' && <><Heading eyebrow="Installation" title="Settings">Read-only installation status. Change installation settings on the server; model routes are edited in Models.</Heading><section className="panel"><h2>Installed configuration</h2><dl className="settings-grid"><div><dt>Nightly automation</dt><dd>{snapshot.scanConfigured === false ? 'Scan not configured (optional)' : snapshot.automation === undefined ? 'Not reported' : snapshot.automation ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Test mode</dt><dd>{snapshot.testMode === undefined ? 'Not reported' : snapshot.testMode ? 'Enabled — no external publication' : 'Disabled'}</dd></div><div><dt>Next scan</dt><dd>{nextScan(snapshot)}</dd></div><div><dt>Config location</dt><dd><code>/config/config.toml</code> <span className="muted">(default; active path not reported)</span></dd></div></dl></section><PreferencesEditor csrf={snapshot.csrf} stale={stale} setDirty={setDirty} onOpenModels={() => navigate('models')}/></>}
         {view === 'library' && <SourceLibrary csrf={snapshot.csrf} stale={stale} setDirty={setDirty} setNavigationBusy={setLibraryBusy}/>}
-      {view === 'workbench' && (() => {const run = runs.find(r => r.id === runId); return run ? <Workbench key={run.id} run={run} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty}/> : <><Heading eyebrow="Workbench" title="Session not found"/><button onClick={() => navigate('sessions')}>Return to sessions</button></>})()}
+      {view === 'workbench' && (() => {const run = runs.find(r => r.id === runId); return run ? <Workbench key={run.id} run={run} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} onProcessing={id => navigate('workflow', id)}/> : <><Heading eyebrow="Workbench" title="Session not found"/><button onClick={() => navigate('sessions')}>Return to sessions</button></>})()}
     </main></div></>
 }
 
@@ -270,46 +272,8 @@ function ImportForm({initialCampaign, csrf, stale, testMode, setDirty, campaigns
       </fieldset><ErrorNotice error={mutation.error}/>{mutation.isSuccess && <div role="status">Recording imported. <button type="button" onClick={sessions}>Open Sessions to continue →</button></div>}</form></>
 }
 
-function ModelDiff({original, proposed}: {original:string; proposed:string}) {
-  const a = original.split('\n'), b = proposed.split('\n')
-  let start = 0, end = 0
-  while (start < Math.min(a.length,b.length) && a[start] === b[start]) start++
-  while (end < Math.min(a.length,b.length)-start && a[a.length-1-end] === b[b.length-1-end]) end++
-  return <div className="form-grid"><div><h3>Original · removed lines</h3><pre>{a.slice(start,a.length-end).map((line,i) => `− ${start+i+1}: ${line}`).join('\n') || 'No removed lines'}</pre></div><div><h3>Proposed · added lines</h3><pre>{b.slice(start,b.length-end).map((line,i) => `+ ${start+i+1}: ${line}`).join('\n') || 'No added lines'}</pre></div></div>
-}
 
-function ModelsEditor({csrf, stale, currentRevision, setDirty}: {csrf:string; stale:boolean; currentRevision:string; setDirty:(dirty:boolean)=>void}) {
-  const qc = useQueryClient()
-  const query = useQuery({queryKey:modelsKey, queryFn:() => request<Models>('/models')})
-  const [draft, setDraft] = useState<Models|null>(null)
-  const [showDiff, setShowDiff] = useState(false)
-  const base = draft === null ? query.data : draft
-  const [text, setText] = useState('')
-  const value = draft === null ? query.data?.text ?? '' : text
-  const [invalid, setInvalid] = useState<Record<string,string>>({})
-  const hasInvalid = Object.keys(invalid).length > 0
-  const ast = modelForm(value)
-  const advanced = useRef<HTMLDetailsElement>(null)
-  useEffect(() => {if (!ast && advanced.current) advanced.current.open = true},[ast])
-  const dirty = draft !== null && (value !== draft.text || hasInvalid)
-  const conflict = dirty && (draft.revision !== query.data?.revision || (currentRevision && currentRevision !== draft.revision))
-  useEffect(() => {setDirty(dirty); if (!dirty) setDraft(null)},[dirty,draft,setDirty])
-  const discard = () => {setDraft(null); setInvalid({}); setShowDiff(false)}
-  const change = (next:string) => {if (draft === null) setDraft(query.data!); setText(next); setShowDiff(false); if (mutation.isSuccess) mutation.reset()}
-  const invalidChange = (next:Record<string,string>) => {if (Object.keys(next).length && draft === null) {setDraft(query.data!); setText(value)}; setInvalid(next); setShowDiff(false); if (mutation.isSuccess) mutation.reset()}
-  const mutation = useMutation({mutationFn: () => request('/models', json('PUT',csrf,{text:value, revision:base!.revision,confirm:true})), onSuccess: async () => {await Promise.all([qc.invalidateQueries({queryKey:modelsKey}),qc.invalidateQueries({queryKey:snapshotKey})]); discard()}})
-  return <><Heading eyebrow="Configuration" title="Model settings">Configure the models that extract evidence, write drafts and review sessions. Changes apply only after you compare and explicitly save a new revision.</Heading>
-    {!query.data ? <><ErrorNotice error={query.error}/>{query.isError ? <button onClick={() => void query.refetch()}>Retry</button> : <p>Loading model configuration…</p>}</> : <section className="panel form"><p className="eyebrow">Revision <code>{base?.revision}</code></p>{conflict && <p className="notice" role="alert">Another model revision is current. Your local changes are preserved. Copy them before discarding to load the new revision.</p>}
-      {ast ? <ModelForm ast={ast} text={value} onChange={change} invalid={invalid} setInvalid={invalidChange} disabled={mutation.isPending}/> : <p role="alert" className="notice">The TOML cannot be parsed. Fix it in Advanced TOML; your draft is preserved.</p>}
-      {hasInvalid && <p role="alert" className="notice">Correct the highlighted form values before comparing or editing raw TOML. Nothing has been saved.</p>}
-      <details ref={advanced}><summary>Advanced TOML (all settings)</summary><p className="muted">The form and TOML share the same draft. Options not shown in the form are preserved. Never paste actual tokens.</p><p className="muted">Campaign context: <code>chronicle_context_words</code> defaults to 2000. <code>initialize_chronicle</code> defaults to false; enable it only when prior session notes exist but no campaign chronicle exists.</p><label>Model configuration (TOML)<textarea rows={18} spellCheck={false} value={value} disabled={mutation.isPending || hasInvalid} onChange={e => change(e.target.value)}/></label></details>
-      <p role="status" className="muted">{dirty ? 'Unsaved changes' : 'No unsaved changes'}</p>
-      <div className="actions"><button disabled={!dirty || hasInvalid || mutation.isPending} onClick={() => setShowDiff(!showDiff)}>{showDiff ? 'Hide comparison' : 'Compare changes'}</button><button disabled={!draft || mutation.isPending} onClick={() => {if (!dirty || window.confirm('Discard the unsaved model configuration?')) discard()}}>Discard changes</button></div>
-      {showDiff && <div className="diff"><h2>Review changes</h2><ModelDiff original={base?.text ?? ''} proposed={value}/><p className="muted">Changed line range; unchanged beginning and end are omitted.</p><button className="primary" disabled={!dirty || hasInvalid || !ast || !!conflict || stale || query.isError || mutation.isPending} onClick={() => {if(window.confirm('Save the proposed TOML as the new model configuration?')) mutation.mutate()}}>{mutation.isPending ? 'Saving…' : 'Confirm and save revision'}</button></div>}
-      <ErrorNotice error={mutation.error ?? query.error}/>{mutation.isSuccess && <p role="status">Model configuration saved.</p>}</section>}</>
-}
-
-function Workbench({run, csrf, stale, testMode, setDirty}: {run: Run; csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void}) {
+function Workbench({run, csrf, stale, testMode, setDirty, onProcessing}: {run: Run; csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void; onProcessing:(id:string)=>void}) {
   const qc = useQueryClient()
   const docs = run.documents ?? []
   const [selected, setSelected] = useState('')
@@ -364,7 +328,7 @@ function Workbench({run, csrf, stale, testMode, setDirty}: {run: Run; csrf:strin
   const shared = doc?.kind === 'full' && docs.length > 1
   const docEditLocked = docLocked
   return <><Heading eyebrow={`${run.date} / Session ${run.number}`} title={run.campaign}>{run.slot && `${run.slot} · `}{run.standalone ? 'Standalone session' : run.private ? 'Private import' : 'Managed session'}</Heading>
-    <div className="session-meta"><Status value={run.status}/><span>Run version {run.version}</span>{run.modelRevision && <span>Models <code>{run.modelRevision}</code></span>}</div>
+    <div className="session-meta"><Status value={run.status}/><span>Run version {run.version}</span>{run.modelRevision && <span>Models <code>{run.modelRevision}</code></span>}<button type="button" className="text-button" onClick={() => onProcessing(run.id)}>Processing details →</button></div>
     {run.reason && <p className="notice">{run.reason}</p>}{conflict && <p className="notice" role="alert">This session changed while you were editing. Your text and mapping are preserved; copy anything you need before discarding to reload the latest version.</p>}
     {dirty && <div className="notice"><span>Unsaved changes</span><button disabled={mutation.isPending} onClick={discard}>Discard changes</button></div>}
     <ErrorNotice error={mutation.error}/>{mutation.isSuccess && <p role="status" className="muted">Action recorded. Check the updated session below.</p>}

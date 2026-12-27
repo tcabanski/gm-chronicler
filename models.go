@@ -19,8 +19,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 const (
@@ -197,18 +195,22 @@ const (
 )
 
 type UsageReceipt struct {
-	Role            string `json:"role"`
-	Model           string `json:"model"`
-	Endpoint        string `json:"endpoint"`
-	PromptVersion   string `json:"prompt_version"`
-	RequestID       string `json:"request_id,omitempty"`
-	PromptTokens    *int   `json:"prompt_tokens"`
-	OutputTokens    *int   `json:"output_tokens"`
-	TotalTokens     *int   `json:"total_tokens"`
-	HTTPStatus      int    `json:"http_status,omitempty"`
-	EffectiveModel  string `json:"effective_model,omitempty"`
-	ElapsedMS       int64  `json:"elapsed_ms"`
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	Role             string `json:"role"`
+	Model            string `json:"model"`
+	Endpoint         string `json:"endpoint"`
+	PromptVersion    string `json:"prompt_version"`
+	RequestID        string `json:"request_id,omitempty"`
+	PromptTokens     *int   `json:"prompt_tokens"`
+	OutputTokens     *int   `json:"output_tokens"`
+	TotalTokens      *int   `json:"total_tokens"`
+	HTTPStatus       int    `json:"http_status,omitempty"`
+	EffectiveModel   string `json:"effective_model,omitempty"`
+	ElapsedMS        int64  `json:"elapsed_ms"`
+	ReasoningEffort  string `json:"reasoning_effort,omitempty"`
+	Operation        string `json:"operation,omitempty"`
+	DocumentKind     string `json:"document_kind,omitempty"`
+	DocumentRevision *int   `json:"document_revision,omitempty"`
+	RewriteAttempt   *int   `json:"rewrite_attempt,omitempty"`
 }
 
 type ModelRoute struct {
@@ -264,14 +266,11 @@ func LoadModels(path string) (*Models, error) {
 	if err != nil || len(data) > 64*1024 {
 		return nil, errors.New("cannot read model configuration or it exceeds 64 KiB")
 	}
-	var m Models
-	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&m); err != nil {
-		return nil, errors.New("invalid model configuration TOML")
-	}
-	if err := m.Validate(); err != nil {
+	m, err := resolveStandaloneModelText(data)
+	if err != nil {
 		return nil, err
 	}
-	return &m, nil
+	return m, nil
 }
 
 var credentialName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -905,6 +904,7 @@ func (m *Models) extract(ctx context.Context, cues []SourceCue, correction strin
 		prompt += "\nPrevious attempt failed local validation: " + correction + ". Return a fresh complete ledger for these cues only; check every coverage row and exact quote."
 	}
 	text, receipt, err := m.complete(ctx, "evidence", EvidencePromptVersion, m.Evidence, prompt, cues, true)
+	receipt.Operation = "evidence"
 	if err != nil {
 		return e, receipt, err
 	}
@@ -1107,6 +1107,9 @@ func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...st
 		}
 	}
 	text, receipt, err := m.complete(ctx, role, version, writer, prompt, input, targeted)
+	receipt.Operation = role
+	receipt.DocumentKind = kind
+	receipt.RewriteAttempt = intPointer(input.Rewrite)
 	if err != nil || (!targeted && !input.whole) {
 		return text, receipt, err
 	}
@@ -1277,6 +1280,9 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 		Input     DocumentInput `json:"input"`
 		Candidate string        `json:"candidate"`
 	}{input, document}, true)
+	receipt.Operation = "review"
+	receipt.DocumentKind = kind
+	receipt.RewriteAttempt = intPointer(input.Rewrite)
 	if err != nil {
 		return review, receipt, err
 	}

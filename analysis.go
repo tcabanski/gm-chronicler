@@ -629,6 +629,22 @@ func combineAnalysis(batches []analysisBatch, cues []SourceCue) (analysisResult,
 	return out, rangesFor(cues, disputed)
 }
 
+func analysisOperation(role, version string) string {
+	if role == "verifier" {
+		if strings.HasPrefix(version, verifierVersion+"-global") {
+			return "reconciliation"
+		}
+		return "verification"
+	}
+	if role == "analyst" {
+		if strings.HasPrefix(version, researchSelectionVersion) {
+			return "research"
+		}
+		return "analysis"
+	}
+	return role
+}
+
 // Screen every private response before parsing or retaining any derived state.
 func (a *App) analysisSafe(m *Models, text string) bool {
 	if escapedSecret(text, a.clientSecret) {
@@ -671,6 +687,7 @@ func (a *App) analysisCall(r *Run, m *Models, data RunData, role, version string
 			return err
 		}
 		text, u, err := m.complete(context.Background(), role, version, route, prompt, input, true)
+		u.Operation = analysisOperation(role, version)
 		a.usage(*r, u)
 		if err != nil {
 			return editorialFailure(role, u, err)

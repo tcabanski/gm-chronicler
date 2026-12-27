@@ -221,18 +221,19 @@ func TestModelTransportBoundaries(t *testing.T) {
 		t.Fatalf("example config: %v", err)
 	}
 	for _, kind := range []string{"full", "snarky", "dramatic", "limerick", "campaign so far", "teaser"} {
-		want := "medium"
-		if kind == "full" || kind == "snarky" || kind == "dramatic" {
-			want = "high"
-		}
-		if m.writerRoute(kind, 0).ReasoningEffort != want || m.writerRoute(kind, 1).ReasoningEffort != want || m.writerRoute(kind, 2).ReasoningEffort != "high" {
-			t.Fatalf("wrong example writer effort: %s", kind)
+		for _, rewrite := range []int{0, 1, 2} {
+			if m.writerRoute(kind, rewrite).ReasoningEffort != "high" {
+				t.Fatalf("wrong example writer effort: %s at %d", kind, rewrite)
+			}
 		}
 	}
 	for _, route := range []ModelRoute{m.Evidence, *m.Verifier, *m.Correction, m.Reviewer} {
 		if route.ReasoningEffort != "high" {
 			t.Fatal("wrong example control effort", route.Model)
 		}
+	}
+	if m.Evidence.Model != m.Reviewer.Model || m.Verifier.Model != m.Writer.Model || m.Correction.Model != "economy-model-placeholder" {
+		t.Fatal("wrong example tier assignment")
 	}
 }
 

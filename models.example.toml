@@ -1,63 +1,45 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Example only: replace placeholder models and URL with installation-allowlisted routes.
-allowed_endpoints = ["https://example.invalid/v1/chat/completions"]
-# For 9Router, list the exact endpoint here to disable provider transcript reduction.
+# Example only: replace placeholder model names and endpoint. The connection
+# endpoint must appear in config.toml model_endpoints with a model_credentials
+# binding; credentials are never configured or edited here.
+connection = "https://example.invalid/v1/chat/completions"
+# Optional 9Router token-saver bypass; must match the connection endpoint.
 # nine_router_bypass_endpoints = ["https://example.invalid/v1/chat/completions"]
 timeout_seconds = 240
 max_response_bytes = 2097152
 # max_rewrites = 2
 # chronicle_context_words = 2000
 # initialize_chronicle = false
-# Whole-session mode is enabled by [verifier]. Remove it for legacy evidence mode.
-# Conservative byte budget; actual model contexts must support the configured limits.
+# Whole-session mode is enabled by the optional [verifier] table below.
 whole_input_bytes = 400000
 
-[evidence]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "highest-analysis-model"
-credential_file = "/run/secrets/model_api_key"
+[tiers.premium]
+# Evidence, research and independent document reviewers.
+model = "premium-model-placeholder"
+reasoning_effort = "high"
 max_tokens = 16000
 context_tokens = 512000
-reasoning_effort = "high"
 
+[tiers.standard]
+# Verification, all writers and compression, including limerick candidates.
+model = "standard-model-placeholder"
+reasoning_effort = "high"
+max_tokens = 16000
+context_tokens = 512000
+
+[tiers.economy]
+# GM-directed corrections. Remove the [correction] table to disable them.
+model = "economy-model-placeholder"
+reasoning_effort = "high"
+max_tokens = 16000
+context_tokens = 512000
+
+# Optional stages: present table enables the stage and inherits its tier.
+# Remove [verifier] to keep legacy evidence-window mode.
 [verifier]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "paidnew-verifier-model"
-credential_file = "/run/secrets/model_api_key"
-max_tokens = 16000
-context_tokens = 512000
-reasoning_effort = "high"
-
-# Explicit operator-directed corrections use this independent writer route;
-# ordinary automatic rewrites use the document's configured writer/escalation.
 [correction]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "highest-correction-model"
-credential_file = "/run/secrets/model_api_key"
-max_tokens = 16000
-context_tokens = 512000
-reasoning_effort = "high"
 
-[writer]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "paidnew-writer-model"
-# Alternatively use credential_env = "MODEL_API_KEY_FILE" (path in /run/secrets).
-credential_file = "/run/secrets/model_api_key"
-max_tokens = 16000
-context_tokens = 512000
-reasoning_effort = "high"
-
-[reviewer]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "highest-review-model"
-credential_file = "/run/secrets/model_api_key"
-max_tokens = 8000
-context_tokens = 512000
-reasoning_effort = "high"
-
-# Full writers and reviewers must fit every turn; oversized requests fail closed.
-# Compiled prose rubrics are the defaults. Optional prompts cannot override
-# evidence, privacy, safety or format rules. Policies apply at the rewrite cap.
+# Per-format technical limits and optional writing preferences.
 [documents.full]
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
@@ -66,64 +48,10 @@ acceptance_policy = "accept_with_warnings"
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
 
-# Specific overrides inherit category settings. Escalation is sticky, uses the
-# same endpoint and credential reference, and starts at the numbered rewrite.
-[documents.limerick.writer]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "paidnew-writer-model"
-credential_file = "/run/secrets/model_api_key"
-max_tokens = 16000
-context_tokens = 512000
-reasoning_effort = "medium"
-
-[[documents.limerick.writer_escalation]]
-from_rewrite = 2
-[documents.limerick.writer_escalation.route]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "paidnew-writer-model"
-credential_file = "/run/secrets/model_api_key"
-max_tokens = 16000
-context_tokens = 512000
-reasoning_effort = "high"
-
 [documents.cumulative]
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
-[documents.cumulative.writer]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "paidnew-writer-model"
-credential_file = "/run/secrets/model_api_key"
-max_tokens = 16000
-context_tokens = 512000
-reasoning_effort = "medium"
-
-[[documents.cumulative.writer_escalation]]
-from_rewrite = 2
-[documents.cumulative.writer_escalation.route]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "paidnew-writer-model"
-credential_file = "/run/secrets/model_api_key"
-max_tokens = 16000
-context_tokens = 512000
-reasoning_effort = "high"
 
 [documents.teaser]
 max_rewrites = 2
 acceptance_policy = "accept_with_warnings"
-[documents.teaser.writer]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "paidnew-writer-model"
-credential_file = "/run/secrets/model_api_key"
-max_tokens = 4000
-context_tokens = 512000
-reasoning_effort = "medium"
-
-[[documents.teaser.writer_escalation]]
-from_rewrite = 2
-[documents.teaser.writer_escalation.route]
-endpoint = "https://example.invalid/v1/chat/completions"
-model = "paidnew-writer-model"
-credential_file = "/run/secrets/model_api_key"
-max_tokens = 4000
-context_tokens = 512000
-reasoning_effort = "high"
