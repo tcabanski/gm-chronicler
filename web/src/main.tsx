@@ -20,12 +20,12 @@ function ErrorNotice({error}: {error: Error | null}) {return error && <p role="a
 function Empty({children}: {children: ReactNode}) {return <p className="muted empty">{children}</p>}
 function Heading({eyebrow, title, children}: {eyebrow: string; title: string; children?: ReactNode}) {return <header className="heading"><p className="eyebrow">{eyebrow}</p><h1>{title}</h1>{children && <p className="muted">{children}</p>}</header>}
 
-function RunList({runs, open}: {runs: Run[]; open: (id: string) => void}) {
+function RunList({runs}: {runs: Run[]}) {
   if (!runs.length) return <Empty>No sessions in this list.</Empty>
   return <ul className="ledger-list">{runs.map(r => <li key={r.id}>
     <div className="date-stamp"><strong>{r.date || 'Undated'}</strong><span>Session {r.number}</span></div>
     <div className="run-name"><h3>{r.campaign || 'Untitled campaign'}</h3><p>{r.slot && `${r.slot} · `}{r.standalone ? 'Standalone' : r.private ? 'Private import' : 'Managed'} · <Status value={r.status}/></p>{r.reason && <p className="muted">{r.reason}</p>}</div>
-    <button onClick={() => open(r.id)} aria-label={`Open ${r.campaign} session ${r.number}`}>Open session <span aria-hidden="true">→</span></button>
+    <a className="button" href={viewHref('workbench', r.id)} aria-label={`Open ${r.campaign} session ${r.number}`}>Open session <span aria-hidden="true">→</span></a>
   </li>)}</ul>
 }
 const reviewLevels: Highest[] = ['major', 'minor', 'suggestion', 'clean']
@@ -57,18 +57,41 @@ function DocumentReview({doc}: {doc: Document}) {
   return <ReviewFindings key={`${doc.kind}-${doc.revision}`} highest={verdict} verdict={verdict} findings={findings} plain={plain} state={doc.state}/>
 }
 
-function Activity({snapshot, open}: {snapshot: Snapshot; open: (id: string) => void}) {
+function Activity({snapshot}: {snapshot: Snapshot}) {
   const events = [...(snapshot.events ?? [])].sort((a,b) => b.sequence - a.sequence)
   return events.length ? <ol className="activity">{events.map(e => {
     const run = snapshot.runs?.find(r => r.id === e.run)
     return <li key={e.sequence}>
-      <time dateTime={e.at}>{stamp(e.at)}</time><div><strong>{label(e.stage)}</strong>{e.review ? <ReviewFindings prefix={<>{label(e.review.kind)} · Revision {e.review.revision} · {label(e.review.state)}</>} highest={e.review.highest} findings={e.review.findings ?? []} state={e.review.state}/> : <p>{e.detail}</p>}{e.run && <button className="text-button" onClick={() => open(e.run)}>{run?.campaign ?? e.run}{run?.number != null && ` · Session ${run.number}`} <span aria-hidden="true">→</span></button>}</div>
+      <time dateTime={e.at}>{stamp(e.at)}</time><div><strong>{label(e.stage)}</strong>{e.review ? <ReviewFindings prefix={<>{label(e.review.kind)} · Revision {e.review.revision} · {label(e.review.state)}</>} highest={e.review.highest} findings={e.review.findings ?? []} state={e.review.state}/> : <p>{e.detail}</p>}{e.run && <a className="text-button" href={viewHref('workbench', e.run)}>{run?.campaign ?? e.run}{run?.number != null && ` · Session ${run.number}`} <span aria-hidden="true">→</span></a>}</div>
     </li>
   })}</ol> : <Empty>No activity has been recorded.</Empty>
 }
 
 type View = 'morning' | 'sessions' | 'attention' | 'activity' | 'campaigns' | 'library' | 'import' | 'models' | 'workflow' | 'settings' | 'workbench'
 const navigation: {id: View; name: string}[] = [{id:'morning',name:'Morning report'},{id:'sessions',name:'Sessions'},{id:'attention',name:'Attention'},{id:'activity',name:'Activity'},{id:'campaigns',name:'Campaigns'},{id:'library',name:'Source library'},{id:'import',name:'Import recording'},{id:'models',name:'Models'},{id:'settings',name:'Settings'}]
+const views: View[] = [...navigation.map(n => n.id), 'workflow', 'workbench']
+type CampaignType = 'standalone' | 'linked'
+function viewHref(view: View, run = '', campaign = '', type: CampaignType | '' = '') {
+  const params = new URLSearchParams()
+  if (view !== 'morning') params.set('view', view)
+  if (run) params.set('run', run)
+  if (campaign) params.set('campaign', campaign)
+  if (campaign && type) params.set('type', type)
+  const query = params.toString()
+  return query ? `/?${query}` : '/'
+}
+type Route = {view: View; runId: string; campaignId: string | null; campaignType: CampaignType | null}
+function currentRoute(): Route {
+  const params = new URLSearchParams(window.location.search)
+  const requested = params.get('view') ?? 'morning'
+  const view = views.includes(requested as View) ? requested as View : 'morning'
+  const id = (key: string) => {
+    const value = params.get(key) ?? ''
+    return value.length <= 200 && !/[\u0000-\u001f\u007f]/.test(value) ? value : ''
+  }
+  const type = params.get('type')
+  return {view, runId: id('run'), campaignId: params.has('campaign') ? id('campaign') : null, campaignType: type === 'linked' || type === 'standalone' ? type : null}
+}
 const authMessages: Record<string,string> = {
   denied: 'Discord sign-in was denied because this account is not on the list. Ask a superadmin to add you, then try again.',
   cancelled: 'Discord sign-in was cancelled. Choose Sign in with Discord to try again.',
@@ -93,15 +116,15 @@ function SignedOut() {
 
 function App() {
   const qc = useQueryClient()
-  const [view, setView] = useState<View>('morning')
-  const [runId, setRunId] = useState('')
-  const [importCampaign, setImportCampaign] = useState<Campaign|null>(null)
+  const [route] = useState<Route>(currentRoute)
+  const view = route.view
   const [connection, setConnection] = useState<'connecting'|'live'|'stale'>('connecting')
   const [dirty, setDirty] = useState(false)
   const [libraryBusy, setLibraryBusy] = useState(false)
   const [signedOut, setSignedOut] = useState(false)
   const [logoutBusy, setLogoutBusy] = useState(false)
   const [logoutError, setLogoutError] = useState('')
+  const restoring = useRef(false)
   const heading = useRef<HTMLElement>(null)
   const query = useQuery({queryKey: snapshotKey, queryFn: () => request<Snapshot>('/snapshot'), enabled: !signedOut})
   const authError = query.error instanceof AuthError
@@ -133,18 +156,34 @@ function App() {
     return () => stream.close()
   }, [qc, authenticated])
   useEffect(() => {
-    if (!dirty) return
-    const warn = (event: BeforeUnloadEvent) => {event.preventDefault(); event.returnValue = ''}
+    if (!dirty && !libraryBusy) return
+    const warn = (event: BeforeUnloadEvent) => {
+      if (restoring.current) return
+      event.preventDefault(); event.returnValue = ''
+    }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
-  const navigate = (next: View, id = '', campaign:Campaign|null = null) => {
-    if (libraryBusy) return
-    if (next === view && (next !== 'workbench' || id === runId) && (next !== 'import' || campaign?.id === importCampaign?.id)) return
-    if (dirty && !window.confirm('Discard unsaved changes and leave this page?')) return
-    setDirty(false); setView(next); setRunId(id); setImportCampaign(campaign); requestAnimationFrame(() => heading.current?.focus())
-  }
-  const open = (id: string) => navigate('workbench', id)
+  }, [dirty, libraryBusy])
+  useEffect(() => {
+    const hide = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      restoring.current = true
+      document.documentElement.hidden = true
+    }
+    const restored = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      restoring.current = true
+      document.documentElement.hidden = true
+      window.location.reload()
+    }
+    window.addEventListener('pagehide', hide)
+    window.addEventListener('pageshow', restored)
+    return () => {window.removeEventListener('pagehide', hide); window.removeEventListener('pageshow', restored)}
+  }, [])
+  useEffect(() => {
+    if (!authenticated) return
+    requestAnimationFrame(() => heading.current?.focus())
+  }, [authenticated])
   const snapshot = query.data
   const runs = [...(snapshot?.runs ?? [])].sort((a,b) => b.date.localeCompare(a.date) || b.number - a.number)
   const issues = runs.filter(attention)
@@ -168,7 +207,7 @@ function App() {
     : <PublicShell><section className="auth-panel"><p role="status">Opening ledger…</p></section></PublicShell>
   return <><a className="skip" href="#main">Skip to content</a><div className="shell">
     <aside><div className="masthead"><p className="eyebrow">Campaign operations</p><div className="brand">GM Chronicler</div><p className="muted">The session ledger</p></div>
-      <nav aria-label="Main navigation">{navigation.map(n => <button key={n.id} disabled={libraryBusy} className={view === n.id ? 'active' : ''} aria-current={view === n.id ? 'page' : undefined} onClick={() => navigate(n.id)}>{n.name}{n.id === 'attention' && issues.length > 0 && <span className="count">{issues.length}</span>}</button>)}</nav>
+      <nav aria-label="Main navigation">{navigation.map(n => <a key={n.id} href={viewHref(n.id)} className={view === n.id ? 'active' : ''} aria-current={view === n.id ? 'page' : undefined} aria-disabled={libraryBusy || undefined} onClick={libraryBusy ? event => event.preventDefault() : undefined}>{n.name}{n.id === 'attention' && issues.length > 0 && <span className="count">{issues.length}</span>}</a>)}</nav>
       <div className="sidebar-foot"><span className="eyebrow">Publication policy</span><p>Private imports never publish. Standalone campaigns release manually; managed scans follow Scheduler policy.</p></div>
     </aside>
     <main id="main" ref={heading} tabIndex={-1}>
@@ -176,33 +215,46 @@ function App() {
       {(query.isError || connection === 'stale') && <div className="notice" role="alert">Live information may be out of date. Your edits are kept. <button onClick={() => void query.refetch()} disabled={query.isFetching}>Refresh ledger</button></div>}
       {logoutError && <div className="notice" role="alert">{logoutError} You are still signed in. Try signing out again when connected.</div>}
         {view === 'morning' && <><Heading eyebrow={new Date().toLocaleDateString(undefined,{weekday:'long',year:'numeric',month:'long',day:'numeric'})} title="Morning report">Review the latest sessions before anything leaves the ledger.</Heading>
-          <div className="morning-grid"><section className="lead"><p className="eyebrow">Next action</p>{next ? <><h2>{next.campaign} · session {next.number}</h2><p className="muted">{next.date} · {label(next.status)}{next.reason && ` — ${next.reason}`}</p><button className="primary" onClick={() => open(next.id)}>Open session workbench →</button></> : <><h2>Ledger is clear</h2><p className="muted">No session needs a decision right now. {snapshot.scanConfigured === false ? 'Open Campaigns to set up or import a standalone session. Scheduler and automatic scans are optional.' : 'Scan linked recordings or upload a recording from Campaigns.'}</p>{snapshot.scanConfigured === false ? <button className="primary" onClick={() => navigate('campaigns')}>Open campaigns →</button> : <button className="primary" disabled={scan.isPending || snapshot.scanning || stale} onClick={() => scan.mutate()}>{(scan.isPending || snapshot.scanning) ? 'Scanning…' : 'Scan for recordings'}</button>}</>}</section>
-          <div className="summary"><div><span className="eyebrow">Sessions</span><strong>{runs.length}</strong><button className="text-button" onClick={() => navigate('sessions')}>View ledger →</button></div><div><span className="eyebrow">Need attention</span><strong>{issues.length}</strong><button className="text-button" onClick={() => navigate('attention')}>Review queue →</button></div><div><span className="eyebrow">Next scan</span><strong className="scan-date">{nextScan(snapshot)}</strong>{snapshot.scanConfigured === false ? <span className="muted">Scheduler and Drive optional</span> : <button disabled={scan.isPending || snapshot.scanning || stale} className="text-button" onClick={() => scan.mutate()}>{(scan.isPending || snapshot.scanning) ? 'Scanning…' : 'Scan now →'}</button>}</div></div></div><ErrorNotice error={scan.error}/>
-          <section><div className="section-heading"><h2>Recent sessions</h2><button className="text-button" onClick={() => navigate('sessions')}>All sessions →</button></div><RunList runs={runs.slice(0,5)} open={open}/></section></>}
-        {view === 'sessions' && <><Heading eyebrow="Session index" title="Sessions">Recordings, drafts and release records by session date.</Heading><RunList runs={runs} open={open}/></>}
-        {view === 'attention' && <><Heading eyebrow="Review queue" title="Attention">Sessions with unresolved work, findings or a local failure.</Heading><RunList runs={issues} open={open}/></>}
-        {view === 'activity' && <><Heading eyebrow={`Ledger entry ${snapshot.sequence}`} title="Activity">Processing and release history, newest first.</Heading><Activity snapshot={snapshot} open={open}/></>}
-        {view === 'campaigns' && <><Heading eyebrow="Campaign register" title="Campaigns">Set up standalone campaigns or find campaigns managed by Scheduler.</Heading><CampaignDirectory csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} upload={c=>navigate('import','',c)} sessions={()=>navigate('sessions')}/></>}
+          <div className="morning-grid"><section className="lead"><p className="eyebrow">Next action</p>{next ? <><h2>{next.campaign} · session {next.number}</h2><p className="muted">{next.date} · {label(next.status)}{next.reason && ` — ${next.reason}`}</p><a className="button primary" href={viewHref('workbench', next.id)}>Open session workbench →</a></> : <><h2>Ledger is clear</h2><p className="muted">No session needs a decision right now. {snapshot.scanConfigured === false ? 'Open Campaigns to set up or import a standalone session. Scheduler and automatic scans are optional.' : 'Scan linked recordings or upload a recording from Campaigns.'}</p>{snapshot.scanConfigured === false ? <a className="button primary" href={viewHref('campaigns')}>Open campaigns →</a> : <button className="primary" disabled={scan.isPending || snapshot.scanning || stale} onClick={() => scan.mutate()}>{(scan.isPending || snapshot.scanning) ? 'Scanning…' : 'Scan for recordings'}</button>}</>}</section>
+          <div className="summary"><div><span className="eyebrow">Sessions</span><strong>{runs.length}</strong><a className="text-button" href={viewHref('sessions')}>View ledger →</a></div><div><span className="eyebrow">Need attention</span><strong>{issues.length}</strong><a className="text-button" href={viewHref('attention')}>Review queue →</a></div><div><span className="eyebrow">Next scan</span><strong className="scan-date">{nextScan(snapshot)}</strong>{snapshot.scanConfigured === false ? <span className="muted">Scheduler and Drive optional</span> : <button disabled={scan.isPending || snapshot.scanning || stale} className="text-button" onClick={() => scan.mutate()}>{(scan.isPending || snapshot.scanning) ? 'Scanning…' : 'Scan now →'}</button>}</div></div></div><ErrorNotice error={scan.error}/>
+          <section><div className="section-heading"><h2>Recent sessions</h2><a className="text-button" href={viewHref('sessions')}>All sessions →</a></div><RunList runs={runs.slice(0,5)}/></section></>}
+        {view === 'sessions' && <><Heading eyebrow="Session index" title="Sessions">Recordings, drafts and release records by session date.</Heading><RunList runs={runs}/></>}
+        {view === 'attention' && <><Heading eyebrow="Review queue" title="Attention">Sessions with unresolved work, findings or a local failure.</Heading><RunList runs={issues}/></>}
+        {view === 'activity' && <><Heading eyebrow={`Ledger entry ${snapshot.sequence}`} title="Activity">Processing and release history, newest first.</Heading><Activity snapshot={snapshot}/></>}
+        {view === 'campaigns' && <><Heading eyebrow="Campaign register" title="Campaigns">Set up standalone campaigns or find campaigns managed by Scheduler.</Heading><CampaignDirectory csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} importHref={id => viewHref('import', '', id, 'standalone')} sessionsHref={viewHref('sessions')}/></>}
 
-        {view === 'import' && <ImportForm key={importCampaign?.id ?? 'private'} initialCampaign={importCampaign} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} campaigns={()=>navigate('campaigns')} sessions={()=>navigate('sessions')}/>}
-        {view === 'models' && <ModelsEditor csrf={snapshot.csrf} stale={stale} currentRevision={snapshot.modelsRevision} setDirty={setDirty} onViewWorkflow={() => navigate('workflow')}/>}
-        {view === 'workflow' && <ProcessingView key={runId || 'workflow'} runs={runs} initialRunId={runId} onOpenWorkbench={id => navigate('workbench', id)} onModels={() => navigate('models')}/>}
-        {view === 'settings' && <><Heading eyebrow="Installation" title="Settings">Read-only installation status. Change installation settings on the server; model routes are edited in Models.</Heading><section className="panel"><h2>Installed configuration</h2><dl className="settings-grid"><div><dt>Nightly automation</dt><dd>{snapshot.scanConfigured === false ? 'Scan not configured (optional)' : snapshot.automation === undefined ? 'Not reported' : snapshot.automation ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Test mode</dt><dd>{snapshot.testMode === undefined ? 'Not reported' : snapshot.testMode ? 'Enabled — no external publication' : 'Disabled'}</dd></div><div><dt>Next scan</dt><dd>{nextScan(snapshot)}</dd></div><div><dt>Config location</dt><dd><code>/config/config.toml</code> <span className="muted">(default; active path not reported)</span></dd></div></dl></section><PreferencesEditor csrf={snapshot.csrf} stale={stale} setDirty={setDirty} onOpenModels={() => navigate('models')}/></>}
+        {view === 'import' && <ImportForm key={route.campaignId ?? 'private'} campaignId={route.campaignId} campaignType={route.campaignType} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} campaignsHref={viewHref('campaigns')} sessionsHref={viewHref('sessions')}/>}
+        {view === 'models' && <ModelsEditor csrf={snapshot.csrf} stale={stale} currentRevision={snapshot.modelsRevision} setDirty={setDirty} workflowHref={viewHref('workflow')}/>}
+        {view === 'workflow' && <ProcessingView key={route.runId || 'workflow'} runs={runs} initialRunId={route.runId} workbenchHref={id => viewHref('workbench', id)} modelsHref={viewHref('models')} onSelect={id => window.location.assign(viewHref('workflow', id))}/>}
+        {view === 'settings' && <><Heading eyebrow="Installation" title="Settings">Read-only installation status. Change installation settings on the server; model routes are edited in Models.</Heading><section className="panel"><h2>Installed configuration</h2><dl className="settings-grid"><div><dt>Nightly automation</dt><dd>{snapshot.scanConfigured === false ? 'Scan not configured (optional)' : snapshot.automation === undefined ? 'Not reported' : snapshot.automation ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Test mode</dt><dd>{snapshot.testMode === undefined ? 'Not reported' : snapshot.testMode ? 'Enabled — no external publication' : 'Disabled'}</dd></div><div><dt>Next scan</dt><dd>{nextScan(snapshot)}</dd></div><div><dt>Config location</dt><dd><code>/config/config.toml</code> <span className="muted">(default; active path not reported)</span></dd></div></dl></section><PreferencesEditor csrf={snapshot.csrf} stale={stale} setDirty={setDirty} modelsHref={viewHref('models')}/></>}
         {view === 'library' && <SourceLibrary csrf={snapshot.csrf} stale={stale} setDirty={setDirty} setNavigationBusy={setLibraryBusy}/>}
-      {view === 'workbench' && (() => {const run = runs.find(r => r.id === runId); return run ? <Workbench key={run.id} run={run} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} onProcessing={id => navigate('workflow', id)}/> : <><Heading eyebrow="Workbench" title="Session not found"/><button onClick={() => navigate('sessions')}>Return to sessions</button></>})()}
+      {view === 'workbench' && (() => {const run = runs.find(r => r.id === route.runId); return run ? <Workbench key={run.id} run={run} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty}/> : <><Heading eyebrow="Workbench" title="Session not found"/><a className="button" href={viewHref('sessions')}>Return to sessions</a></>})()}
     </main></div></>
 }
 
-function ImportForm({initialCampaign, csrf, stale, testMode, setDirty, campaigns, sessions}: {initialCampaign:Campaign|null; csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void; campaigns:()=>void; sessions:()=>void}) {
+function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, campaignsHref, sessionsHref}: {campaignId:string|null; campaignType:CampaignType|null; csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void; campaignsHref:string; sessionsHref:string}) {
   const qc = useQueryClient()
   const query = useCampaigns()
-  const [selected, setSelected] = useState<Campaign|null>(initialCampaign)
+  const [selected, setSelected] = useState<Campaign|null>(null)
   const [nextAt, setNextAt] = useState('')
   const [linked, setLinked] = useState<Pick<Campaign,'id'|'name'>|null>(null)
   const [linkedSlot, setLinkedSlot] = useState('')
   const [fileName, setFileName] = useState('')
+  const [detached, setDetached] = useState(campaignId === null)
   const local = query.data?.local ?? []
   const linkedCampaigns = query.data?.scheduler === 'connected' ? query.data.linked ?? [] : []
+  useEffect(() => {
+    if (campaignId === null || detached || selected || linked || !query.data) return
+    const localCampaign = campaignType !== 'linked' ? (query.data.local ?? []).find(c => c.id === campaignId) : undefined
+    const linkedCampaign = campaignType !== 'standalone' ? (query.data.scheduler === 'connected' ? query.data.linked ?? [] : []).find(c => c.id === campaignId) : undefined
+    const ambiguous = campaignType === null && !!localCampaign && !!linkedCampaign
+    if (ambiguous) return
+    if (localCampaign) setSelected(localCampaign)
+    else if (linkedCampaign) setLinked(linkedCampaign)
+  }, [campaignId, campaignType, detached, selected, linked, query.data])
+  const pinned = campaignId !== null && !detached
+  const pinnedPending = pinned && !selected && !linked && query.isPending
+  const pinnedUnavailable = pinned && !selected && !linked && !query.isPending
   const current = local.find(c=>c.id === selected?.id)
   const linkedCurrent = linkedCampaigns.find(c=>c.id === linked?.id)
   const conflict = !!selected && !!query.data && selected.revision !== current?.revision
@@ -214,7 +266,7 @@ function ImportForm({initialCampaign, csrf, stale, testMode, setDirty, campaigns
   const slot = slots.data?.find(s=>s.id === linkedSlot)
   const form = useRef<HTMLFormElement>(null)
   const fileError = !!linked && !!fileName && !/\.zip$/i.test(fileName)
-  const blocked = stale || (!!(selected || linked) && (query.isError || query.isFetching)) || (!!selected && (!current || conflict)) || (!!linked && (!linkedCurrent || slots.isFetching || slots.isError || !slot || fileError))
+  const blocked = stale || pinnedPending || pinnedUnavailable || (!!(selected || linked) && (query.isError || query.isFetching)) || (!!selected && (!current || conflict)) || (!!linked && (!linkedCurrent || slots.isFetching || slots.isError || !slot || fileError))
   const mutation = useMutation({mutationFn: (body:FormData) => request('/import', {method:'POST', headers:{'X-CSRF-Token': csrf}, body}), onError:()=>{if(selected || linked) void query.refetch(); if(linked) void slots.refetch()}, onSuccess: async () => {form.current?.reset(); setNextAt(''); setLinkedSlot(''); setFileName(''); setDirty(false); await qc.invalidateQueries({queryKey:snapshotKey})}})
   const submit = (e:FormEvent<HTMLFormElement>) => {
     e.preventDefault(); if(blocked || mutation.isPending) return
@@ -233,22 +285,29 @@ function ImportForm({initialCampaign, csrf, stale, testMode, setDirty, campaigns
     }
     mutation.mutate(body)
   }
-  return <><Heading eyebrow="Manual intake" title="Import a recording">{linked ? 'Upload a completed Scheduler session for private review and local downloads.' : selected ? testMode ? 'Upload a standalone session for review only. Test mode prevents publication.' : 'Upload a standalone session for manual review, approval and a separate release to its configured destinations.' : 'Private imports never publish, even after approval. Review documents and download them locally.'}</Heading>
+  const importValue = linked ? `linked:${linked.id}` : selected ? `standalone:${selected.id}` : pinnedPending ? '__pending' : pinnedUnavailable ? '__unavailable' : ''
+  return <><Heading eyebrow="Manual intake" title="Import a recording">{linked ? 'Upload a completed Scheduler session for private review and local downloads.' : selected ? testMode ? 'Upload a standalone session for review only. Test mode prevents publication.' : 'Upload a standalone session for manual review, approval and a separate release to its configured destinations.' : pinnedPending ? 'Checking the pinned campaign before import.' : pinnedUnavailable ? 'The pinned campaign is unavailable. No private import has been selected.' : 'Private imports never publish, even after approval. Review documents and download them locally.'}</Heading>
     <form className="panel form intake-form" ref={form} onSubmit={submit} onChange={() => {setDirty(true); if (mutation.isSuccess) mutation.reset()}}>
       <fieldset disabled={mutation.isPending}><legend>Import type</legend>
-        <label>Import type<select aria-label="Import type" value={linked ? `linked:${linked.id}` : selected ? `standalone:${selected.id}` : ''} onChange={e=>{
+        <label>Import type<select aria-label="Import type" value={importValue} onChange={e=>{
           const value = e.target.value
-          setSelected(local.find(c=>`standalone:${c.id}`===value) ?? null)
-          setLinked(linkedCampaigns.find(c=>`linked:${c.id}`===value) ?? null)
+          if (value.startsWith('__')) return
+          const nextSelected = local.find(c=>`standalone:${c.id}`===value) ?? null
+          const nextLinked = linkedCampaigns.find(c=>`linked:${c.id}`===value) ?? null
+          setDetached(true)
+          setSelected(nextSelected)
+          setLinked(nextLinked)
           setLinkedSlot(''); setNextAt(''); mutation.reset()
-        }}><option value="">Private import (never publishes)</option>{selected && !current && <option value={`standalone:${selected.id}`}>{selected.name} (unavailable)</option>}{local.map(c=><option key={c.id} value={`standalone:${c.id}`}>Standalone · {c.name}</option>)}{linked && !linkedCurrent && <option value={`linked:${linked.id}`}>{linked.name} (unavailable)</option>}{linkedCampaigns.map(c=><option key={c.id} value={`linked:${c.id}`}>Linked · {c.name} (private)</option>)}</select></label>
-        <p className="muted">Import linked sessions privately or use configured scans for managed intake. Scheduler is optional for standalone and plain private imports. <button type="button" className="text-button" onClick={campaigns}>Manage campaigns →</button></p>
+          window.history.replaceState(null, '', viewHref('import', '', nextSelected?.id ?? nextLinked?.id ?? '', nextSelected ? 'standalone' : nextLinked ? 'linked' : ''))
+        }}><option value="">Private import (never publishes)</option>{pinnedPending && <option value="__pending">Checking campaign…</option>}{pinnedUnavailable && <option value="__unavailable">Unavailable campaign</option>}{selected && !current && <option value={`standalone:${selected.id}`}>{selected.name} (unavailable)</option>}{local.map(c=><option key={`standalone:${c.id}`} value={`standalone:${c.id}`}>Standalone · {c.name}</option>)}{linked && !linkedCurrent && <option value={`linked:${linked.id}`}>{linked.name} (unavailable)</option>}{linkedCampaigns.map(c=><option key={`linked:${c.id}`} value={`linked:${c.id}`}>Linked · {c.name} (private)</option>)}</select></label>
+        <p className="muted">Import linked sessions privately or use configured scans for managed intake. Scheduler is optional for standalone and plain private imports. <a className="text-button" href={campaignsHref}>Manage campaigns →</a></p>
         {query.isPending && <p role="status">Looking up campaigns…</p>}
-        {query.error && <p className="notice" role="alert">{query.error.message} Plain private import still works.</p>}
+        {query.error && <p className="notice" role="alert">{query.error.message} {pinned ? 'The pinned campaign could not be verified; choose another import type to continue.' : 'Plain private import still works.'}</p>}
         {query.data?.scheduler === 'unavailable' && <p className="notice" role="alert">Scheduler unavailable. Refresh campaigns to import a linked session; other import types still work.</p>}
         {query.data?.scheduler === 'disconnected' && <p className="muted" role="status">Scheduler disconnected. Standalone and plain private imports are available.</p>}
         {query.data?.scheduler === 'connected' && !linkedCampaigns.length && <p role="status" className="muted">No linked campaigns available.</p>}
-        {(selected || linked || query.error || query.data?.scheduler !== 'connected') && <button type="button" disabled={query.isFetching} onClick={()=>void query.refetch()}>Refresh campaigns</button>}
+        {pinnedUnavailable && <p role="alert" className="notice">Pinned campaign is unavailable or not authorized. Your selection has not changed to a private import; refresh campaigns or explicitly choose another import type.</p>}
+        {(selected || linked || pinned || query.error || query.data?.scheduler !== 'connected') && <button type="button" disabled={query.isFetching} onClick={()=>void query.refetch()}>Refresh campaigns</button>}
         {linked && !linkedCurrent && !query.isFetching && <p role="alert" className="notice">Linked campaign unavailable. Refresh campaigns or choose another import type.</p>}
         {linked && <p className="muted">This import freezes the campaign roster and history for the selected session. It never claims the session in Scheduler or publishes.</p>}
         {selected && <Targets campaign={selected} testMode={testMode}/>}
@@ -269,11 +328,11 @@ function ImportForm({initialCampaign, csrf, stale, testMode, setDirty, campaigns
         <div className="form-grid" hidden={!!linked}><label hidden={!!selected}>Campaign<input name="campaign" disabled={!!(selected || linked)} required={!selected && !linked}/></label><label hidden={!!selected}>Slot reference (optional)<input name="slot" disabled={!!(selected || linked)}/></label><label>Session date<input type="date" name="date" required={!linked} disabled={!!linked}/></label><label>Session number<input type="number" name="number" min="0" step="1" required={!linked} disabled={!!linked}/></label></div>
         {selected?.foundryPosting && <label>Next session (local time)<input type="datetime-local" required value={nextAt} onChange={e=>setNextAt(e.target.value)}/></label>}
         <button className="primary" disabled={blocked} type="submit">{mutation.isPending ? 'Importing…' : selected ? 'Import standalone session' : 'Import privately'}</button>
-      </fieldset><ErrorNotice error={mutation.error}/>{mutation.isSuccess && <div role="status">Recording imported. <button type="button" onClick={sessions}>Open Sessions to continue →</button></div>}</form></>
+      </fieldset><ErrorNotice error={mutation.error}/>{mutation.isSuccess && <div role="status">Recording imported. <a className="button" href={sessionsHref}>Open Sessions to continue →</a></div>}</form></>
 }
 
 
-function Workbench({run, csrf, stale, testMode, setDirty, onProcessing}: {run: Run; csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void; onProcessing:(id:string)=>void}) {
+function Workbench({run, csrf, stale, testMode, setDirty}: {run: Run; csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void}) {
   const qc = useQueryClient()
   const docs = run.documents ?? []
   const [selected, setSelected] = useState('')
@@ -328,7 +387,7 @@ function Workbench({run, csrf, stale, testMode, setDirty, onProcessing}: {run: R
   const shared = doc?.kind === 'full' && docs.length > 1
   const docEditLocked = docLocked
   return <><Heading eyebrow={`${run.date} / Session ${run.number}`} title={run.campaign}>{run.slot && `${run.slot} · `}{run.standalone ? 'Standalone session' : run.private ? 'Private import' : 'Managed session'}</Heading>
-    <div className="session-meta"><Status value={run.status}/><span>Run version {run.version}</span>{run.modelRevision && <span>Models <code>{run.modelRevision}</code></span>}<button type="button" className="text-button" onClick={() => onProcessing(run.id)}>Processing details →</button></div>
+    <div className="session-meta"><Status value={run.status}/><span>Run version {run.version}</span>{run.modelRevision && <span>Models <code>{run.modelRevision}</code></span>}<a className="text-button" href={viewHref('workflow', run.id)}>Processing details →</a></div>
     {run.reason && <p className="notice">{run.reason}</p>}{conflict && <p className="notice" role="alert">This session changed while you were editing. Your text and mapping are preserved; copy anything you need before discarding to reload the latest version.</p>}
     {dirty && <div className="notice"><span>Unsaved changes</span><button disabled={mutation.isPending} onClick={discard}>Discard changes</button></div>}
     <ErrorNotice error={mutation.error}/>{mutation.isSuccess && <p role="status" className="muted">Action recorded. Check the updated session below.</p>}

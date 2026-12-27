@@ -21,6 +21,8 @@ Install and secure each service separately. They communicate through outbound, s
 4. Configure OpenAI-compatible chat-completions routes with distinct writer and reviewer models. Compatibility depends on the actual endpoint and model, not just the API label. Store provider keys in protected files under `secrets/`, and set exact endpoint and credential references in the installation allowlist in `config.toml`. Never put plaintext keys in model TOML.
 5. Run `docker compose up --build -d`, open `http://127.0.0.1:8080` and sign in with Discord; only configured superadmins are accepted. The default HTTP port is published on loopback only. No host ASR, Node runtime or database server is needed.
 
+Browser views are ordinary shareable query-string URLs (for example `/?view=workbench&run=<id>`), so a view can be bookmarked or shared with another signed-in admin.
+
 Start with `test_mode = true`, `automation = false`, `auto_publish = false`. Test mode does **not** mock model calls: transcripts and campaign context may be sent to your configured model provider and incur costs. Obtain informed consent for recording and model processing. Treat Chronicler, its vault, state, backups and credentials as trusted access to private campaign material. All configured superadmins are fully trusted with full GM access; this is not a public hosting or per-player permission setup, and remote access or TLS termination is not provided. Standalone and automation behavior is unchanged, and sign-in does not depend on Scheduler.
 
 ## Choose how to work

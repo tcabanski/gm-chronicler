@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import {useEffect, useState, type ReactNode} from 'react'
+import type {ReactNode} from 'react'
 import {useInfiniteQuery, useQuery} from '@tanstack/react-query'
 import {label, request, stamp, type ProcessingEventType, type ProcessingResponse, type Run, type WorkflowDocument, type WorkflowResponse, type WorkflowRoute, type WorkflowStage, type WorkflowStep} from './api'
 
@@ -201,7 +201,7 @@ function EventCard({event}: {event: ProcessingEventType}) {
   </li>
 }
 
-function ProcessingDetails({selected, rows, onOpenWorkbench, onSelect}: {selected: string; rows: Run[]; onOpenWorkbench: (id: string) => void; onSelect: (id: string) => void}) {
+function ProcessingDetails({selected, missingSelection, rows, workbenchHref, onSelect}: {selected: string; missingSelection: boolean; rows: Run[]; workbenchHref: (id: string) => string; onSelect: (id: string) => void}) {
   const processing = useInfiniteQuery({
     queryKey: ['processing', selected],
     enabled: !!selected,
@@ -223,16 +223,21 @@ function ProcessingDetails({selected, rows, onOpenWorkbench, onSelect}: {selecte
         <p className="eyebrow">Session diagnostics</p>
         <h2 id="processing-details-title">Processing details</h2>
       </div>
-      {run && <button type="button" className="text-button" onClick={() => onOpenWorkbench(run.id)}>Open session workbench →</button>}
+      {run && <a className="text-button" href={workbenchHref(run.id)}>Open session workbench →</a>}
     </div>
     {!rows.length ? <p className="muted empty">No sessions are available.</p> : <>
       <label htmlFor="processing-session">Session</label>
-      <select id="processing-session" value={selected} onChange={event => onSelect(event.target.value)}>
+      <select id="processing-session" value={selected} onChange={event => {const id = event.target.value; if (id) onSelect(id)}}>
+        {!selected && <option value="">Choose a session</option>}
         {rows.map(row => <option key={row.id} value={row.id}>{row.date || 'Undated'} · Session {row.number} · {row.campaign || 'Untitled campaign'} · {label(row.status)}</option>)}
       </select>
-      {processing.isPending && <p role="status">Loading processing details…</p>}
-      {processing.isError && <p role="alert" className="notice">Could not load processing details. {processing.error.message} <button type="button" onClick={() => void processing.refetch()}>Try again</button></p>}
-      {!processing.isPending && !processing.isError && !run && <p role="alert" className="notice">Processing details response was unavailable or malformed.</p>}
+      {missingSelection && <p role="alert" className="notice">Session not found. Choose another session.</p>}
+      {!selected && !missingSelection && <p className="muted empty">Choose a session to view processing details.</p>}
+      {selected && <>
+        {processing.isPending && <p role="status">Loading processing details…</p>}
+        {processing.isError && <p role="alert" className="notice">Could not load processing details. {processing.error.message} <button type="button" onClick={() => void processing.refetch()}>Try again</button></p>}
+        {!processing.isPending && !processing.isError && !run && <p role="alert" className="notice">Processing details response was unavailable or malformed.</p>}
+      </>}
       {run && config && <>
         <div className="processing-summary">
           <div><span className="eyebrow">Status</span><p><strong>{label(run.status)}</strong>{run.approved ? ' · Approved' : ''}</p></div>
@@ -275,13 +280,10 @@ function ProcessingDetails({selected, rows, onOpenWorkbench, onSelect}: {selecte
   </section>
 }
 
-export function ProcessingView({runs, initialRunId, onOpenWorkbench, onModels}: {runs: Run[]; initialRunId: string; onOpenWorkbench: (id: string) => void; onModels: () => void}) {
+export function ProcessingView({runs, initialRunId, workbenchHref, modelsHref, onSelect}: {runs: Run[]; initialRunId: string; workbenchHref: (id: string) => string; modelsHref: string; onSelect: (id: string) => void}) {
   const workflow = useQuery({queryKey: ['workflow'], queryFn: ({signal}) => request<WorkflowResponse>('/workflow', {signal})})
-  const [selected, setSelected] = useState(initialRunId || runs[0]?.id || '')
-  useEffect(() => {
-    if (runs.length && !runs.some(row => row.id === selected)) setSelected(runs[0].id)
-  }, [runs, selected])
-  const onSelect = (id: string) => setSelected(id)
+  const selected = runs.some(row => row.id === initialRunId) ? initialRunId : ''
+  const missingSelection = !!initialRunId && !selected
   return <>
     <header className="heading">
       <p className="eyebrow">Configuration</p>
@@ -294,12 +296,12 @@ export function ProcessingView({runs, initialRunId, onOpenWorkbench, onModels}: 
           <p className="eyebrow">Effective today</p>
           <h2 id="effective-workflow-title">Effective workflow</h2>
         </div>
-        <button type="button" className="text-button" onClick={onModels}>Back to Models →</button>
+        <a className="text-button" href={modelsHref}>Back to Models →</a>
       </div>
       {workflow.isPending && <p role="status">Loading effective workflow…</p>}
       {workflow.isError && <p role="alert" className="notice">Could not load effective workflow. {workflow.error.message} <button type="button" onClick={() => void workflow.refetch()}>Try again</button></p>}
       {workflow.data && <WorkflowBody workflow={workflow.data}/>}
     </section>
-    <ProcessingDetails selected={selected} rows={runs} onOpenWorkbench={onOpenWorkbench} onSelect={onSelect}/>
+    <ProcessingDetails selected={selected} missingSelection={missingSelection} rows={runs} workbenchHref={workbenchHref} onSelect={onSelect}/>
   </>
 }

@@ -22,7 +22,7 @@ export function Targets({campaign, testMode}: {campaign: Omit<Campaign,'id'|'rev
 type Draft = Omit<Campaign,'id'|'revision'> & Partial<Pick<Campaign,'id'|'revision'>>
 const blank: Draft = {name:'',obsidianFolder:'',roster:'',guildId:'',notesChannelId:'',notesDelivery:false,foundryWorld:'',foundryPosting:false}
 
-export function CampaignDirectory({csrf, stale, testMode, setDirty, upload, sessions}: {csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void; upload:(campaign:Campaign)=>void; sessions:()=>void}) {
+export function CampaignDirectory({csrf, stale, testMode, setDirty, importHref, sessionsHref}: {csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void; importHref:(id:string)=>string; sessionsHref:string}) {
   const qc = useQueryClient()
   const query = useCampaigns()
   const [draft, setDraft] = useState<Draft|null>(null)
@@ -52,7 +52,7 @@ export function CampaignDirectory({csrf, stale, testMode, setDirty, upload, sess
       {query.error && <p role="alert" className="notice">{query.error.message} Refresh campaigns to try again. Private imports remain available.</p>}
       {saved && <p role="status">Saved {saved}. You can now import a recording.</p>}
       {query.data && !local.length && <p className="muted empty">No standalone campaigns yet.</p>}
-      <ul className="campaign-list">{local.map(c=><li key={c.id}><div><h3>{c.name}</h3><p className="muted">{c.obsidianFolder} · Revision {c.revision}</p></div><div className="actions"><button disabled={mutation.isPending || query.isError || stale} onClick={()=>edit(c)} aria-label={`Edit ${c.name}`}>Edit</button><button disabled={mutation.isPending || query.isError || stale} onClick={()=>upload(c)} aria-label={`Import recording for ${c.name}`}>Import recording →</button></div></li>)}</ul>
+      <ul className="campaign-list">{local.map(c=><li key={c.id}><div><h3>{c.name}</h3><p className="muted">{c.obsidianFolder} · Revision {c.revision}</p></div><div className="actions"><button disabled={mutation.isPending || query.isError || stale} onClick={()=>edit(c)} aria-label={`Edit ${c.name}`}>Edit</button><a className="button" href={importHref(c.id)} aria-label={`Import recording for ${c.name}`}>Import recording →</a></div></li>)}</ul>
       {draft && <form className="panel form campaign-editor" onSubmit={submit}>
         <h2>{draft.id ? `Edit ${current?.name ?? draft.name}` : 'New standalone campaign'}</h2>
         {conflict && <div role="alert" className="notice">Campaign settings changed since you opened them. Your edits are preserved. Copy them before loading the latest revision.<button type="button" onClick={()=>edit(current ?? null)}>{current ? 'Load latest settings' : 'Close draft'}</button></div>}
@@ -76,7 +76,7 @@ export function CampaignDirectory({csrf, stale, testMode, setDirty, upload, sess
       <p className="muted">Linked campaigns are read-only here. Manage their settings in Scheduler → Configure. Use Import recording to upload a completed linked session privately, or use configured scans for managed intake. Scheduler and nightly automation are optional for standalone campaigns.</p>
       {query.data && <p role="status">{query.data.scheduler === 'connected' ? 'Scheduler connected' : query.data.scheduler === 'unavailable' ? 'Scheduler unavailable — standalone campaigns still work.' : 'Scheduler disconnected — not required for standalone campaigns.'}</p>}
       {query.data?.scheduler === 'connected' && <>{query.data.linked?.length ? <ul className="campaign-list">{query.data.linked.map(c=><li key={c.id}><h3>{c.name}</h3><span className="muted">Linked</span></li>)}</ul> : <p className="muted">No linked campaigns found.</p>}</>}
-      <button onClick={sessions}>View session ledger →</button>
+      <a className="button" href={sessionsHref}>View session ledger →</a>
     </section>
   </div>
 }

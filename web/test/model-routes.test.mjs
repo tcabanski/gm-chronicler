@@ -108,22 +108,24 @@ test('model tiers, legacy conversion preview and writing preferences are explici
   try {
     browser = await chromium.launch({executablePath:process.env.CHROME_BIN || 'chromium', headless:true, args:['--no-sandbox']})
     const page = await browser.newPage()
-    let cancelDialog = false, confirmations = []
-    page.on('dialog', dialog => {confirmations.push(dialog.message()); return cancelDialog ? dialog.dismiss() : dialog.accept()})
+    let cancelDialog = false, confirmations = [], dialogTypes = []
+    page.on('dialog', dialog => {confirmations.push(dialog.message()); dialogTypes.push(dialog.type()); return cancelDialog ? dialog.dismiss() : dialog.accept()})
     page.on('pageerror', error => errors.push(error.message))
     await page.goto(`http://127.0.0.1:${server.address().port}/`)
     await page.getByRole('heading', {name:'Morning report', exact:true}).waitFor()
     const nav = page.getByRole('navigation')
 
     // Legacy writing preferences are read-only and link back to Models.
-    await nav.getByRole('button', {name:'Settings', exact:true}).click()
+    await nav.getByRole('link', {name:'Settings', exact:true}).click()
     await page.getByRole('heading', {name:'Writing preferences', exact:true}).waitFor()
+    await page.getByText('Live updates', {exact:true}).waitFor()
     await page.getByText('Writing preferences are read-only while model settings use the legacy format.', {exact:false}).waitFor()
     for (const name of ['Full recap','Snarky','Dramatic','Limerick','Campaign So Far','Teaser']) await page.getByRole('heading', {name, exact:true}).waitFor()
     await page.getByText('Inherited from Variant (shared by Snarky, Dramatic and Limerick)', {exact:false}).first().waitFor()
     assert.equal(await page.getByRole('button', {name:/Edit .* preference/}).count(), 0)
-    await page.getByRole('button', {name:/Open Models to convert/}).click()
+    await page.getByRole('link', {name:/Open Models to convert/}).click()
     await page.getByRole('heading', {name:'Model settings', exact:true}).waitFor()
+    await page.getByText('Live updates', {exact:true}).waitFor()
 
     // Legacy first save shows a semantic preview even when unchanged.
     await page.getByText('Legacy model settings.', {exact:false}).waitFor()
@@ -168,8 +170,9 @@ test('model tiers, legacy conversion preview and writing preferences are explici
     assert.equal(models.connection, endpoint)
 
     // Writing preferences: list status, one field at a time, scope, hints, reset inheritance and conflict.
-    await nav.getByRole('button', {name:'Settings', exact:true}).click()
+    await nav.getByRole('link', {name:'Settings', exact:true}).click()
     await page.getByRole('heading', {name:'Writing preferences', exact:true}).waitFor()
+    await page.getByText('Live updates', {exact:true}).waitFor()
     await page.getByText('apply to all campaigns and new sessions', {exact:false}).waitFor()
     await page.getByRole('button', {name:'Edit Full recap preference'}).click()
     const fullEditor = page.getByLabel(/Full recap preference/)
@@ -189,8 +192,8 @@ test('model tiers, legacy conversion preview and writing preferences are explici
     await page.getByRole('button', {name:'Edit Dramatic preference'}).click()
     assert.match(confirmations.at(-1), /Discard unsaved writing preference changes/)
     assert.equal(await snarkyEditor.inputValue(), 'Temporary snarky note.')
-    await nav.getByRole('button', {name:'Models', exact:true}).click()
-    assert.match(confirmations.at(-1), /unsaved/i)
+    await nav.getByRole('link', {name:'Models', exact:true}).click()
+    assert.equal(dialogTypes.at(-1), 'beforeunload')
     assert.equal(await snarkyEditor.inputValue(), 'Temporary snarky note.')
     cancelDialog = false
     await page.getByRole('button', {name:'Reset to effective default'}).click()
@@ -234,8 +237,9 @@ test('model tiers, legacy conversion preview and writing preferences are explici
       assert.ok(box.height >= 44, 'Preference control is too short')
     }
     await page.getByRole('button', {name:'Cancel'}).click()
-    await nav.getByRole('button', {name:'Models', exact:true}).click()
+    await nav.getByRole('link', {name:'Models', exact:true}).click()
     await page.getByRole('heading', {name:'Model settings', exact:true}).waitFor()
+    await page.getByText('Live updates', {exact:true}).waitFor()
     // Preference writes advance the model file revision; wait for Models to load that revision before editing.
     await page.getByText(models.revision, {exact:true}).waitFor()
 

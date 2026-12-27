@@ -67,8 +67,9 @@ button.primary:hover:not(:disabled) {
 
 a { color: var(--gold); }
 a.button { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 12px; border: 1px solid var(--field); border-radius: .45rem; }
+a.button:hover { border-color: var(--gold); color: var(--gold); }
 a.button.primary { justify-content: center; padding: 10px 18px; background: var(--gold); color: #21191c; border-color: var(--gold); font-weight: 700; }
-a.button.primary:hover { background: var(--ink); color: #21191c; }
+a.button.primary:hover { background: var(--ink); color: #21191c; border-color: var(--ink); }
 
 /* Public sign-in shell */
 .auth-shell { min-height: 100vh; display: grid; place-items: center; padding: clamp(16px, 6vw, 48px) var(--gutter); }
@@ -161,11 +162,12 @@ nav {
   min-width: 0;
 }
 
-nav button {
+nav button, nav a {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
+  min-height: 44px;
   padding: 8px 10px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -173,12 +175,16 @@ nav button {
   background: transparent;
   color: var(--muted);
   font-size: .9rem;
+  text-decoration: none;
 }
 
-nav button.active {
+nav button.active, nav a.active {
   color: var(--gold);
   border-bottom-color: var(--gold);
 }
+
+nav a:hover, nav a[aria-disabled="true"] { color: var(--gold); }
+nav a[aria-disabled="true"] { opacity: .75; cursor: not-allowed; color: var(--muted); }
 
 .count {
   font-size: .75rem;
@@ -239,7 +245,7 @@ main {
 
 .lead { border-left: 4px solid var(--gold); }
 .lead h2, .panel h2 { margin: 8px 0 12px; }
-.lead button { margin-top: 20px; }
+.lead button, .lead a.button { margin-top: 20px; }
 
 .summary {
   display: grid;
@@ -285,6 +291,8 @@ main {
   text-decoration: underline;
   border-color: transparent;
 }
+
+a.text-button { display: inline-flex; align-items: center; min-height: 44px; border-radius: .45rem; text-decoration: none; }
 
 .section-heading {
   display: flex;
@@ -576,7 +584,7 @@ summary {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  nav button {
+  nav button, nav a {
     padding: 8px 4px;
     flex-wrap: wrap;
   }
@@ -595,7 +603,7 @@ summary {
     gap: 8px 12px;
   }
 
-  .ledger-list > li > button {
+  .ledger-list > li > button, .ledger-list > li > a.button {
     grid-column: 2;
     justify-self: start;
   }
@@ -625,7 +633,7 @@ summary {
   }
 
   .ledger-list > li { grid-template-columns: minmax(0, 1fr); }
-  .ledger-list > li > button { grid-column: auto; }
+  .ledger-list > li > button, .ledger-list > li > a.button { grid-column: auto; }
 
   .date-stamp {
     display: flex;
@@ -682,7 +690,7 @@ summary {
 /* Campaign register and manual intake */
 .campaign-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; align-items: start; }
 .campaign-linked { border-top: 1px solid var(--edge); padding-top: 24px; }
-.campaign-linked > p, .campaign-linked > button { margin-top: 12px; }
+.campaign-linked > p, .campaign-linked > button, .campaign-linked > a.button { margin-top: 12px; }
 .campaign-list { list-style: none; padding: 0; margin: 16px 0; border-top: 1px solid var(--edge); }
 .campaign-list > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 0; border-bottom: 1px solid var(--edge); min-width: 0; overflow-wrap: anywhere; }
 .campaign-list > li > div { min-width: 0; }

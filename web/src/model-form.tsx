@@ -110,7 +110,7 @@ function OverrideList({overrides}: {overrides: ModelOverride[]}) {
   </li>)}</ul>
 }
 
-export function ModelsEditor({csrf, stale, currentRevision, setDirty, onViewWorkflow}: {csrf: string; stale: boolean; currentRevision: string; setDirty: (dirty: boolean) => void; onViewWorkflow: () => void}) {
+export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHref}: {csrf: string; stale: boolean; currentRevision: string; setDirty: (dirty: boolean) => void; workflowHref: string}) {
   const qc = useQueryClient()
   const query = useQuery({queryKey: ['models'], queryFn: () => request<Models>('/models')})
   const [draft, setDraft] = useState<TierDraft | null>(null)
@@ -199,7 +199,7 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, onViewWork
   return <><header className="heading"><p className="eyebrow">Configuration</p><h1>Model settings</h1><p className="muted">Choose an approved connection, a model, and a reasoning effort for each tier. Changes apply to new sessions only after you compare and explicitly save a new revision.</p></header>
     {!data ? <><ErrorNotice error={query.error}/>{query.isError ? <button type="button" onClick={() => void query.refetch()}>Retry</button> : <p role="status">Loading model configuration…</p>}</> : value && <>
       <div className="panel form model-settings">
-        <div className="section-heading"><div><p className="eyebrow">Revision <code>{value.revision}</code></p><h2>Model tiers</h2></div><button type="button" className="text-button" onClick={onViewWorkflow}>View processing workflow →</button></div>
+        <div className="section-heading"><div><p className="eyebrow">Revision <code>{value.revision}</code></p><h2>Model tiers</h2></div><a className="text-button" href={workflowHref}>View processing workflow →</a></div>
         {format === 'legacy' && <div className="notice" role="status"><div><strong>Legacy model settings.</strong> This file will be converted to three tiers on its first save. The preview below shows the conversion even if you leave every value unchanged.</div></div>}
         {shownPreview && !shownPreview.convertible && <div className="notice" role="alert"><div><strong>Conversion blocked.</strong> {shownPreview.reason || 'This legacy configuration cannot be converted safely.'} The legacy file stays unchanged; update it manually on the server to resolve this.</div></div>}
         {overrides.length > 0 && <div className="notice" role="status"><div><strong>Advanced route overrides are preserved.</strong> These fields are set in the model file outside the tier controls and are not edited here; edit the server model file to change them.<OverrideList overrides={overrides}/></div></div>}
@@ -279,7 +279,7 @@ function inheritedSource(format: string) {
 
 type PreferenceDraft = {format: string; text: string; revision: string}
 
-export function PreferencesEditor({csrf, stale, setDirty, onOpenModels}: {csrf: string; stale: boolean; setDirty: (dirty: boolean) => void; onOpenModels: () => void}) {
+export function PreferencesEditor({csrf, stale, setDirty, modelsHref}: {csrf: string; stale: boolean; setDirty: (dirty: boolean) => void; modelsHref: string}) {
   const qc = useQueryClient()
   const preferencesKey = ['models', 'preferences']
   const query = useQuery({queryKey: preferencesKey, queryFn: () => request<WritingPreferences>('/models/preferences')})
@@ -339,7 +339,7 @@ export function PreferencesEditor({csrf, stale, setDirty, onOpenModels}: {csrf: 
     <div className="section-heading"><div><p className="eyebrow">Writing</p><h2 id="writing-preferences-title">Writing preferences</h2></div>{data && <p className="eyebrow">Revision <code>{data.revision}</code></p>}</div>
     <p className="muted">These preferences apply to all campaigns and new sessions. Existing sessions keep the model revision they started with. Each preference supplements the built-in style and safety instructions.</p>
     {!data ? <><ErrorNotice error={query.error}/>{query.isError ? <button type="button" onClick={() => void query.refetch()}>Retry</button> : <p role="status">Loading writing preferences…</p>}</> : <>
-      {readOnly && <div className="notice" role="alert"><div><p><strong>Writing preferences are read-only while model settings use the legacy format.</strong> Preview and save the model conversion in Models before editing these preferences.</p><button type="button" onClick={onOpenModels}>Open Models to convert →</button></div></div>}
+      {readOnly && <div className="notice" role="alert"><div><p><strong>Writing preferences are read-only while model settings use the legacy format.</strong> Preview and save the model conversion in Models before editing these preferences.</p><a className="button" href={modelsHref}>Open Models to convert →</a></div></div>}
       {readOnly && query.error && <ErrorNotice error={query.error}/>}
       {savedMessage && <p role="status" className="notice">{savedMessage}</p>}
       <ul className="preference-list">{preferenceDefinitions.map(definition => {
