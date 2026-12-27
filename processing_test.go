@@ -143,7 +143,7 @@ func TestWorkflowEffectiveRequiresAuthAndDescribesConfiguredRoutes(t *testing.T)
 func TestWorkflowLegacyStylePreferenceSafety(t *testing.T) {
 	endpoint := tierTestEndpoint
 	creds := map[string]string{"/run/secrets/model_api_key": endpoint}
-	a, _ := modelSettingsApp(t, legacyConversionFixture, []string{endpoint}, creds)
+	a, _ := modelSettingsApp(t, legacyFixture, []string{endpoint}, creds)
 	wf, raw := getWorkflow(t, a)
 	if wf.Scope != "effective" || wf.Format != "legacy" {
 		t.Fatalf("unexpected legacy workflow: %+v", wf)
@@ -170,7 +170,7 @@ func TestWorkflowLegacyStylePreferenceSafety(t *testing.T) {
 		}
 	}
 
-	unsafe := strings.Replace(legacyConversionFixture, "Keep teaser short.", "Keep teaser short. "+testClientSecret, 1)
+	unsafe := strings.Replace(legacyFixture, "Keep teaser short.", "Keep teaser short. "+testClientSecret, 1)
 	b, _ := modelSettingsApp(t, unsafe, []string{endpoint}, creds)
 	blocked, blockedRaw := getWorkflow(t, b)
 	if _, ok := blocked.AdministratorStylePreferences["teaser"]; ok || !slices.Contains(blocked.OmittedStylePreferences, "teaser") {

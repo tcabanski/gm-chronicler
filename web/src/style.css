@@ -776,20 +776,10 @@ summary {
 .tier-fields label { margin: 0; min-width: 0; }
 .tier-fields input, .tier-fields select { width: 100%; min-width: 0; max-width: 100%; }
 .tier-fields select { text-overflow: ellipsis; }
-.conversion-changes { margin: 12px 0; padding-left: 20px; overflow-wrap: anywhere; }
-.conversion-changes li { margin: 4px 0; }
 .model-summary > .tier-row > dt { font: 700 1.1rem/1.2 Georgia, serif; }
 .model-summary > .tier-row > dd { margin: 0; min-width: 0; }
-.model-changes { list-style: none; margin: 12px 0; padding: 0; border-top: 1px solid var(--edge); }
-.model-change { padding: 12px 0; border-bottom: 1px solid var(--edge); min-width: 0; overflow-wrap: anywhere; }
-.model-change dl { margin: 4px 0 0; }
-.change-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px 16px; }
-.change-pair > div { min-width: 0; }
-.change-pair dt { color: var(--muted); font-size: .8rem; font-weight: 600; }
-.change-pair dd { margin: 2px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .override-list { margin: 8px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
 .override-list li { margin: 4px 0; }
-.model-review { min-width: 0; overflow-wrap: anywhere; }
 .preference-list { list-style: none; margin: 16px 0 0; padding: 0; border-top: 1px solid var(--edge); }
 .preference-row { padding: 16px 0; border-bottom: 1px solid var(--edge); min-width: 0; overflow-wrap: anywhere; }
 .preference-summary { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
@@ -800,15 +790,12 @@ summary {
 .preference-editor label { margin-top: 0; }
 .preference-editor .notice { margin: 12px 0; }
 .preference-hint { font-size: .9rem; margin-top: 4px; }
-@media (min-width: 700px) {
-  .change-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 @media (min-width: 900px) {
   .tier-fields { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(9rem, .9fr); }
 }
 @media (max-width: 700px) {
   .preference-summary > button { width: 100%; }
-  .model-review .actions > button, .preference-editor .actions > button { flex: 1 1 150px; }
+  .preference-editor .actions > button { flex: 1 1 150px; }
 }
 
 /* Processing workflow and session diagnostics */

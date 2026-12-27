@@ -24,7 +24,7 @@ test('GM library and research: safe writes, recovery, responsive keyboard flow',
   const run = {id:'fixture',campaign:'Fixture North',slot:'Friday',date:'2026-12-18',number:2,status:'held',reason:'',version:1,source:{recording:'fixture.zip',voices:[],tracks:[]},mapping:{},documents:[],receipts:[],modelRevision:'fixture',approved:false,private:true}
   const snapshot = {runs:[run],events:[],sequence:1,nextScan:'',csrf:'fixture-token',modelsRevision:'fixture',testMode:true}
   const connection = 'https://example.invalid/v1/chat/completions'
-  let models = {revision:'fixture',format:'models',connection,connections:[connection],models:{writing:{connection,model:'fixture',reasoningEffort:'high'},analysisReview:{connection,model:'analysis-fixture',reasoningEffort:'high'}}}
+  let models = {revision:'fixture',format:'models',connections:[connection],models:{writing:{connection,model:'fixture',reasoningEffort:'high'},analysisReview:{connection,model:'analysis-fixture',reasoningEffort:'high'}}}
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=','base64')
   const writes = [], reads = [], streams = new Set()
   let releaseUpload
@@ -63,7 +63,7 @@ test('GM library and research: safe writes, recovery, responsive keyboard flow',
       const body = req.headers['content-type']?.startsWith('application/json')?JSON.parse(raw):Object.fromEntries([...raw.matchAll(/name="([^"]+)"(?:; filename="([^"]+)")?\r\n(?:Content-Type: [^\r]+\r\n)?\r\n([^\r]*)/g)].map(m=>[m[1],m[2]??m[3]]))
       writes.push({method:req.method,path:u.pathname,body})
       if(failWrite){failWrite=false;await pendingUpload;return send({error:'Fixture upload failed; try again'},503)}
-      if(u.pathname==='/api/models') {assert.equal(body.revision,models.revision);assert.equal(body.confirm,undefined);assert.equal(body.tiers,undefined);const urls=[body.models.writing.connection,body.models.analysisReview.connection];models={...models,revision:'fixture-2',connection:urls.every(url=>url===urls[0])?urls[0]:undefined,connections:models.connections,models:body.models};snapshot.modelsRevision=models.revision;return send({revision:models.revision,converted:false,changes:[],overrides:[]})}
+      if(u.pathname==='/api/models') {assert.equal(body.revision,models.revision);assert.equal(body.confirm,undefined);assert.equal(body.tiers,undefined);models={...models,revision:'fixture-2',connections:models.connections,models:body.models};snapshot.modelsRevision=models.revision;return send({revision:models.revision,overrides:[]})}
       assert.equal(body.campaign,campaign.id)
       const played=role=>['history','transcript'].includes(role)
       if(req.method==='PUT') {
@@ -289,7 +289,6 @@ test('GM library and research: safe writes, recovery, responsive keyboard flow',
     await page.getByText('Model settings saved. Changes apply to new sessions only.',{exact:true}).waitFor()
     assert.equal(models.models.writing.model,'verify-fixture')
     assert.equal(models.models.analysisReview.model,'analysis-fixture')
-    assert.equal(models.connection,connection)
     assert.ok(!reads.some(u=>u.includes('/research')))
     await nav.getByRole('link',{name:'Sessions',exact:true}).click();await page.getByRole('heading',{name:'Sessions',exact:true}).waitFor();await page.getByText('Live updates',{exact:true}).waitFor();await page.getByRole('link',{name:'Open Fixture North session 2'}).click();await page.getByRole('heading',{name:'Session workbench'}).waitFor();await page.getByText('Live updates',{exact:true}).waitFor()
     await page.getByText('GM only · Research trace',{exact:true}).click();await page.getByRole('alert').filter({hasText:'GM permission required'}).waitFor();researchDenied=false

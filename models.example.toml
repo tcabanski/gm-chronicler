@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Example only: replace placeholder model names and endpoints. Each role
-# connection must appear in config.toml model_endpoints with a model_credentials
-# binding; credentials are never configured or edited here.
+# Example only: copy to config/models.toml and edit the placeholder role settings
+# directly on the server. Old flat or three-tier files are read-only in the
+# browser; rewrite them to this two-role format on the server before editing in
+# the browser. Each role connection must appear in config.toml model_endpoints
+# with a model_credentials binding; credentials are never configured or edited
+# here.
 # Optional 9Router token-saver bypass; each entry must exactly match a
 # configured role or override endpoint.
 # nine_router_bypass_endpoints = ["https://example.invalid/v1/chat/completions"]

@@ -3,6 +3,9 @@
 listen = "0.0.0.0:8080"
 state = "/state"
 vault = "/vault"
+# Model roles, limits and writing preferences are edited directly on the server
+# in the models.toml file below. Old flat or three-tier files are read-only in
+# the browser; there is no in-app conversion.
 models = "/config/models.toml"
 # Browser origin with no trailing slash: HTTPS, or HTTP only for loopback.
 # Discord OAuth redirect URI is <app_origin>/auth/callback.
@@ -41,7 +44,7 @@ trash_after_delivery = false
 foundry_url = ""
 foundry_timezone = ""
 # Exact provider destinations and credential references; browser cannot edit these.
-# Each models.toml tier selects one of these approved, credential-bound connections.
+# Each models.toml role or override selects one of these approved, credential-bound connections.
 model_endpoints = ["https://example.invalid/v1/chat/completions"]
 [model_credentials]
 "/run/secrets/model_api_key" = "https://example.invalid/v1/chat/completions"

@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {json, label, request, type MigrationPreview, type ModelChange, type ModelSaveResponse, type Models, type ReasoningEffort, type RoleName, type RoleSetting, type Snapshot, type WritingPreferences} from './api'
+import {json, request, type ModelSaveResponse, type Models, type ReasoningEffort, type RoleName, type RoleSetting, type Snapshot, type WritingPreferences} from './api'
 
 const roleNames: RoleName[] = ['writing', 'analysisReview']
 const roleMeta: Record<RoleName, {label: string; stages: string}> = {
@@ -49,77 +49,22 @@ function ErrorNotice({error}: {error: Error | null}) {
   return error ? <p role="alert" className="notice">{error.message} Your unsaved work is unchanged; refresh and retry if needed.</p> : null
 }
 
-function scopeLabel(scope: string) {
-  const roles: Record<string, string> = {
-    'role.evidence': 'Analysis & review role',
-    'role.writer': 'Writing role',
-    'role.reviewer': 'Reviewer role',
-    'role.verifier': 'Whole-session verifier',
-    'role.correction': 'Dedicated correction role',
-  }
-  if (roles[scope]) return roles[scope]
-  if (scope.startsWith('documents.')) {
-    const [, kind, ...rest] = scope.split('.')
-    const tail = rest.join(' ').replaceAll('[', ' [').replaceAll('_', ' ').trim()
-    return tail ? `${label(kind ?? '')} · ${label(tail)}` : label(kind ?? '')
-  }
-  return label(scope.replaceAll('.', ' · '))
-}
-
-function displayValue(field: string, value?: string) {
-  if (field === 'reasoning_effort') return value ? value : 'Provider default'
-  if (value === undefined || value === '') return 'Not set'
-  return value
-}
-
-const changeFieldLabels: Record<string, string> = {
-  model: 'model',
-  reasoning_effort: 'reasoning effort',
-  connection: 'connection',
-  max_tokens: 'max token limit',
-  context_tokens: 'context token limit',
-}
-
-function changeText(change: ModelChange) {
-  const field = changeFieldLabels[change.field] ?? label(change.field)
-  if (change.action === 'added') return `${field} enabled`
-  if (change.action === 'removed') return `${field} removed`
-  return `${field} changes from ${displayValue(change.field, change.from)} to ${displayValue(change.field, change.to)}`
-}
-
-function ConversionChanges({changes}: {changes?: ModelChange[] | null}) {
-  const real = (changes ?? []).filter(change => change.action !== 'retained')
-  if (!real.length) return <p className="muted">No behavior changes. Conversion only updates the configuration format and future settings layout.</p>
-  const grouped = new Map<string, ModelChange[]>()
-  for (const change of real) grouped.set(change.scope, [...(grouped.get(change.scope) ?? []), change])
-  return <ul className="conversion-changes">{Array.from(grouped, ([scope, items]) => {
-    const stage = items.find(item => item.field === 'stage' && (item.action === 'added' || item.action === 'removed'))
-    let text: string
-    if (stage) {
-      text = stage.action === 'removed' ? 'will be removed.' : 'will be enabled.'
-      if (scope === 'role.correction' && stage.action === 'removed') text += ' GM-directed rewrites will use the Writing model instead.'
-    } else {
-      text = `${items.map(changeText).join('; ')}.`
-    }
-    return <li key={scope}><strong>{scopeLabel(scope)}</strong>: {text}</li>
-  })}</ul>
+function displayReasoning(value?: string) {
+  return value ? value : 'Provider default'
 }
 
 export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHref}: {csrf: string; stale: boolean; currentRevision: string; setDirty: (dirty: boolean) => void; workflowHref: string}) {
   const qc = useQueryClient()
   const query = useQuery({queryKey: ['models'], queryFn: () => request<Models>('/models')})
   const [draft, setDraft] = useState<RoleDraft | null>(null)
-  const [preview, setPreview] = useState<MigrationPreview | null>(null)
   const [saved, setSaved] = useState('')
   const data = query.data
   const connections = data?.connections ?? []
-  const format = data?.format
-  const canonical = format === 'models'
+  const canonical = data?.format === 'models'
   const server = data && canonical ? draftFromModels(data) : null
   const value = canonical ? draft ?? server : null
   const dirty = !!draft && !!server && !sameSelection(draft, server)
   const conflict = !!draft && (draft.revision !== data?.revision || (!!currentRevision && draft.revision !== currentRevision))
-  const previewStale = !!preview && (!preview.revision || preview.revision !== data?.revision || (!!currentRevision && preview.revision !== currentRevision))
   const errors = value ? validateRoleDraft(value, connections) : {}
   const hasErrors = Object.keys(errors).length > 0
   const busy = query.isFetching
@@ -134,39 +79,12 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHr
     onSuccess: (result, input) => {
       setSaved('Model settings saved. Changes apply to new sessions only.')
       setDraft(null)
-      qc.setQueryData<Models>(['models'], old => old ? {...old, revision: result.revision, format: 'models', models: input.draft.models, connection: input.draft.models.writing.connection === input.draft.models.analysisReview.connection ? input.draft.models.writing.connection : undefined} : old)
+      qc.setQueryData<Models>(['models'], old => old ? {...old, revision: result.revision, format: 'models', models: input.draft.models} : old)
       qc.setQueryData<Snapshot>(['snapshot'], old => old ? {...old, modelsRevision: result.revision} : old)
       refresh()
     },
     onError: refresh,
   })
-  const previewToken = useRef(0)
-  const previewMutation = useMutation({
-    mutationFn: (input: {revision: string; token: number}) => request<MigrationPreview>('/models/preview', json('POST', csrf, {revision: input.revision})),
-    onSuccess: (result, input) => {
-      if (input.token !== previewToken.current) return
-      setSaved(''); setPreview(result)
-    },
-  })
-  const startPreview = (revision: string) => {
-    const token = ++previewToken.current
-    previewMutation.reset()
-    previewMutation.mutate({revision, token})
-  }
-  const migrateMutation = useMutation({
-    mutationFn: (revision: string) => request<ModelSaveResponse>('/models', json('PUT', csrf, {revision, confirm: true})),
-    onSuccess: result => {
-      setSaved('Model settings converted to the two-role format.')
-      setPreview(null)
-      qc.setQueryData<Snapshot>(['snapshot'], old => old ? {...old, modelsRevision: result.revision} : old)
-      refresh()
-    },
-    onError: refresh,
-  })
-  const cancelPreview = () => {
-    previewToken.current++
-    setPreview(null); previewMutation.reset(); migrateMutation.reset()
-  }
 
   const change = (mutate: (current: RoleDraft) => RoleDraft) => {
     if (!server) return
@@ -239,45 +157,23 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHr
         {saved && <p role="status" className="notice">{saved}</p>}
       </div> : <div className="panel form model-settings">
         <div className="section-heading"><a className="text-button" href={workflowHref}>Technical details and effective routes in Processing →</a></div>
-        <div className="notice" role="status"><div><strong>Old model settings format.</strong> {format === 'legacy' ? 'This legacy file stays unchanged until you explicitly convert it.' : 'This three-tier file stays unchanged until you explicitly convert it.'} Review the conversion summary before choosing whether to convert it to the two-role format.</div></div>
+        <div className="notice" role="status"><div><strong>Old model settings format.</strong> Update models.toml on the server to edit these settings.</div></div>
         <dl className="tier-rows model-summary">
-          {([['standard', roleMeta.writing.label], ['premium', roleMeta.analysisReview.label]] as const).map(([tier, title]) => {
-            const setting = data.tiers?.[tier]
-            return <div key={tier} className="tier-row">
-              <dt>{title}</dt>
+          {roleNames.map(name => {
+            const setting = data.models?.[name]
+            return <div key={name} className="tier-row">
+              <dt>{roleMeta[name].label}</dt>
               <dd>
                 <dl className="processing-facts">
                   <div><dt>Connection</dt><dd>{setting?.connection || 'Not set'}</dd></div>
                   <div><dt>Model</dt><dd>{setting?.model || 'Not set'}</dd></div>
-                  <div><dt>Reasoning effort</dt><dd>{displayValue('reasoning_effort', setting?.reasoningEffort)}</dd></div>
+                  <div><dt>Reasoning effort</dt><dd>{displayReasoning(setting?.reasoningEffort)}</dd></div>
                 </dl>
               </dd>
             </div>
           })}
         </dl>
-        <p className="muted">Saved role bases only; this summary does not list every effective route. Document overrides and file-only exceptions are shown in Processing.</p>
         <p role="status" className="muted">No unsaved changes</p>
-        {!preview && <div className="actions">
-          <button type="button" disabled={previewMutation.isPending || stale || query.isError} onClick={() => startPreview(data.revision)}>{previewMutation.isPending ? 'Reviewing…' : 'Review conversion'}</button>
-          {previewMutation.isPending && <button type="button" onClick={cancelPreview}>Cancel</button>}
-        </div>}
-        <ErrorNotice error={previewMutation.error}/>
-        {preview && <section className="diff model-review" aria-labelledby="model-review-title">
-          <h2 id="model-review-title">Conversion summary</h2>
-          {previewStale && <p role="alert" className="notice"><strong>Preview is stale.</strong> The model file changed after this preview. Conversion is disabled; cancel and reopen Review conversion for the latest revision.</p>}
-          {!preview.convertible ? <p role="alert" className="notice"><strong>Conversion blocked.</strong> {preview.reason || 'This configuration cannot be converted safely.'} The existing file stays unchanged; edit it manually on the server to resolve this.</p> : <>
-            <p className="muted">Only real behavior changes are listed. The existing file stays unchanged unless you explicitly confirm conversion.</p>
-            <ConversionChanges changes={preview.changes}/>
-            {preview.overrides && preview.overrides.length > 0 && <p className="muted">Some route exceptions stay file-only and are preserved for existing compatibility; current effective routes are shown in Processing.</p>}
-            <div className="actions">
-              <button type="button" className="primary" disabled={migrateMutation.isPending || stale || previewStale || !preview.revision || query.isError || busy} onClick={() => {if (preview.revision && !previewStale) migrateMutation.mutate(preview.revision)}}>{migrateMutation.isPending ? 'Converting…' : 'Convert model settings'}</button>
-              <button type="button" disabled={migrateMutation.isPending} onClick={cancelPreview}>Cancel</button>
-            </div>
-          </>}
-          {!preview.convertible && <div className="actions"><button type="button" onClick={cancelPreview}>Cancel</button></div>}
-          <ErrorNotice error={migrateMutation.error}/>
-        </section>}
-        {saved && <p role="status" className="notice">{saved}</p>}
       </div>}
     </>}</>
 }
@@ -297,7 +193,7 @@ function inheritedSource(format: string) {
 
 type PreferenceDraft = {format: string; text: string; revision: string}
 
-export function PreferencesEditor({csrf, stale, setDirty, modelsHref}: {csrf: string; stale: boolean; setDirty: (dirty: boolean) => void; modelsHref: string}) {
+export function PreferencesEditor({csrf, stale, setDirty}: {csrf: string; stale: boolean; setDirty: (dirty: boolean) => void}) {
   const qc = useQueryClient()
   const preferencesKey = ['models', 'preferences']
   const query = useQuery({queryKey: preferencesKey, queryFn: () => request<WritingPreferences>('/models/preferences')})
@@ -309,7 +205,7 @@ export function PreferencesEditor({csrf, stale, setDirty, modelsHref}: {csrf: st
   const dirty = !!draft && draft.text !== original
   const conflict = !!draft && !!data && draft.revision !== data.revision
   const lengthError = draft && draft.text.trim().length > 4000 ? 'Writing preference must be 4000 characters or fewer.' : ''
-  const readOnly = !data || !data.writable || data.format === 'legacy'
+  const readOnly = !data || !data.writable || data.format !== 'models'
 
   useEffect(() => {setDirty(dirty)}, [dirty, setDirty])
   useEffect(() => {
@@ -357,7 +253,7 @@ export function PreferencesEditor({csrf, stale, setDirty, modelsHref}: {csrf: st
     <div className="section-heading"><div><p className="eyebrow">Writing</p><h2 id="writing-preferences-title">Writing preferences</h2></div>{data && <p className="eyebrow">Revision <code>{data.revision}</code></p>}</div>
     <p className="muted">These preferences apply to all campaigns and new sessions. Existing sessions keep the model revision they started with. Each preference supplements the built-in style and safety instructions.</p>
     {!data ? <><ErrorNotice error={query.error}/>{query.isError ? <button type="button" onClick={() => void query.refetch()}>Retry</button> : <p role="status">Loading writing preferences…</p>}</> : <>
-      {readOnly && <div className="notice" role="alert"><div><p><strong>Writing preferences are read-only while model settings use the legacy format.</strong> Convert the model configuration in Models before editing these preferences.</p><a className="button" href={modelsHref}>Open Models to convert →</a></div></div>}
+      {readOnly && <div className="notice" role="alert"><div><p><strong>Writing preferences are read-only.</strong> Update models.toml on the server to edit these settings.</p></div></div>}
       {readOnly && query.error && <ErrorNotice error={query.error}/>}
       {savedMessage && <p role="status" className="notice">{savedMessage}</p>}
       <ul className="preference-list">{preferenceDefinitions.map(definition => {

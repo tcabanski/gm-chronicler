@@ -557,8 +557,6 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/events", a.stream)
 	mux.HandleFunc("GET /api/models", a.getModels)
 	mux.HandleFunc("PUT /api/models", a.putModels)
-	mux.HandleFunc("POST /api/models/preview", a.previewModels)
-	mux.HandleFunc("POST /api/models/test-connection", a.testModelConnection)
 	mux.HandleFunc("GET /api/models/preferences", a.getModelPreferences)
 	mux.HandleFunc("PUT /api/models/preferences", a.putModelPreferences)
 	mux.HandleFunc("POST /api/import", a.importRun)

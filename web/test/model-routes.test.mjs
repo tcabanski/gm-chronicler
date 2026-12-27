@@ -7,22 +7,18 @@ import {resolve} from 'node:path'
 import {chromium} from 'playwright-core'
 
 // Synthetic guarded API; same loopback-only fixture pattern as ui.test.mjs.
-test('two-role models, explicit migration preview and writing preferences are safe', async () => {
+test('old model settings stay read-only and canonical two-role saves with preferences are safe', async () => {
   const endpoint = 'https://example.invalid/v1/chat/completions'
   const longEndpoint = `https://example.invalid/${'long-provider-segment-'.repeat(8)}v1/chat/completions`
   const snapshot = {runs:[],events:[],sequence:1,nextScan:'',csrf:'fixture-token',modelsRevision:'rev-1',testMode:true,automation:false,scanConfigured:false}
   const streams = new Set(), writes = [], errors = []
-  let revision = 1, failPreferenceOnce = false, blockedMigration = false
+  let revision = 1, failPreferenceOnce = false
   let models = {
-    revision:'rev-1',format:'legacy',connection:endpoint,connections:[endpoint,longEndpoint],
-    tiers:{premium:{connection:endpoint,model:'legacy-reviewer',reasoningEffort:'high'},standard:{connection:endpoint,model:'legacy-writer',reasoningEffort:'low'},economy:{connection:endpoint,model:'legacy-writer',reasoningEffort:'low'}},
+    revision:'rev-1',format:'legacy',connections:[endpoint,longEndpoint],
+    models:{writing:{connection:endpoint,model:'legacy-writer',reasoningEffort:'medium'},analysisReview:{connection:endpoint,model:'legacy-reviewer',reasoningEffort:'low'}},
   }
   let preferences = {revision:'rev-1',format:'legacy',writable:false,preferences:{full:'',snarky:'',dramatic:'',limerick:'',cumulative:'',teaser:''},inherited:{snarky:'Variant house style.',cumulative:'Cumulative house style.'}}
   const nextRevision = () => `rev-${++revision}`
-  const sharedConnection = values => {
-    const urls = Object.values(values).map(value => value.connection)
-    return urls.every(url => url === urls[0]) ? urls[0] : undefined
-  }
   const broadcast = sequence => {for (const stream of streams) stream.write(`data: {"sequence":${sequence}}\n\n`)}
 
   const server = createServer(async (req, res) => {
@@ -42,39 +38,20 @@ test('two-role models, explicit migration preview and writing preferences are sa
       const raw = Buffer.concat(await Array.fromAsync(req)).toString()
       const body = JSON.parse(raw)
       writes.push({path:url.pathname, body})
-      if (url.pathname === '/api/models/preview') {
-        assert.deepEqual(Object.keys(body), ['revision'])
-        if (body.revision !== models.revision) return send({error:'Model file changed; compare current revision'}, 409)
-        if (blockedMigration) return send({revision:models.revision,required:true,convertible:false,reason:'Legacy writer escalation changes endpoint or credential from its document writer; keep the file unchanged or edit it manually.',changes:[]})
-        return send({revision:models.revision,required:true,convertible:true,changes:[
-          {scope:'role.correction',field:'stage',from:'enabled',to:'disabled',action:'removed'},
-          {scope:'role.reviewer',field:'model',from:'legacy-reviewer',to:'legacy-analysis',action:'changed'},
-          {scope:'documents.teaser',field:'max_rewrites',from:'1',to:'1',action:'retained'},
-        ],overrides:[{scope:'documents.full.reviewer',tier:'analysis review',fields:['max_tokens']}]})
-      }
       if (url.pathname === '/api/models') {
+        assert.equal(models.format, 'models')
+        assert.deepEqual(Object.keys(body).sort(), ['models','revision'])
         if (body.revision !== models.revision) return send({error:'Model file changed; compare current revision'}, 409)
-        if (body.models) {
-          assert.equal(body.confirm, undefined)
-          assert.equal(body.tiers, undefined)
-          models = {revision:nextRevision(),format:'models',connection:sharedConnection(body.models),connections:models.connections,models:body.models}
-          snapshot.modelsRevision = models.revision
-          preferences = {...preferences,revision:models.revision}
-          return send({revision:models.revision,converted:false,changes:[],overrides:[]})
-        }
-        assert.equal(body.confirm, true)
-        assert.equal(body.tiers, undefined)
-        models = {revision:nextRevision(),format:'models',connection:endpoint,connections:models.connections,
-          models:{writing:{connection:endpoint,model:'legacy-writer',reasoningEffort:'high'},analysisReview:{connection:endpoint,model:'legacy-analysis',reasoningEffort:'high'}}}
+        models = {revision:nextRevision(),format:'models',connections:models.connections,models:body.models}
         snapshot.modelsRevision = models.revision
-        preferences = {...preferences,revision:models.revision,format:'models',writable:true}
-        return send({revision:models.revision,converted:true,changes:[],overrides:[]})
+        preferences = {...preferences,revision:models.revision}
+        return send({revision:models.revision,overrides:[]})
       }
       if (url.pathname === '/api/models/preferences') {
+        assert.equal(preferences.writable, true)
         if (failPreferenceOnce) {failPreferenceOnce = false; return send({error:'Model file changed; compare current revision'}, 409)}
         if (body.revision !== models.revision) return send({error:'Model file changed; compare current revision'}, 409)
-        assert.equal(body.confirm, undefined)
-        assert.equal(preferences.writable, true)
+        assert.deepEqual(Object.keys(body).sort(), ['preferences','revision'])
         const next = {...preferences.preferences}
         const reset = []
         for (const [format, value] of Object.entries(body.preferences)) {
@@ -108,79 +85,56 @@ test('two-role models, explicit migration preview and writing preferences are sa
     await page.getByRole('heading', {name:'Morning report', exact:true}).waitFor()
     const nav = page.getByRole('navigation')
 
-    // Legacy writing preferences are read-only and link back to Models.
+    // Old-format writing preferences are read-only with no conversion link.
     await nav.getByRole('link', {name:'Settings', exact:true}).click()
     await page.getByRole('heading', {name:'Writing preferences', exact:true}).waitFor()
     await page.getByText('Live updates', {exact:true}).waitFor()
-    await page.getByText('Writing preferences are read-only while model settings use the legacy format.', {exact:false}).waitFor()
+    await page.getByText('Update models.toml on the server to edit these settings.', {exact:false}).waitFor()
     for (const name of ['Full recap','Snarky','Dramatic','Limerick','Campaign So Far','Teaser']) await page.getByRole('heading', {name, exact:true}).waitFor()
     await page.getByText('Inherited from Variant (shared by Snarky, Dramatic and Limerick)', {exact:false}).first().waitFor()
     assert.equal(await page.getByRole('button', {name:/Edit .* preference/}).count(), 0)
-    await page.getByRole('link', {name:/Open Models to convert/}).click()
+    assert.equal(await page.getByRole('link', {name:/Open Models to convert/}).count(), 0)
+    await nav.getByRole('link', {name:'Models', exact:true}).click()
     await page.getByRole('heading', {name:'Model settings', exact:true}).waitFor()
     await page.getByText('Live updates', {exact:true}).waitFor()
     assert.equal(await page.getByRole('heading', {name:'Model settings', exact:true}).count(), 1)
 
-    // Old-format files stay untouched until an explicit review and confirmation.
+    // Old-format files show saved role values read-only: no conversion, preview or write controls.
     await page.getByText('Old model settings format.', {exact:false}).waitFor()
-    await page.getByText('This legacy file stays unchanged until you explicitly convert it.', {exact:false}).waitFor()
+    await page.getByText('Update models.toml on the server to edit these settings.', {exact:false}).waitFor()
     await page.getByText('Writing model', {exact:true}).waitFor()
     await page.getByText('Analysis & review model', {exact:true}).waitFor()
     await page.getByText('legacy-writer', {exact:true}).waitFor()
     await page.getByText('legacy-reviewer', {exact:true}).waitFor()
+    await page.getByText('medium', {exact:true}).first().waitFor()
+    await page.getByText('low', {exact:true}).first().waitFor()
     assert.equal(await page.getByText('Economy', {exact:false}).count(), 0)
-    await page.getByText('does not list every effective route', {exact:false}).waitFor()
     await page.getByText('No unsaved changes', {exact:true}).waitFor()
     await page.getByRole('link', {name:/Technical details and effective routes in Processing/}).waitFor()
+    assert.equal(await page.locator('fieldset.tier-row').count(), 0)
     assert.equal(await page.getByRole('button', {name:'Save changes'}).count(), 0)
+    assert.equal(await page.getByRole('button', {name:/Review conversion|Convert model settings/}).count(), 0)
     assert.equal(await page.getByRole('heading', {name:'Conversion summary'}).count(), 0)
-    assert.equal(writes.filter(write => write.path === '/api/models/preview').length, 0)
+    assert.equal(writes.length, 0)
 
-    // Blocked conversion explains why and offers no conversion action.
-    blockedMigration = true
-    await page.getByRole('button', {name:'Review conversion'}).click()
-    await page.getByText('Conversion blocked.', {exact:false}).waitFor()
-    await page.getByText('Legacy writer escalation changes endpoint or credential', {exact:false}).waitFor()
-    assert.equal(await page.getByRole('button', {name:'Convert model settings'}).count(), 0)
-    assert.equal(writes.some(write => write.path === '/api/models'), false)
-    await page.getByRole('button', {name:'Cancel'}).click()
-    assert.equal(await page.getByRole('heading', {name:'Conversion summary'}).count(), 0)
-
-    // Convertible migration shows only real behavior changes and converts directly from the explicit summary button.
-    blockedMigration = false
-    await page.getByRole('button', {name:'Review conversion'}).click()
-    const review = page.getByRole('region', {name:'Conversion summary'})
-    await review.getByText(/Dedicated correction role: will be removed\. GM-directed rewrites will use the Writing model instead\./).waitFor()
-    await review.getByText(/Reviewer role: model changes from legacy-reviewer to legacy-analysis\./).waitFor()
-    assert.equal(await review.getByText('Before', {exact:true}).count(), 0)
-    assert.equal(await review.getByText('After', {exact:true}).count(), 0)
-    assert.equal(await review.getByText('Max rewrites', {exact:true}).count(), 0)
-    assert.equal(await review.getByText('Retained', {exact:false}).count(), 0)
-    await page.getByText('Some route exceptions stay file-only', {exact:false}).waitFor()
-    assert.equal(await page.getByRole('button', {name:'Compare changes'}).count(), 0)
-    assert.equal(await page.getByRole('button', {name:'Confirm and save revision'}).count(), 0)
-    const beforeConvert = writes.filter(write => write.path === '/api/models').length
-    const confirmationsBeforeConvert = confirmations.length
-    await page.getByRole('button', {name:'Convert model settings'}).click()
-    await page.getByText('Model settings converted to the two-role format.', {exact:false}).waitFor()
-    assert.equal(confirmations.length, confirmationsBeforeConvert)
-    const converted = writes.filter(write => write.path === '/api/models').at(-1)
-    assert.deepEqual(Object.keys(converted.body).sort(), ['confirm','revision'])
-    assert.equal(converted.body.confirm, true)
-    assert.equal(converted.body.revision, 'rev-1')
-    assert.equal(models.format, 'models')
-    assert.equal(models.models.writing.model, 'legacy-writer')
-    assert.equal(models.models.analysisReview.model, 'legacy-analysis')
+    // A server-side operator update switches the fixture to canonical two-role settings.
+    revision = 2
+    models = {revision:'rev-2',format:'models',connections:[endpoint,longEndpoint],
+      models:{writing:{connection:endpoint,model:'legacy-writer',reasoningEffort:'high'},analysisReview:{connection:endpoint,model:'legacy-analysis',reasoningEffort:'high'}},overrides:[]}
+    snapshot.modelsRevision = models.revision
+    preferences = {...preferences,revision:models.revision,format:'models',writable:true}
+    broadcast(2)
+    const writingConnection = page.getByRole('combobox', {name:'Writing model connection', exact:true})
+    await writingConnection.waitFor()
 
     // The active editor has exactly two role rows and no duplicate headings or save controls until dirty.
     await page.getByRole('heading', {name:'Model settings', exact:true}).waitFor()
     assert.equal(await page.getByRole('heading', {name:'Model settings', exact:true}).count(), 1)
     assert.equal(await page.getByRole('heading', {name:'Model roles', exact:true}).count(), 0)
     assert.equal(await page.locator('fieldset.tier-row').count(), 2)
-    assert.deepEqual(await page.locator('.tier-row > legend').allTextContents(), ['Writing model', 'Analysis & review model'])
+    assert.deepEqual(await page.locator('fieldset.tier-row > legend').allTextContents(), ['Writing model', 'Analysis & review model'])
     assert.equal(await page.getByRole('button', {name:'Save changes'}).count(), 0)
     assert.equal(await page.getByRole('button', {name:'Discard'}).count(), 0)
-    const writingConnection = page.getByRole('combobox', {name:'Writing model connection', exact:true})
     const writingModel = page.getByRole('textbox', {name:'Writing model', exact:true})
     const writingReasoning = page.getByRole('combobox', {name:'Writing model reasoning effort', exact:true})
     const analysisConnection = page.getByRole('combobox', {name:'Analysis & review model connection', exact:true})
@@ -205,7 +159,7 @@ test('two-role models, explicit migration preview and writing preferences are sa
     await page.getByRole('button', {name:'Discard'}).click()
     assert.equal(await writingModel.inputValue(), 'legacy-writer')
     assert.equal(await page.getByRole('button', {name:'Save changes'}).count(), 0)
-    assert.equal(writes.filter(write => write.path === '/api/models').length, beforeConvert + 1)
+    assert.equal(writes.length, 0)
 
     // A connection change names affected stages before one normal canonical save.
     await writingModel.fill('role-writer')
@@ -229,7 +183,7 @@ test('two-role models, explicit migration preview and writing preferences are sa
     await page.getByText('Unsaved changes', {exact:true}).waitFor()
     models = {...models, revision:'rev-external'}
     snapshot.modelsRevision = models.revision
-    broadcast(2)
+    broadcast(3)
     await page.getByText('Another model revision is current.', {exact:false}).waitFor()
     assert.equal(await analysisModel.inputValue(), 'conflict-draft')
     assert.equal(await page.getByRole('button', {name:'Save changes'}).isDisabled(), true)
@@ -266,10 +220,6 @@ test('two-role models, explicit migration preview and writing preferences are sa
     await page.getByRole('button', {name:'Edit Dramatic preference'}).click()
     assert.match(confirmations.at(-1), /Discard unsaved writing preference changes/)
     assert.equal(await snarkyEditor.inputValue(), 'Temporary snarky note.')
-    await nav.getByRole('link', {name:'Models', exact:true}).click()
-    await page.getByRole('heading',{name:'Writing preferences',exact:true}).waitFor()
-    assert.equal(await page.getByRole('heading',{name:'Model settings',exact:true}).count(),0)
-    assert.equal(await snarkyEditor.inputValue(), 'Temporary snarky note.')
     cancelDialog = false
     await page.getByRole('button', {name:'Reset to effective default'}).click()
     assert.match(confirmations.at(-1), /inherited Variant/)
@@ -282,7 +232,7 @@ test('two-role models, explicit migration preview and writing preferences are sa
     await conflictEditor.fill('Conflict draft.')
     models = {...models,revision:'rev-pref-external'}
     snapshot.modelsRevision = models.revision
-    broadcast(3)
+    broadcast(4)
     await page.getByText('Another model revision is current.', {exact:false}).waitFor()
     assert.equal(await conflictEditor.inputValue(), 'Conflict draft.')
     assert.equal(await page.getByRole('button', {name:'Save preference'}).isDisabled(), true)
@@ -332,6 +282,7 @@ test('two-role models, explicit migration preview and writing preferences are sa
     }
     assert.equal(await page.getByRole('button', {name:'Compare changes'}).count(), 0)
     assert.equal(await page.getByRole('button', {name:'Confirm and save revision'}).count(), 0)
+    assert.equal(writes.some(write => write.path === '/api/models/preview' || write.path === '/api/models/test-connection'), false)
     assert.deepEqual(errors, [])
   } finally {
     await browser?.close()

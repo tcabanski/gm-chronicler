@@ -4,7 +4,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -43,17 +42,7 @@ func modelCall(t *testing.T, a *App, method, path, body string) *httptest.Respon
 	return w
 }
 
-func hasModelChange(changes []modelChange, scope, field, action, from, to string) bool {
-	for _, c := range changes {
-		if c.Scope == scope && c.Field == field && c.Action == action &&
-			(from == "*" || c.From == from) && (to == "*" || c.To == to) {
-			return true
-		}
-	}
-	return false
-}
-
-const legacyConversionFixture = `allowed_endpoints = ["https://example.invalid/v1/chat/completions"]
+const legacyFixture = `allowed_endpoints = ["https://example.invalid/v1/chat/completions"]
 timeout_seconds = 240
 max_response_bytes = 2097152
 whole_input_bytes = 400000
@@ -88,10 +77,10 @@ acceptance_policy = "hold"
 prompt = "Keep teaser short."
 `
 
-func TestLegacyModelConversionPreviewHoldAndPinnedIsolation(t *testing.T) {
+func TestOldModelSettingsReadOnlyAndFailClosedWrites(t *testing.T) {
 	endpoint := tierTestEndpoint
 	creds := map[string]string{"/run/secrets/model_api_key": endpoint}
-	a, path := modelSettingsApp(t, legacyConversionFixture, []string{endpoint}, creds)
+	a, path := modelSettingsApp(t, legacyFixture, []string{endpoint}, creds)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -101,111 +90,77 @@ func TestLegacyModelConversionPreviewHoldAndPinnedIsolation(t *testing.T) {
 	if read.Code != 200 {
 		t.Fatal(read.Code, read.Body.String())
 	}
-	if bytes.Contains(read.Body.Bytes(), []byte("credential_file")) || bytes.Contains(read.Body.Bytes(), []byte("model_api_key")) {
-		t.Fatal("safe read exposed credential reference")
+	if bytes.Contains(read.Body.Bytes(), []byte("credential_file")) || bytes.Contains(read.Body.Bytes(), []byte("model_api_key")) ||
+		bytes.Contains(read.Body.Bytes(), []byte("legacy-premium")) {
+		t.Fatal("safe read exposed credential reference or old tier fields")
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(read.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"tiers", "connection", "conversion"} {
+		if _, ok := raw[field]; ok {
+			t.Fatalf("old-format read exposed %q: %s", field, read.Body.String())
+		}
 	}
 	var got modelsReadResponse
 	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Format != "legacy" || got.Conversion != nil || strings.Contains(read.Body.String(), `"conversion"`) {
-		t.Fatalf("unexpected legacy read: %+v %s", got, read.Body.String())
-	}
-	if got.Tiers["premium"].Model != "legacy-premium" || got.Tiers["standard"].Model != "legacy-writer" {
-		t.Fatalf("legacy read did not preserve saved role base tiers: %+v", got.Tiers)
+	if got.Format != "legacy" || got.Models == nil || got.Models.Writing.Connection != endpoint ||
+		got.Models.Writing.Model != "legacy-writer" || got.Models.Writing.ReasoningEffort != "medium" ||
+		got.Models.AnalysisReview.Connection != endpoint || got.Models.AnalysisReview.Model != "legacy-reviewer" ||
+		got.Models.AnalysisReview.ReasoningEffort != "low" || len(got.Connections) != 1 || got.Connections[0] != endpoint {
+		t.Fatalf("unexpected legacy read: %+v", got)
 	}
 	afterRead, _ := os.ReadFile(path)
 	if !bytes.Equal(before, afterRead) {
 		t.Fatal("read rewrote legacy model file")
 	}
-	previewBody, _ := json.Marshal(map[string]any{"revision": oldRev, "connection": endpoint,
-		"tiers": map[string]any{
-			"premium":  map[string]string{"model": "new-premium", "reasoningEffort": "high"},
-			"standard": map[string]string{"model": "new-standard", "reasoningEffort": "high"},
-			"economy":  map[string]string{"model": "new-economy", "reasoningEffort": "high"},
-		}})
-	preview := modelCall(t, a, "POST", "/api/models/preview", string(previewBody))
-	if preview.Code != 200 {
-		t.Fatal(preview.Code, preview.Body.String())
-	}
-	var pv migrationPreview
-	if err := json.Unmarshal(preview.Body.Bytes(), &pv); err != nil || !pv.Convertible || !pv.Required {
-		t.Fatalf("preview failed: %v %+v", err, pv)
-	}
-	if !hasModelChange(pv.Changes, "role.writer", "model", "changed", "legacy-writer", "new-standard") ||
-		!hasModelChange(pv.Changes, "documents.teaser.writer", "model", "changed", "legacy-writer", "new-standard") {
-		t.Fatalf("preview missed collapsed document identities: %+v", pv.Changes)
-	}
-	for _, change := range pv.Changes {
-		if change.Action == "retained" {
-			t.Fatalf("tier conversion preview retained unchanged rows: %+v", pv.Changes)
+	for _, path := range []string{"/api/models/preview", "/api/models/test-connection"} {
+		if w := modelCall(t, a, "POST", path, `{"revision":"`+oldRev+`"}`); w.Code != 404 {
+			t.Fatalf("obsolete route %s still available: %d %s", path, w.Code, w.Body.String())
 		}
 	}
-	afterPreview, _ := os.ReadFile(path)
-	if !bytes.Equal(before, afterPreview) {
-		t.Fatal("preview rewrote legacy model file")
+	canonicalBody, _ := json.Marshal(map[string]any{"revision": oldRev, "models": roleSettings{
+		Writing:        roleSetting{Connection: endpoint, Model: "new-writer", ReasoningEffort: "high"},
+		AnalysisReview: roleSetting{Connection: endpoint, Model: "new-analysis", ReasoningEffort: "high"},
+	}})
+	if w := modelCall(t, a, "PUT", "/api/models", string(canonicalBody)); w.Code != 409 || !strings.Contains(w.Body.String(), readOnlyModelSettingsMessage) {
+		t.Fatalf("old-format model edit was not failed closed: %d %s", w.Code, w.Body.String())
 	}
-	saveBody, _ := json.Marshal(map[string]any{"revision": "stale-revision", "confirm": true, "connection": endpoint,
-		"tiers": map[string]any{
-			"premium":  map[string]string{"model": "new-premium", "reasoningEffort": "high"},
-			"standard": map[string]string{"model": "new-standard", "reasoningEffort": "high"},
-			"economy":  map[string]string{"model": "new-economy", "reasoningEffort": "high"},
-		}})
-	stale := modelCall(t, a, "PUT", "/api/models", string(saveBody))
-	if stale.Code != 409 {
-		t.Fatalf("unexpected stale save status: %d %s", stale.Code, stale.Body.String())
+	legacyBody, _ := json.Marshal(map[string]any{"revision": oldRev, "confirm": true, "connection": endpoint,
+		"tiers": map[string]any{"premium": map[string]string{"model": "new-premium", "reasoningEffort": "high"}}})
+	if w := modelCall(t, a, "PUT", "/api/models", string(legacyBody)); w.Code != 409 || !strings.Contains(w.Body.String(), readOnlyModelSettingsMessage) {
+		t.Fatalf("old legacy edit was not failed closed: %d %s", w.Code, w.Body.String())
 	}
-	saveBody, _ = json.Marshal(map[string]any{"revision": oldRev, "confirm": true, "connection": endpoint,
-		"tiers": map[string]any{
-			"premium":  map[string]string{"model": "new-premium", "reasoningEffort": "high"},
-			"standard": map[string]string{"model": "new-standard", "reasoningEffort": "high"},
-			"economy":  map[string]string{"model": "new-economy", "reasoningEffort": "high"},
-		}})
-	saved := modelCall(t, a, "PUT", "/api/models", string(saveBody))
-	if saved.Code != 200 {
-		t.Fatal(saved.Code, saved.Body.String())
+	afterWrites, _ := os.ReadFile(path)
+	if !bytes.Equal(before, afterWrites) {
+		t.Fatal("rejected old-format writes rewrote model file")
 	}
-	var saveResp struct {
-		Revision  string `json:"revision"`
-		Converted bool   `json:"converted"`
+	getPrefs := modelCall(t, a, "GET", "/api/models/preferences", "")
+	var prefs writingPreferencesResponse
+	if getPrefs.Code != 200 || json.Unmarshal(getPrefs.Body.Bytes(), &prefs) != nil || prefs.Format != "legacy" || prefs.Writable {
+		t.Fatalf("unexpected old preferences read: %d %s", getPrefs.Code, getPrefs.Body.String())
 	}
-	if err := json.Unmarshal(saved.Body.Bytes(), &saveResp); err != nil || !saveResp.Converted || saveResp.Revision == "" || saveResp.Revision == oldRev {
-		t.Fatalf("unexpected save response: %s %v", saved.Body.String(), err)
+	prefsBody, _ := json.Marshal(map[string]any{"revision": oldRev, "preferences": map[string]string{"full": "Ignored."}})
+	if w := modelCall(t, a, "PUT", "/api/models/preferences", string(prefsBody)); w.Code != 409 || !strings.Contains(w.Body.String(), readOnlyModelSettingsMessage) {
+		t.Fatalf("old-format preferences edit was not failed closed: %d %s", w.Code, w.Body.String())
 	}
-	written, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("rejected preferences write rewrote legacy model file")
 	}
-	next, err := decodeModelTextForConfig(written, a.cfg)
-	if err != nil || next.Legacy {
-		t.Fatalf("converted config invalid: %v", err)
-	}
-	if next.Tier.Verifier != nil || next.Tier.Correction != nil {
-		t.Fatal("conversion enabled absent legacy optional stages")
-	}
-	if next.Models.Reviewer.Model != "new-premium" || next.Models.Reviewer.MaxTokens != 8000 ||
-		next.Models.Writer.Model != "new-standard" || next.Models.Writer.ReasoningEffort != "high" {
-		t.Fatalf("converted routes wrong: %+v %+v", next.Models.Reviewer, next.Models.Writer)
-	}
-	teaser := next.Models.Documents["teaser"]
-	if teaser.MaxRewrites == nil || *teaser.MaxRewrites != 1 || teaser.AcceptancePolicy != "hold" || teaser.Prompt != "Keep teaser short." {
-		t.Fatalf("teaser technical settings lost: %+v", teaser)
-	}
-	r := Run{ModelRevision: oldRev}
-	pinned, err := a.pinnedModelSettings(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pinned.Reviewer.Model != "legacy-reviewer" || pinned.Writer.ReasoningEffort != "medium" || pinned.Verifier != nil {
-		// historical pin stays on the exact legacy revision despite conversion
-		t.Fatalf("historical pinned settings changed: %+v", pinned)
+	pinned, err := a.pinnedModelSettings(Run{ModelRevision: oldRev})
+	if err != nil || pinned.Reviewer.Model != "legacy-reviewer" || pinned.Writer.Model != "legacy-writer" ||
+		pinned.Writer.ReasoningEffort != "medium" || pinned.Verifier != nil {
+		t.Fatalf("historical pinned legacy settings changed: %v %+v", err, pinned)
 	}
 }
 
-func TestLegacyConversionPreservesMultipleConnectionsOverridesAndBypass(t *testing.T) {
+func TestLegacyMixedConnectionsReadOnlyAndPinned(t *testing.T) {
 	endpoint := tierTestEndpoint
 	other := "https://other.invalid/v1/chat/completions"
-	content := strings.ReplaceAll(legacyConversionFixture, `allowed_endpoints = ["https://example.invalid/v1/chat/completions"]`,
+	content := strings.ReplaceAll(legacyFixture, `allowed_endpoints = ["https://example.invalid/v1/chat/completions"]`,
 		`allowed_endpoints = ["https://example.invalid/v1/chat/completions", "https://other.invalid/v1/chat/completions"]`+"\n"+`nine_router_bypass_endpoints = ["https://example.invalid/v1/chat/completions", "https://other.invalid/v1/chat/completions"]`)
 	content = strings.Replace(content, "[writer]\nendpoint = \"https://example.invalid/v1/chat/completions\"\nmodel = \"legacy-writer\"\ncredential_file = \"/run/secrets/model_api_key\"",
 		"[writer]\nendpoint = \""+other+"\"\nmodel = \"legacy-writer\"\ncredential_env = \"OTHER_KEY\"", 1)
@@ -220,60 +175,38 @@ reasoning_effort = "medium"
 	a, path := modelSettingsApp(t, content, []string{endpoint, other}, map[string]string{"/run/secrets/model_api_key": endpoint, "OTHER_KEY": other})
 	before, _ := os.ReadFile(path)
 	_, oldRev, _ := a.currentModels()
-	previewBody, _ := json.Marshal(map[string]any{"revision": oldRev,
-		"tiers": map[string]any{
-			"premium":  map[string]string{"connection": endpoint, "model": "new-premium", "reasoningEffort": "high"},
-			"standard": map[string]string{"connection": other, "model": "new-standard", "reasoningEffort": "high"},
-			"economy":  map[string]string{"connection": other, "model": "new-economy", "reasoningEffort": "high"},
-		}})
-	preview := modelCall(t, a, "POST", "/api/models/preview", string(previewBody))
-	var pv migrationPreview
-	if preview.Code != 200 || json.Unmarshal(preview.Body.Bytes(), &pv) != nil || !pv.Convertible || !pv.Required {
-		t.Fatalf("expected convertible mixed endpoint preview: %d %s", preview.Code, preview.Body.String())
+	read := modelCall(t, a, "GET", "/api/models", "")
+	if read.Code != 200 || bytes.Contains(read.Body.Bytes(), []byte("model_api_key")) || bytes.Contains(read.Body.Bytes(), []byte("OTHER_KEY")) {
+		t.Fatalf("mixed legacy read failed or exposed credentials: %d %s", read.Code, read.Body.String())
 	}
-	for _, change := range pv.Changes {
-		if change.Field == "connection" && change.Action == "changed" {
-			t.Fatalf("conversion silently moved a configured endpoint: %+v", pv.Changes)
-		}
+	var got modelsReadResponse
+	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil || got.Models == nil ||
+		got.Models.Writing.Connection != other || got.Models.Writing.Model != "legacy-writer" ||
+		got.Models.AnalysisReview.Connection != endpoint || got.Models.AnalysisReview.Model != "legacy-reviewer" ||
+		len(got.Connections) != 2 {
+		t.Fatalf("mixed legacy read wrong: %v %s", err, read.Body.String())
 	}
-	afterPreview, _ := os.ReadFile(path)
-	if !bytes.Equal(before, afterPreview) {
-		t.Fatal("mixed endpoint preview rewrote legacy file")
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("mixed legacy read rewrote file")
 	}
-	saveBody, _ := json.Marshal(map[string]any{"revision": oldRev, "confirm": true,
-		"tiers": map[string]any{
-			"premium":  map[string]string{"connection": endpoint, "model": "new-premium", "reasoningEffort": "high"},
-			"standard": map[string]string{"connection": other, "model": "new-standard", "reasoningEffort": "high"},
-			"economy":  map[string]string{"connection": other, "model": "new-economy", "reasoningEffort": "high"},
-		}})
-	saved := modelCall(t, a, "PUT", "/api/models", string(saveBody))
-	if saved.Code != 200 {
-		t.Fatal(saved.Code, saved.Body.String())
+	putBody, _ := json.Marshal(map[string]any{"revision": oldRev, "models": got.Models})
+	if w := modelCall(t, a, "PUT", "/api/models", string(putBody)); w.Code != 409 || !strings.Contains(w.Body.String(), readOnlyModelSettingsMessage) {
+		t.Fatalf("mixed legacy edit not failed closed: %d %s", w.Code, w.Body.String())
 	}
-	written, _ := os.ReadFile(path)
-	next, err := decodeModelTextForConfig(written, a.cfg)
-	if err != nil || next.Legacy {
-		t.Fatalf("converted mixed endpoint config invalid: %v", err)
-	}
-	if next.Tier.Connection != "" || next.Tier.Tiers["premium"].Connection != endpoint ||
-		next.Tier.Tiers["standard"].Connection != other || next.Tier.Tiers["economy"].Connection != other {
-		t.Fatalf("mixed tier connections not persisted explicitly: %+v", next.Tier)
-	}
-	if next.Models.Evidence.Endpoint != endpoint || next.Models.Reviewer.Endpoint != endpoint ||
-		next.Models.Writer.Endpoint != other || next.Models.Writer.CredentialEnv != "OTHER_KEY" {
-		t.Fatalf("base endpoints or credentials changed during conversion: %+v %+v", next.Models.Evidence, next.Models.Writer)
-	}
-	teaserWriter := next.Models.writerRoute("teaser", 0)
-	if teaserWriter.Endpoint != endpoint || teaserWriter.CredentialFile != "/run/secrets/model_api_key" ||
-		teaserWriter.Model != "legacy-teaser" || teaserWriter.ReasoningEffort != "medium" {
-		t.Fatalf("document endpoint/reference override lost: %+v", teaserWriter)
-	}
-	if len(next.Models.NineRouterBypassEndpoints) != 2 || next.Models.NineRouterBypassEndpoints[0] != endpoint || next.Models.NineRouterBypassEndpoints[1] != other {
-		t.Fatalf("exact per-endpoint bypass not preserved: %v", next.Models.NineRouterBypassEndpoints)
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("mixed legacy write rewrote file")
 	}
 	pinned, err := a.pinnedModelSettings(Run{ModelRevision: oldRev})
 	if err != nil || pinned.Writer.Endpoint != other || pinned.Writer.CredentialEnv != "OTHER_KEY" || pinned.Reviewer.Model != "legacy-reviewer" {
 		t.Fatalf("historical pinned mixed legacy settings changed: %v %+v", err, pinned)
+	}
+	teaserWriter := pinned.writerRoute("teaser", 0)
+	if teaserWriter.Endpoint != endpoint || teaserWriter.CredentialFile != "/run/secrets/model_api_key" ||
+		teaserWriter.Model != "legacy-teaser" || teaserWriter.ReasoningEffort != "medium" {
+		t.Fatalf("document endpoint/reference override lost: %+v", teaserWriter)
+	}
+	if len(pinned.NineRouterBypassEndpoints) != 2 || pinned.NineRouterBypassEndpoints[0] != endpoint || pinned.NineRouterBypassEndpoints[1] != other {
+		t.Fatalf("exact per-endpoint bypass not preserved: %v", pinned.NineRouterBypassEndpoints)
 	}
 }
 
@@ -315,24 +248,27 @@ reasoning_effort = "medium"
 max_tokens = 4000
 `
 
-func TestTierSettingsReplaceRoutesPreserveBudgetsAndOverrides(t *testing.T) {
+func TestTierSettingsReadSavedRoutesAndFailClosedWrites(t *testing.T) {
 	endpoint := tierTestEndpoint
 	t.Setenv("CHRONICLER_TEST_KEY", "synthetic-secret")
 	creds := map[string]string{"CHRONICLER_TEST_KEY": endpoint}
 	a, path := modelSettingsApp(t, tierFixture, []string{endpoint}, creds)
+	before, _ := os.ReadFile(path)
 	read := modelCall(t, a, "GET", "/api/models", "")
 	if read.Code != 200 {
 		t.Fatal(read.Code, read.Body.String())
 	}
-	if bytes.Contains(read.Body.Bytes(), []byte("CHRONICLER_TEST_KEY")) || bytes.Contains(read.Body.Bytes(), []byte("synthetic-secret")) {
-		t.Fatal("safe read exposed credential reference or value")
+	if bytes.Contains(read.Body.Bytes(), []byte("CHRONICLER_TEST_KEY")) || bytes.Contains(read.Body.Bytes(), []byte("synthetic-secret")) ||
+		bytes.Contains(read.Body.Bytes(), []byte("economy-old")) {
+		t.Fatal("safe read exposed credential or old tier fields")
 	}
 	var got modelsReadResponse
 	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Format != "tiers" || got.Connection != endpoint || len(got.Overrides) == 0 ||
-		got.Tiers["premium"].Connection != endpoint || got.Tiers["standard"].Connection != endpoint || got.Tiers["economy"].Connection != endpoint {
+	if got.Format != "tiers" || len(got.Overrides) == 0 || got.Models == nil ||
+		got.Models.Writing.Connection != endpoint || got.Models.Writing.Model != "standard-old" || got.Models.Writing.ReasoningEffort != "medium" ||
+		got.Models.AnalysisReview.Connection != endpoint || got.Models.AnalysisReview.Model != "premium-old" || got.Models.AnalysisReview.ReasoningEffort != "high" {
 		t.Fatalf("unexpected tier read: %+v", got)
 	}
 	foundOverride := false
@@ -345,6 +281,9 @@ func TestTierSettingsReplaceRoutesPreserveBudgetsAndOverrides(t *testing.T) {
 		t.Fatalf("file-only override not reported: %+v", got.Overrides)
 	}
 	raw, _ := os.ReadFile(path)
+	if !bytes.Equal(before, raw) {
+		t.Fatal("tier read rewrote model file")
+	}
 	doc, err := decodeModelTextForConfig(raw, a.cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -366,65 +305,42 @@ func TestTierSettingsReplaceRoutesPreserveBudgetsAndOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(map[string]any{"revision": rev, "confirm": true, "connection": endpoint,
+	canonicalBody, _ := json.Marshal(map[string]any{"revision": rev, "models": got.Models})
+	if w := modelCall(t, a, "PUT", "/api/models", string(canonicalBody)); w.Code != 409 || !strings.Contains(w.Body.String(), readOnlyModelSettingsMessage) {
+		t.Fatalf("tier model edit not failed closed: %d %s", w.Code, w.Body.String())
+	}
+	tierBody, _ := json.Marshal(map[string]any{"revision": rev, "confirm": true, "connection": endpoint,
 		"tiers": map[string]any{
-			"premium":  map[string]string{"model": "new-premium", "reasoningEffort": "high"},
-			"standard": map[string]string{"model": "new-standard", "reasoningEffort": "high"},
-			"economy":  map[string]string{"model": "new-economy", "reasoningEffort": "high"},
+			"premium":  map[string]string{"connection": endpoint, "model": "new-premium", "reasoningEffort": "high"},
+			"standard": map[string]string{"connection": endpoint, "model": "new-standard", "reasoningEffort": "high"},
+			"economy":  map[string]string{"connection": endpoint, "model": "new-economy", "reasoningEffort": "high"},
 		}})
-	saved := modelCall(t, a, "PUT", "/api/models", string(body))
-	if saved.Code != 200 {
-		t.Fatal(saved.Code, saved.Body.String())
+	if w := modelCall(t, a, "PUT", "/api/models", string(tierBody)); w.Code != 409 || !strings.Contains(w.Body.String(), readOnlyModelSettingsMessage) {
+		t.Fatalf("tier edit not failed closed: %d %s", w.Code, w.Body.String())
 	}
 	after, _ := os.ReadFile(path)
-	next, err := decodeModelTextForConfig(after, a.cfg)
-	if err != nil {
-		t.Fatal(err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("rejected tier edits rewrote model file")
 	}
-	if next.Models.Evidence.Model != "new-premium" || next.Models.Reviewer.Model != "new-premium" ||
-		next.Models.Writer.Model != "new-standard" || next.Models.Verifier.Model != "new-standard" ||
-		next.Models.Correction.Model != "new-economy" {
-		t.Fatal("tier replacement did not update all roles distinctly")
+	getPrefs := modelCall(t, a, "GET", "/api/models/preferences", "")
+	var prefs writingPreferencesResponse
+	if getPrefs.Code != 200 || json.Unmarshal(getPrefs.Body.Bytes(), &prefs) != nil || prefs.Format != "tiers" || prefs.Writable {
+		t.Fatalf("tier preferences read wrong: %d %s", getPrefs.Code, getPrefs.Body.String())
 	}
-	if next.Tier.Connection != endpoint || next.Tier.Tiers["premium"].Connection != endpoint ||
-		next.Tier.Tiers["standard"].Connection != endpoint || next.Tier.Tiers["economy"].Connection != endpoint {
-		t.Fatal("new save did not persist explicit per-tier connection URLs")
+	prefsBody, _ := json.Marshal(map[string]any{"revision": rev, "preferences": map[string]string{"full": "Ignored."}})
+	if w := modelCall(t, a, "PUT", "/api/models/preferences", string(prefsBody)); w.Code != 409 || !strings.Contains(w.Body.String(), readOnlyModelSettingsMessage) {
+		t.Fatalf("tier preferences edit not failed closed: %d %s", w.Code, w.Body.String())
 	}
-	if next.Models.Reviewer.MaxTokens != 8000 || next.Models.writerRoute("teaser", 0).MaxTokens != 4000 ||
-		next.Models.writerRoute("teaser", 0).Model != "teaser-override" || next.Models.writerRoute("teaser", 0).ReasoningEffort != "medium" {
-		t.Fatal("tier edit lost budgets or file override")
-	}
-	if next.Models.Evidence.ReasoningEffort != "high" || next.Models.Writer.ReasoningEffort != "high" ||
-		next.Models.Correction.ReasoningEffort != "high" || next.Models.Verifier.Model == next.Models.Evidence.Model {
-		t.Fatal("high reasoning was confused with Premium route identity")
-	}
-	staleBody, _ := json.Marshal(map[string]any{"revision": rev, "confirm": true, "connection": endpoint,
-		"tiers": map[string]any{
-			"premium":  map[string]string{"model": "stale-premium", "reasoningEffort": "low"},
-			"standard": map[string]string{"model": "stale-standard", "reasoningEffort": "low"},
-			"economy":  map[string]string{"model": "stale-economy", "reasoningEffort": "low"},
-		}})
-	if w := modelCall(t, a, "PUT", "/api/models", string(staleBody)); w.Code != 409 {
-		t.Fatalf("stale revision accepted: %d", w.Code)
-	}
-	unchanged, _ := os.ReadFile(path)
-	if !bytes.Equal(after, unchanged) {
-		t.Fatal("stale save rewrote model file")
+	if afterPrefs, _ := os.ReadFile(path); !bytes.Equal(before, afterPrefs) {
+		t.Fatal("rejected tier preferences rewrote model file")
 	}
 }
 
-func TestTierConnectionAllowlistAndValidationOnlyCheck(t *testing.T) {
-	hit := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hit = true
-		w.WriteHeader(500)
-	}))
-	defer server.Close()
-	endpoint := server.URL + "/v1/chat/completions"
+func TestOldModelConnectionAllowlistReadOnly(t *testing.T) {
+	endpoint := tierTestEndpoint
 	other := "https://other.invalid/v1/chat/completions"
 	t.Setenv("CHRONICLER_TEST_KEY", "synthetic-secret")
-	content := strings.ReplaceAll(tierFixture, tierTestEndpoint, endpoint)
-	a, path := modelSettingsApp(t, content, []string{endpoint, other}, map[string]string{"CHRONICLER_TEST_KEY": endpoint})
+	a, path := modelSettingsApp(t, tierFixture, []string{endpoint, other}, map[string]string{"CHRONICLER_TEST_KEY": endpoint})
 	before, _ := os.ReadFile(path)
 	read := modelCall(t, a, "GET", "/api/models", "")
 	var got modelsReadResponse
@@ -437,53 +353,41 @@ func TestTierConnectionAllowlistAndValidationOnlyCheck(t *testing.T) {
 	if bytes.Contains(read.Body.Bytes(), []byte("CHRONICLER_TEST_KEY")) || bytes.Contains(read.Body.Bytes(), []byte("synthetic-secret")) {
 		t.Fatal("connection list exposed credential")
 	}
-	_, rev, _ := a.currentModels()
-	testBody, _ := json.Marshal(map[string]any{"connection": endpoint, "revision": rev})
-	test := modelCall(t, a, "POST", "/api/models/test-connection", string(testBody))
-	if test.Code != 200 || hit {
-		t.Fatalf("validation-only check failed or made inference request: %d %s hit=%v", test.Code, test.Body.String(), hit)
-	}
-	var result struct {
-		OK        bool   `json:"ok"`
-		Mode      string `json:"mode"`
-		Inference bool   `json:"inference"`
-	}
-	if err := json.Unmarshal(test.Body.Bytes(), &result); err != nil || !result.OK || result.Mode != "validation-only" || result.Inference {
-		t.Fatalf("unexpected connection check response: %s %v", test.Body.String(), err)
-	}
-	badTest, _ := json.Marshal(map[string]any{"connection": other, "revision": rev})
-	if w := modelCall(t, a, "POST", "/api/models/test-connection", string(badTest)); w.Code != 400 {
-		t.Fatalf("credential-free connection validated: %d", w.Code)
-	}
-	badSave, _ := json.Marshal(map[string]any{"revision": rev, "confirm": true, "connection": other,
-		"tiers": map[string]any{
-			"premium":  map[string]string{"model": "new-premium", "reasoningEffort": "high"},
-			"standard": map[string]string{"model": "new-standard", "reasoningEffort": "high"},
-			"economy":  map[string]string{"model": "new-economy", "reasoningEffort": "high"},
-		}})
-	if w := modelCall(t, a, "PUT", "/api/models", string(badSave)); w.Code != 400 {
-		t.Fatalf("unapproved connection saved: %d %s", w.Code, w.Body.String())
-	}
-	t.Setenv("CHRONICLER_TEST_KEY", "")
-	if w := modelCall(t, a, "POST", "/api/models/test-connection", string(testBody)); w.Code != 400 {
-		t.Fatalf("missing credential validated: %d", w.Code)
-	}
 	after, _ := os.ReadFile(path)
 	if !bytes.Equal(before, after) {
-		t.Fatal("rejected save rewrote model file")
+		t.Fatal("read rewrote old model file")
 	}
 }
 
-func TestWritingPreferencesIsolationInheritanceAndPinning(t *testing.T) {
+func TestCanonicalWritingPreferencesIsolationInheritanceAndPinning(t *testing.T) {
 	endpoint := tierTestEndpoint
-	content := tierFixture + `
+	t.Setenv("PREF_KEY", "synthetic-secret")
+	content := `timeout_seconds = 240
+max_response_bytes = 2097152
+whole_input_bytes = 400000
+
+[models.writing]
+connection = "https://example.invalid/v1/chat/completions"
+model = "writer"
+reasoning_effort = "medium"
+max_tokens = 16000
+
+[models.analysis_review]
+connection = "https://example.invalid/v1/chat/completions"
+model = "analyst"
+reasoning_effort = "high"
+max_tokens = 16000
+
 [documents.variant]
 prompt = "Variant house style."
 
 [documents.cumulative]
 prompt = "Cumulative house style."
+
+[documents.teaser]
+max_rewrites = 1
 `
-	a, path := modelSettingsApp(t, content, []string{endpoint}, map[string]string{"CHRONICLER_TEST_KEY": endpoint})
+	a, path := modelSettingsApp(t, content, []string{endpoint}, map[string]string{"PREF_KEY": endpoint})
 	get := modelCall(t, a, "GET", "/api/models/preferences", "")
 	if get.Code != 200 {
 		t.Fatal(get.Code, get.Body.String())
@@ -492,7 +396,7 @@ prompt = "Cumulative house style."
 	if err := json.Unmarshal(get.Body.Bytes(), &prefs); err != nil {
 		t.Fatal(err)
 	}
-	if !prefs.Writable || prefs.Preferences["full"] != "" || prefs.Inherited["snarky"] != "Variant house style." ||
+	if prefs.Format != "models" || !prefs.Writable || prefs.Preferences["full"] != "" || prefs.Inherited["snarky"] != "Variant house style." ||
 		prefs.Inherited["cumulative"] != "Cumulative house style." {
 		t.Fatalf("unexpected initial preferences: %+v", prefs)
 	}
@@ -522,7 +426,7 @@ prompt = "Cumulative house style."
 	}
 	raw, _ := os.ReadFile(path)
 	doc, err := decodeModelTextForConfig(raw, a.cfg)
-	if err != nil {
+	if err != nil || doc.Role == nil {
 		t.Fatal(err)
 	}
 	if doc.Models.Documents["campaign so far"].Prompt != "Campaign note." || doc.Models.Documents["cumulative"].Prompt != "Cumulative house style." ||
@@ -550,13 +454,13 @@ prompt = "Cumulative house style."
 	}
 	raw, _ = os.ReadFile(path)
 	nextDoc, err := decodeModelTextForConfig(raw, a.cfg)
-	if err != nil {
+	if err != nil || nextDoc.Role == nil {
 		t.Fatal(err)
 	}
-	if _, ok := nextDoc.Tier.Documents["snarky"]; ok {
+	if _, ok := nextDoc.Role.Documents["snarky"]; ok {
 		t.Fatal("reset did not remove per-format preference")
 	}
-	if _, ok := nextDoc.Tier.Documents["campaign so far"]; ok {
+	if _, ok := nextDoc.Role.Documents["campaign so far"]; ok {
 		t.Fatal("cumulative reset did not remove exact preference")
 	}
 	if nextDoc.Models.Documents["variant"].Prompt != "Variant house style." || nextDoc.Models.Documents["cumulative"].Prompt != "Cumulative house style." {
@@ -622,85 +526,60 @@ func TestCurrentModelsAtomicBindingsAndKnownRevisionSelectionDrift(t *testing.T)
 	}
 }
 
-func TestTierMixedAndSameConnectionsSaveAndBypassExactness(t *testing.T) {
+func TestTierMixedConnectionsReadOnlyAndPinned(t *testing.T) {
 	endpointA := tierTestEndpoint
 	endpointB := "https://other.invalid/v1/chat/completions"
 	t.Setenv("CONN_A_KEY", "synthetic-a-secret")
 	t.Setenv("CONN_B_KEY", "synthetic-b-secret")
 	content := strings.Replace(tierFixture, `connection = "https://example.invalid/v1/chat/completions"`,
-		`connection = "https://example.invalid/v1/chat/completions"`+"\n"+`nine_router_bypass_endpoints = ["https://example.invalid/v1/chat/completions"]`, 1)
+		`connection = "https://example.invalid/v1/chat/completions"`+"\n"+`nine_router_bypass_endpoints = ["https://example.invalid/v1/chat/completions", "https://other.invalid/v1/chat/completions"]`, 1)
+	content = strings.Replace(content, "[tiers.premium]\n", "[tiers.premium]\nconnection = \""+endpointA+"\"\n", 1)
+	content = strings.Replace(content, "[tiers.standard]\n", "[tiers.standard]\nconnection = \""+endpointB+"\"\n", 1)
+	content = strings.Replace(content, "[tiers.economy]\n", "[tiers.economy]\nconnection = \""+endpointA+"\"\n", 1)
 	a, path := modelSettingsApp(t, content, []string{endpointA, endpointB}, map[string]string{"CONN_A_KEY": endpointA, "CONN_B_KEY": endpointB})
+	before, _ := os.ReadFile(path)
 	read := modelCall(t, a, "GET", "/api/models", "")
+	if read.Code != 200 || bytes.Contains(read.Body.Bytes(), []byte("CONN_A_KEY")) || bytes.Contains(read.Body.Bytes(), []byte("CONN_B_KEY")) ||
+		bytes.Contains(read.Body.Bytes(), []byte("synthetic-")) {
+		t.Fatalf("mixed tier read failed or leaked credentials: %d %s", read.Code, read.Body.String())
+	}
 	var got modelsReadResponse
-	if read.Code != 200 || json.Unmarshal(read.Body.Bytes(), &got) != nil || got.Connection != endpointA ||
-		got.Tiers["premium"].Connection != endpointA || got.Tiers["standard"].Connection != endpointA || got.Tiers["economy"].Connection != endpointA {
-		t.Fatalf("old shared file did not read per-tier connections: %s", read.Body.String())
-	}
-	_, rev, _ := a.currentModels()
-	mixedBody, _ := json.Marshal(map[string]any{"revision": rev, "confirm": true,
-		"tiers": map[string]any{
-			"premium":  map[string]string{"connection": endpointA, "model": "premium-old", "reasoningEffort": "high"},
-			"standard": map[string]string{"connection": endpointB, "model": "standard-old", "reasoningEffort": "medium"},
-			"economy":  map[string]string{"connection": endpointA, "model": "economy-old", "reasoningEffort": "low"},
-		}})
-	preview := modelCall(t, a, "POST", "/api/models/preview", string(mixedBody))
-	var pv migrationPreview
-	if preview.Code != 200 || json.Unmarshal(preview.Body.Bytes(), &pv) != nil ||
-		!hasModelChange(pv.Changes, "role.writer", "connection", "changed", endpointA, endpointB) ||
-		!hasModelChange(pv.Changes, "role.verifier", "connection", "changed", endpointA, endpointB) {
-		t.Fatalf("preview did not report per-tier endpoint changes: %d %s", preview.Code, preview.Body.String())
-	}
-	saved := modelCall(t, a, "PUT", "/api/models", string(mixedBody))
-	if saved.Code != 200 {
-		t.Fatal(saved.Code, saved.Body.String())
+	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil || got.Models == nil ||
+		got.Models.Writing.Connection != endpointB || got.Models.Writing.Model != "standard-old" ||
+		got.Models.AnalysisReview.Connection != endpointA || got.Models.AnalysisReview.Model != "premium-old" ||
+		len(got.Connections) != 2 || len(got.Overrides) == 0 {
+		t.Fatalf("mixed tier read wrong: %v %s", err, read.Body.String())
 	}
 	raw, _ := os.ReadFile(path)
-	next, err := decodeModelTextForConfig(raw, a.cfg)
-	if err != nil {
-		t.Fatal(err)
+	if !bytes.Equal(before, raw) {
+		t.Fatal("mixed tier read rewrote file")
 	}
-	if next.Tier.Tiers["standard"].Connection != endpointB || next.Models.Writer.Endpoint != endpointB || next.Models.Writer.CredentialEnv != "CONN_B_KEY" ||
-		next.Models.Verifier == nil || next.Models.Verifier.Endpoint != endpointB || next.Models.Verifier.CredentialEnv != "CONN_B_KEY" ||
-		next.Models.Evidence.Endpoint != endpointA || next.Models.Correction.Endpoint != endpointA || next.Models.Correction.CredentialEnv != "CONN_A_KEY" {
-		t.Fatalf("mixed connections did not bind distinct tier credentials: %+v", next.Models)
+	doc, err := decodeModelTextForConfig(raw, a.cfg)
+	if err != nil || doc.Models.Writer.Endpoint != endpointB || doc.Models.Writer.CredentialEnv != "CONN_B_KEY" ||
+		doc.Models.Verifier == nil || doc.Models.Verifier.Endpoint != endpointB || doc.Models.Verifier.CredentialEnv != "CONN_B_KEY" ||
+		doc.Models.Evidence.Endpoint != endpointA || doc.Models.Correction.Endpoint != endpointA || doc.Models.Correction.CredentialEnv != "CONN_A_KEY" {
+		t.Fatalf("mixed tier credentials did not bind distinctly: %v %+v", err, doc)
 	}
-	if len(next.Models.NineRouterBypassEndpoints) != 1 || next.Models.NineRouterBypassEndpoints[0] != endpointA {
-		t.Fatalf("bypass changed when only one tier changed: %v", next.Models.NineRouterBypassEndpoints)
+	if len(doc.Models.NineRouterBypassEndpoints) != 2 || doc.Models.NineRouterBypassEndpoints[0] != endpointA || doc.Models.NineRouterBypassEndpoints[1] != endpointB {
+		t.Fatalf("exact per-endpoint bypass not preserved: %v", doc.Models.NineRouterBypassEndpoints)
 	}
-	_, rev, _ = a.currentModels()
-	sameBody, _ := json.Marshal(map[string]any{"revision": rev, "confirm": true,
-		"tiers": map[string]any{
-			"premium":  map[string]string{"connection": endpointB, "model": "premium-old", "reasoningEffort": "high"},
-			"standard": map[string]string{"connection": endpointB, "model": "standard-old", "reasoningEffort": "medium"},
-			"economy":  map[string]string{"connection": endpointB, "model": "economy-old", "reasoningEffort": "low"},
-		}})
-	saved = modelCall(t, a, "PUT", "/api/models", string(sameBody))
-	if saved.Code != 200 {
-		t.Fatal(saved.Code, saved.Body.String())
-	}
-	raw, _ = os.ReadFile(path)
-	next, err = decodeModelTextForConfig(raw, a.cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next.Tier.Connection != endpointB || next.Tier.Tiers["premium"].Connection != endpointB ||
-		next.Tier.Tiers["standard"].Connection != endpointB || next.Tier.Tiers["economy"].Connection != endpointB ||
-		next.Models.Writer.Endpoint != endpointB || next.Models.Correction.Endpoint != endpointB || next.Models.Correction.CredentialEnv != "CONN_B_KEY" {
-		t.Fatalf("same URL selection across tiers not persisted or bound: %+v", next.Tier)
-	}
-	if len(next.Models.NineRouterBypassEndpoints) != 0 {
-		t.Fatalf("old provider bypass was copied or retained after becoming unused: %v", next.Models.NineRouterBypassEndpoints)
-	}
-	pinned, err := a.pinnedModelSettings(Run{ModelRevision: rev})
+	_, oldRev, _ := a.currentModels()
+	pinned, err := a.pinnedModelSettings(Run{ModelRevision: oldRev})
 	if err != nil || pinned.Writer.Endpoint != endpointB || pinned.Correction.Endpoint != endpointA {
 		t.Fatalf("old mixed tier pin changed: %v %+v", err, pinned)
 	}
+	putBody, _ := json.Marshal(map[string]any{"revision": oldRev, "models": got.Models})
+	if w := modelCall(t, a, "PUT", "/api/models", string(putBody)); w.Code != 409 || !strings.Contains(w.Body.String(), readOnlyModelSettingsMessage) {
+		t.Fatalf("mixed tier edit not failed closed: %d %s", w.Code, w.Body.String())
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("mixed tier write rewrote file")
+	}
 }
 
-func TestTierDisabledStageAndOverrideCredentialIsolationAndDedupedCheck(t *testing.T) {
+func TestTierDisabledStageAndOverrideCredentialIsolationReadOnly(t *testing.T) {
 	endpointA := tierTestEndpoint
 	endpointB := "https://other.invalid/v1/chat/completions"
-	missing := "https://missing.invalid/v1/chat/completions"
 	t.Setenv("CONN_A_KEY", "synthetic-a-secret")
 	t.Setenv("CONN_B_KEY", "synthetic-b-secret")
 	content := `connection = "https://unused.invalid/v1/chat/completions"
@@ -730,49 +609,13 @@ max_tokens = 8000
 context_tokens = 64000
 `
 	a, path := modelSettingsApp(t, content, []string{endpointA, endpointB}, map[string]string{"CONN_A_KEY": endpointA, "CONN_B_KEY": endpointB})
-	_, rev, _ := a.currentModels()
-	checkSegments := map[string]any{
-		"premium":  map[string]string{"connection": endpointA, "model": "premium", "reasoningEffort": "high"},
-		"standard": map[string]string{"connection": endpointA, "model": "standard", "reasoningEffort": "medium"},
-		"economy":  map[string]string{"connection": endpointB, "model": "economy", "reasoningEffort": "low"},
-	}
-	body, _ := json.Marshal(map[string]any{"revision": rev, "confirm": false, "tiers": checkSegments})
-	check := modelCall(t, a, "POST", "/api/models/test-connection", string(body))
-	var result struct {
-		OK          bool     `json:"ok"`
-		Connections []string `json:"connections"`
-	}
-	if check.Code != 200 || json.Unmarshal(check.Body.Bytes(), &result) != nil || !result.OK ||
-		len(result.Connections) != 2 || result.Connections[0] != endpointA || result.Connections[1] != endpointB {
-		t.Fatalf("connection check did not dedupe per-tier URLs: %d %s", check.Code, check.Body.String())
-	}
-	if strings.Contains(check.Body.String(), "CONN_A_KEY") || strings.Contains(check.Body.String(), "CONN_B_KEY") || strings.Contains(check.Body.String(), "synthetic-") {
-		t.Fatal("connection check leaked credential reference or value")
-	}
-	previewBody, _ := json.Marshal(map[string]any{"revision": rev, "tiers": checkSegments})
-	preview := modelCall(t, a, "POST", "/api/models/preview", string(previewBody))
-	var pv migrationPreview
-	if preview.Code != 200 || json.Unmarshal(preview.Body.Bytes(), &pv) != nil ||
-		!hasModelChange(pv.Changes, "tiers.economy", "connection", "changed", endpointA, endpointB) {
-		t.Fatalf("changed disabled tier URL was not previewed: %d %s", preview.Code, preview.Body.String())
-	}
-	bad := map[string]any{
-		"premium":  map[string]string{"connection": endpointA, "model": "premium", "reasoningEffort": "high"},
-		"standard": map[string]string{"connection": endpointA, "model": "standard", "reasoningEffort": "medium"},
-		"economy":  map[string]string{"connection": missing, "model": "economy", "reasoningEffort": "low"},
-	}
-	body, _ = json.Marshal(map[string]any{"revision": rev, "confirm": false, "tiers": bad})
-	failed := modelCall(t, a, "POST", "/api/models/test-connection", string(body))
-	if failed.Code != 400 || !strings.Contains(failed.Body.String(), "Economy") || strings.Contains(failed.Body.String(), missing) ||
-		strings.Contains(failed.Body.String(), "CONN_") || strings.Contains(failed.Body.String(), "synthetic-") {
-		t.Fatalf("failed connection check did not identify tier safely: %d %s", failed.Code, failed.Body.String())
-	}
 	// Removing the unused top-level connection must not affect this file.
 	if err := os.WriteFile(path, []byte(strings.Replace(content, `connection = "https://unused.invalid/v1/chat/completions"`, "", 1)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if read := modelCall(t, a, "GET", "/api/models", ""); read.Code != 200 {
-		t.Fatalf("unused top-level connection blocked valid tier file: %d %s", read.Code, read.Body.String())
+	read := modelCall(t, a, "GET", "/api/models", "")
+	if read.Code != 200 || strings.Contains(read.Body.String(), "CONN_A_KEY") || strings.Contains(read.Body.String(), "CONN_B_KEY") || strings.Contains(read.Body.String(), "synthetic-") {
+		t.Fatalf("unused top-level connection blocked valid tier read or leaked credentials: %d %s", read.Code, read.Body.String())
 	}
 	// An override endpoint without its own credential mapping must fail closed.
 	override := strings.Replace(content, "[documents.teaser]\n", "", 1) + `
