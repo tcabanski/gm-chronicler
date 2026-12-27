@@ -39,7 +39,7 @@ func (a *App) authorityState(r Run) (*SchedulerClient, SchedulerSession, *Schedu
 	if e != nil {
 		return nil, current, nil, false, e
 	}
-	if !r.OperatorAssisted && !frozenAutomaticPolicy(r, wf) {
+	if (!r.OperatorAssisted || data.ManualUpload) && !frozenAutomaticPolicy(r, wf) {
 		return nil, current, nil, false, errors.New("Scheduler policy changed or unsupported for unattended work")
 	}
 	var s CampaignSettings
@@ -87,6 +87,17 @@ func (a *App) authorityState(r Run) (*SchedulerClient, SchedulerSession, *Schedu
 	}
 	return sc, current, next, superseded, nil
 }
+// Manual uploads draft without claiming unless AutoPublish is enabled.
+func (a *App) workRequiresClaim(r Run) bool {
+	if r.Private || r.Standalone {
+		return false
+	}
+	if isManualUpload(r) {
+		return a.cfg.AutoPublish
+	}
+	return !r.OperatorAssisted
+}
+
 func (a *App) claim(r *Run) error {
 	if r.Private || r.Standalone || a.cfg.TestMode {
 		return nil
@@ -111,7 +122,9 @@ func (a *App) claim(r *Run) error {
 	if e = a.checkTeaserHandoff(r, next); e != nil {
 		return e
 	}
-	if !eligibleSlot(current, time.Now(), a.cfg.FirstManagedDate) {
+	if first := a.cfg.FirstManagedDate; first != "" && !validLocalManagedDate(first) {
+		return errors.New("First managed date configuration is invalid")
+	} else if !eligibleSlot(current, time.Now(), first) {
 		return errors.New("Scheduler slot is no longer eligible")
 	}
 	if e = a.receipt(r, "Scheduler claim", "intent", "Claim reserved"); e != nil {

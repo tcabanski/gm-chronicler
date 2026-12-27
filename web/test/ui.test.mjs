@@ -59,12 +59,18 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
         const saved = {...update,id:current?.id ?? 'standalone-fixture',revision:(current?.revision ?? 0)+1}
         campaigns.local = [saved,...campaigns.local.filter(c=>c.id!==saved.id)];return res.end(JSON.stringify(saved))
       }
-      if(url.pathname === '/api/import' && body.includes('name="linkedId"')) {
-        if(importUnavailable){res.statusCode=503;return res.end(JSON.stringify({error:'Import unavailable'}))}
-        snapshot.runs.push({...run,id:'linked-run',campaign:'Linked Expedition',private:true,standalone:false,approved:false,status:'ready',reason:'',documents:[],version:1})
-      }
-      if (url.pathname === '/api/import' && body.includes('name="standaloneId"') && !body.includes(`name="standaloneRevision"\r\n\r\n${campaigns.local[0].revision}\r\n`)) {
-        res.statusCode=409;return res.end(JSON.stringify({error:'Campaign revision changed'}))
+      if (url.pathname === '/api/import') {
+        if (body.includes('name="linkedId"') && importUnavailable) {res.statusCode=503;return res.end(JSON.stringify({error:'Import unavailable'}))}
+        if (body.includes('name="standaloneId"') && !body.includes(`name="standaloneRevision"\r\n\r\n${campaigns.local[0].revision}\r\n`)) {res.statusCode=409;return res.end(JSON.stringify({error:'Campaign revision changed'}))}
+        const field = name => body.match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r\\n]*)\\r\\n`))?.[1]
+        const linkedId = field('linkedId'), standaloneId = field('standaloneId')
+        const imported = linkedId
+          ? {...run,id:field('privateTest')==='true'?'linked-private-run':'linked-run',campaign:'Linked Expedition',private:field('privateTest')==='true',standalone:false,approved:false,status:'ready',reason:'',documents:[],version:1}
+          : standaloneId
+            ? {...run,id:'standalone-run',campaign:'Synthetic Expedition',standalone:true,private:false,destination:'Vault: Expedition; Standalone Discord; Foundry: example-world',approved:false,status:'review'}
+            : {...run,id:'private-run',campaign:field('campaign')||'Fixture campaign',private:true,standalone:false,approved:false,status:'held',version:1}
+        snapshot.runs.push(imported)
+        return res.end(JSON.stringify(imported))
       }
       if (url.pathname === '/api/models') {
         const update = JSON.parse(body)
@@ -384,10 +390,12 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByLabel('Recording ZIP or subtitles').setInputFiles({name:'fixture.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:00,000 --> 00:00:01,000\nGM: Hello\n')})
     await page.getByLabel('Campaign').fill('Fixture campaign');await page.getByLabel('Slot reference (optional)').fill('Friday');await page.getByLabel('Session date').fill('2026-12-18');await page.getByLabel('Session number').fill('12')
     await page.getByRole('button',{name:'Import privately'}).click()
-    await page.getByText('Recording imported.',{exact:false}).waitFor()
+    await page.waitForURL(url=>url.searchParams.get('view')==='workbench'&&url.searchParams.get('run')==='private-run')
+    await page.getByText('Live updates',{exact:true}).waitFor()
     const privateUpload = writes.find(w=>w.path==='/api/import').body
     assert.ok(privateUpload.includes('fixture.srt'))
     assert.ok(!privateUpload.includes('standaloneId'))
+    assert.ok(!privateUpload.includes('privateTest'))
 
     campaigns = {local:[],linked:[],scheduler:'disconnected'}
     const priorRuns = snapshot.runs; snapshot.runs=[]
@@ -435,7 +443,11 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await importType.selectOption('linked:linked-fixture')
     const sessionSelect = page.getByLabel('Linked session')
     const zip = page.getByLabel('Craig recording ZIP')
-    const privateImport = page.getByRole('button',{name:'Import privately'})
+    const privateImport = page.getByRole('button',{name:'Process session'})
+    const privateTest = page.getByRole('checkbox',{name:'Private test',exact:true})
+    assert.equal(await privateTest.isChecked(),false)
+    assert.equal(await privateTest.isEnabled(),true)
+    await page.getByText('Processing starts after import; publication follows Scheduler policy and your installation settings.',{exact:false}).waitFor()
     await sessionSelect.selectOption('session-12')
     await page.getByText(`Session 12 · 2026-12-18 · ${linkedSessions[0].title}`,{exact:true}).last().waitFor()
     assert.equal(await page.getByLabel('Session date').isVisible(),false)
@@ -481,18 +493,17 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByRole('alert').filter({hasText:'Import unavailable'}).waitFor()
     assert.equal(await zip.evaluate(e=>e.files[0]?.name),'linked.zip')
     assert.equal(await sessionSelect.inputValue(),'session-12')
-    assert.deepEqual([...writes.at(-1).body.matchAll(/Content-Disposition: form-data; name="([^"]+)"/g)].map(m=>m[1]).sort(),['file','linkedId','linkedSlot'])
+    assert.deepEqual([...writes.at(-1).body.matchAll(/Content-Disposition: form-data; name="([^"]+)"/g)].map(m=>m[1]).sort(),['file','linkedId','linkedSlot','privateTest'])
+    assert.ok(writes.at(-1).body.includes('name="privateTest"\r\n\r\nfalse\r\n'))
     assert.equal(await page.getByLabel('Optional dramatic recap').count(),0)
     importUnavailable=false
     await privateImport.click()
-    await page.getByText('Recording imported.',{exact:false}).waitFor()
+    await page.waitForURL(url=>url.searchParams.get('view')==='workbench'&&url.searchParams.get('run')==='linked-run')
+    await page.getByText('Live updates',{exact:true}).waitFor()
     const linkedUpload=writes.filter(w=>w.path==='/api/import').at(-1).body
-    assert.deepEqual([...linkedUpload.matchAll(/Content-Disposition: form-data; name="([^"]+)"/g)].map(m=>m[1]).sort(),['file','linkedId','linkedSlot'])
-    for(const [name,value] of Object.entries({linkedId:'linked-fixture',linkedSlot:'session-12'})) assert.ok(linkedUpload.includes(`name="${name}"\r\n\r\n${value}\r\n`))
-    await page.getByRole('link',{name:'Open Sessions to continue'}).click()
-    await page.getByText('Live updates',{exact:true}).waitFor()
-    await page.getByRole('link',{name:'Open Linked Expedition session 12'}).click()
-    await page.getByText('Live updates',{exact:true}).waitFor()
+    assert.deepEqual([...linkedUpload.matchAll(/Content-Disposition: form-data; name="([^"]+)"/g)].map(m=>m[1]).sort(),['file','linkedId','linkedSlot','privateTest'])
+    for(const [name,value] of Object.entries({linkedId:'linked-fixture',linkedSlot:'session-12',privateTest:'false'})) assert.ok(linkedUpload.includes(`name="${name}"\r\n\r\n${value}\r\n`))
+    assert.ok(!linkedUpload.includes('name="autoPublish"'))
     await page.getByText('Speaker mapping is saved. No confirmation needed.',{exact:false}).waitFor()
     assert.equal(await page.getByRole('button',{name:'Save speaker mapping'}).isDisabled(),true)
     const generate=page.getByRole('button',{name:'Generate drafts'})
@@ -612,19 +623,14 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     assert.equal(await page.getByLabel('Next session (local time)').inputValue(),'2026-12-25T19:30')
     await widths()
     await page.getByRole('button',{name:'Import standalone session'}).click()
-    await page.getByText('Recording imported.',{exact:false}).waitFor()
+    await page.waitForURL(url=>url.searchParams.get('view')==='workbench'&&url.searchParams.get('run')==='standalone-run')
+    await page.getByText('Live updates',{exact:true}).waitFor()
     const localUpload=writes.filter(w=>w.path==='/api/import').at(-1).body
     for(const [name,value] of Object.entries({standaloneId:'standalone-fixture',standaloneRevision:'4',nextAt:await page.evaluate(()=>new Date('2026-12-25T19:30').toISOString())})) assert.ok(localUpload.includes(`name="${name}"\r\n\r\n${value}\r\n`))
     assert.ok(localUpload.includes('standalone.zip'))
     assert.ok(!localUpload.includes('name="dramatic"'))
     assert.ok(!localUpload.includes('name="campaign"'))
     assert.ok(!localUpload.includes('name="notesChannelId"'))
-    snapshot.runs.push({...run,id:'standalone-run',campaign:'Synthetic Expedition',standalone:true,private:false,destination:'Vault: Expedition; Standalone Discord; Foundry: example-world',approved:false,status:'review'})
-    for(const stream of streams)stream.write('data: {"sequence":4}\n\n')
-    await page.getByRole('link',{name:'Open Sessions to continue'}).click()
-    await page.getByText('Live updates',{exact:true}).waitFor()
-    await page.getByRole('link',{name:'Open Synthetic Expedition session 12'}).click()
-    await page.getByText('Live updates',{exact:true}).waitFor()
     await page.getByText('Vault: Expedition; Standalone Discord; Foundry: example-world',{exact:true}).waitFor()
     assert.equal(await page.getByRole('button',{name:'Release approved session'}).isDisabled(),true)
     await page.getByRole('button',{name:'Approve publication'}).click()

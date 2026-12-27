@@ -182,7 +182,7 @@ function App() {
   }, [])
   useEffect(() => {
     if (!authenticated) return
-    requestAnimationFrame(() => heading.current?.focus())
+    requestAnimationFrame(() => heading.current?.focus({preventScroll: true}))
   }, [authenticated])
   const snapshot = query.data
   const runs = [...(snapshot?.runs ?? [])].sort((a,b) => b.date.localeCompare(a.date) || b.number - a.number)
@@ -208,7 +208,7 @@ function App() {
   return <><a className="skip" href="#main">Skip to content</a><div className="shell">
     <aside><div className="masthead"><p className="eyebrow">Campaign operations</p><div className="brand">GM Chronicler</div><p className="muted">The session ledger</p></div>
       <nav aria-label="Main navigation">{navigation.map(n => <a key={n.id} href={viewHref(n.id)} className={view === n.id ? 'active' : ''} aria-current={view === n.id ? 'page' : undefined} aria-disabled={libraryBusy || undefined} onClick={libraryBusy ? event => event.preventDefault() : undefined}>{n.name}{n.id === 'attention' && issues.length > 0 && <span className="count">{issues.length}</span>}</a>)}</nav>
-      <div className="sidebar-foot"><span className="eyebrow">Publication policy</span><p>Private imports never publish. Standalone campaigns release manually; managed scans follow Scheduler policy.</p></div>
+      <div className="sidebar-foot"><span className="eyebrow">Publication policy</span><p>Private imports never publish. Standalone campaigns release manually; managed scans and live linked imports follow Scheduler policy.</p></div>
     </aside>
     <main id="main" ref={heading} tabIndex={-1}>
       <div className="topline"><span className="eyebrow">Ledger / {view === 'workbench' ? 'Session workbench' : view === 'import' ? 'Manual intake' : view === 'workflow' ? 'Processing workflow' : navigation.find(n => n.id === view)?.name}</span><div className="topline-actions"><span role="status" className="connection">{query.isError || connection === 'stale' ? 'Updates interrupted' : connection === 'live' ? 'Live updates' : 'Connecting…'}</span><button className="signout" disabled={logoutBusy} onClick={() => void signOut()}>{logoutBusy ? 'Signing out…' : 'Sign out'}</button></div></div>
@@ -223,7 +223,7 @@ function App() {
         {view === 'activity' && <><Heading eyebrow={`Ledger entry ${snapshot.sequence}`} title="Activity">Processing and release history, newest first.</Heading><Activity snapshot={snapshot}/></>}
         {view === 'campaigns' && <><Heading eyebrow="Campaign register" title="Campaigns">Set up standalone campaigns or find campaigns managed by Scheduler.</Heading><CampaignDirectory csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} importHref={id => viewHref('import', '', id, 'standalone')} sessionsHref={viewHref('sessions')}/></>}
 
-        {view === 'import' && <ImportForm key={route.campaignId ?? 'private'} campaignId={route.campaignId} campaignType={route.campaignType} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} campaignsHref={viewHref('campaigns')} sessionsHref={viewHref('sessions')}/>}
+        {view === 'import' && <ImportForm key={route.campaignId ?? 'private'} campaignId={route.campaignId} campaignType={route.campaignType} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} campaignsHref={viewHref('campaigns')}/>}
         {view === 'models' && <ModelsEditor csrf={snapshot.csrf} stale={stale} currentRevision={snapshot.modelsRevision} setDirty={setDirty} workflowHref={viewHref('workflow')}/>}
         {view === 'workflow' && <ProcessingView key={route.runId || 'workflow'} runs={runs} initialRunId={route.runId} workbenchHref={id => viewHref('workbench', id)} modelsHref={viewHref('models')} onSelect={id => window.location.assign(viewHref('workflow', id))}/>}
         {view === 'settings' && <><Heading eyebrow="Installation" title="Settings">Read-only installation status. Change installation settings on the server; model routes are edited in Models.</Heading><section className="panel"><h2>Installed configuration</h2><dl className="settings-grid"><div><dt>Nightly automation</dt><dd>{snapshot.scanConfigured === false ? 'Scan not configured (optional)' : snapshot.automation === undefined ? 'Not reported' : snapshot.automation ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Test mode</dt><dd>{snapshot.testMode === undefined ? 'Not reported' : snapshot.testMode ? 'Enabled — no external publication' : 'Disabled'}</dd></div><div><dt>Next scan</dt><dd>{nextScan(snapshot)}</dd></div><div><dt>Config location</dt><dd><code>/config/config.toml</code> <span className="muted">(default; active path not reported)</span></dd></div></dl></section><PreferencesEditor csrf={snapshot.csrf} stale={stale} setDirty={setDirty}/></>}
@@ -232,13 +232,14 @@ function App() {
     </main></div></>
 }
 
-function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, campaignsHref, sessionsHref}: {campaignId:string|null; campaignType:CampaignType|null; csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void; campaignsHref:string; sessionsHref:string}) {
+function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, campaignsHref}: {campaignId:string|null; campaignType:CampaignType|null; csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void; campaignsHref:string}) {
   const qc = useQueryClient()
   const query = useCampaigns()
   const [selected, setSelected] = useState<Campaign|null>(null)
   const [nextAt, setNextAt] = useState('')
   const [linked, setLinked] = useState<Pick<Campaign,'id'|'name'>|null>(null)
   const [linkedSlot, setLinkedSlot] = useState('')
+  const [privateTest, setPrivateTest] = useState(false)
   const [fileName, setFileName] = useState('')
   const [detached, setDetached] = useState(campaignId === null)
   const local = query.data?.local ?? []
@@ -265,16 +266,24 @@ function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, 
   }})
   const slot = slots.data?.find(s=>s.id === linkedSlot)
   const form = useRef<HTMLFormElement>(null)
+  const linkedPrivate = !!linked && (privateTest || testMode)
   const fileError = !!linked && !!fileName && !/\.zip$/i.test(fileName)
   const blocked = stale || pinnedPending || pinnedUnavailable || (!!(selected || linked) && (query.isError || query.isFetching)) || (!!selected && (!current || conflict)) || (!!linked && (!linkedCurrent || slots.isFetching || slots.isError || !slot || fileError))
-  const mutation = useMutation({mutationFn: (body:FormData) => request('/import', {method:'POST', headers:{'X-CSRF-Token': csrf}, body}), onError:()=>{if(selected || linked) void query.refetch(); if(linked) void slots.refetch()}, onSuccess: async () => {form.current?.reset(); setNextAt(''); setLinkedSlot(''); setFileName(''); setDirty(false); await qc.invalidateQueries({queryKey:snapshotKey})}})
+  const mutation = useMutation({mutationFn: (body:FormData) => request<Run>('/import', {method:'POST', headers:{'X-CSRF-Token': csrf}, body}), onError:()=>{if(selected || linked) void query.refetch(); if(linked) void slots.refetch()}, onSuccess: async imported => {
+    form.current?.reset(); setNextAt(''); setLinkedSlot(''); setFileName(''); setPrivateTest(false); setDirty(false)
+    await qc.invalidateQueries({queryKey:snapshotKey})
+    if (imported?.id) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      window.location.assign(viewHref('workbench', imported.id))
+    }
+  }})
   const submit = (e:FormEvent<HTMLFormElement>) => {
     e.preventDefault(); if(blocked || mutation.isPending) return
     const body = new FormData(e.currentTarget)
     if(linked) {
       const file = body.get('file')
       if (!(file instanceof File) || !/\.zip$/i.test(file.name) || !slot) return
-      body.set('linkedId',linked.id); body.set('linkedSlot',slot.id)
+      body.set('linkedId',linked.id); body.set('linkedSlot',slot.id); body.set('privateTest', String(privateTest || testMode))
     } else if(selected) {
       body.set('standaloneId',selected.id); body.set('standaloneRevision',String(selected.revision))
       if(selected.foundryPosting) {
@@ -286,7 +295,7 @@ function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, 
     mutation.mutate(body)
   }
   const importValue = linked ? `linked:${linked.id}` : selected ? `standalone:${selected.id}` : pinnedPending ? '__pending' : pinnedUnavailable ? '__unavailable' : ''
-  return <><Heading eyebrow="Manual intake" title="Import a recording">{linked ? 'Upload a completed Scheduler session for private review and local downloads.' : selected ? testMode ? 'Upload a standalone session for review only. Test mode prevents publication.' : 'Upload a standalone session for manual review, approval and a separate release to its configured destinations.' : pinnedPending ? 'Checking the pinned campaign before import.' : pinnedUnavailable ? 'The pinned campaign is unavailable. No private import has been selected.' : 'Private imports never publish, even after approval. Review documents and download them locally.'}</Heading>
+  return <><Heading eyebrow="Manual intake" title="Import a recording">{linked ? linkedPrivate ? testMode ? 'Upload a completed Scheduler session for private review and local downloads. Test mode is enabled, so linked imports stay private and cannot publish.' : 'Upload a completed Scheduler session for private review and local downloads. Private test imports never claim the session in Scheduler or publish.' : 'Upload a completed Scheduler session to start processing. Publication follows Scheduler policy and your installation settings.' : selected ? testMode ? 'Upload a standalone session for review only. Test mode prevents publication.' : 'Upload a standalone session for manual review, approval and a separate release to its configured destinations.' : pinnedPending ? 'Checking the pinned campaign before import.' : pinnedUnavailable ? 'The pinned campaign is unavailable. No private import has been selected.' : 'Private imports never publish, even after approval. Review documents and download them locally.'}</Heading>
     <form className="panel form intake-form" ref={form} onSubmit={submit} onChange={() => {setDirty(true); if (mutation.isSuccess) mutation.reset()}}>
       <fieldset disabled={mutation.isPending}><legend>Import type</legend>
         <label>Import type<select aria-label="Import type" value={importValue} onChange={e=>{
@@ -297,10 +306,10 @@ function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, 
           setDetached(true)
           setSelected(nextSelected)
           setLinked(nextLinked)
-          setLinkedSlot(''); setNextAt(''); mutation.reset()
+          setLinkedSlot(''); setNextAt(''); setPrivateTest(false); mutation.reset()
           window.history.replaceState(null, '', viewHref('import', '', nextSelected?.id ?? nextLinked?.id ?? '', nextSelected ? 'standalone' : nextLinked ? 'linked' : ''))
-        }}><option value="">Private import (never publishes)</option>{pinnedPending && <option value="__pending">Checking campaign…</option>}{pinnedUnavailable && <option value="__unavailable">Unavailable campaign</option>}{selected && !current && <option value={`standalone:${selected.id}`}>{selected.name} (unavailable)</option>}{local.map(c=><option key={`standalone:${c.id}`} value={`standalone:${c.id}`}>Standalone · {c.name}</option>)}{linked && !linkedCurrent && <option value={`linked:${linked.id}`}>{linked.name} (unavailable)</option>}{linkedCampaigns.map(c=><option key={`linked:${c.id}`} value={`linked:${c.id}`}>Linked · {c.name} (private)</option>)}</select></label>
-        <p className="muted">Import linked sessions privately or use configured scans for managed intake. Scheduler is optional for standalone and plain private imports. <a className="text-button" href={campaignsHref}>Manage campaigns →</a></p>
+        }}><option value="">Private import (never publishes)</option>{pinnedPending && <option value="__pending">Checking campaign…</option>}{pinnedUnavailable && <option value="__unavailable">Unavailable campaign</option>}{selected && !current && <option value={`standalone:${selected.id}`}>{selected.name} (unavailable)</option>}{local.map(c=><option key={`standalone:${c.id}`} value={`standalone:${c.id}`}>Standalone · {c.name}</option>)}{linked && !linkedCurrent && <option value={`linked:${linked.id}`}>{linked.name} (unavailable)</option>}{linkedCampaigns.map(c=><option key={`linked:${c.id}`} value={`linked:${c.id}`}>Linked · {c.name}</option>)}</select></label>
+        <p className="muted">Import linked sessions manually or use configured scans for managed intake. Choose Private test to keep a linked import out of Scheduler claims and publication. Scheduler is optional for standalone and plain private imports. <a className="text-button" href={campaignsHref}>Manage campaigns →</a></p>
         {query.isPending && <p role="status">Looking up campaigns…</p>}
         {query.error && <p className="notice" role="alert">{query.error.message} {pinned ? 'The pinned campaign could not be verified; choose another import type to continue.' : 'Plain private import still works.'}</p>}
         {query.data?.scheduler === 'unavailable' && <p className="notice" role="alert">Scheduler unavailable. Refresh campaigns to import a linked session; other import types still work.</p>}
@@ -309,7 +318,9 @@ function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, 
         {pinnedUnavailable && <p role="alert" className="notice">Pinned campaign is unavailable or not authorized. Your selection has not changed to a private import; refresh campaigns or explicitly choose another import type.</p>}
         {(selected || linked || pinned || query.error || query.data?.scheduler !== 'connected') && <button type="button" disabled={query.isFetching} onClick={()=>void query.refetch()}>Refresh campaigns</button>}
         {linked && !linkedCurrent && !query.isFetching && <p role="alert" className="notice">Linked campaign unavailable. Refresh campaigns or choose another import type.</p>}
-        {linked && <p className="muted">This import freezes the campaign roster and history for the selected session. It never claims the session in Scheduler or publishes.</p>}
+        {linked && <p className="muted">This import freezes the campaign roster and history for the selected session. {linkedPrivate ? 'Private test imports never claim the session in Scheduler or publish.' : 'Processing starts after import; publication follows Scheduler policy and your installation settings.'}</p>}
+        {linked && <label className="campaign-check"><input type="checkbox" checked={testMode || privateTest} disabled={testMode} onChange={e=>{setPrivateTest(e.target.checked); mutation.reset()}}/> Private test</label>}
+        {linked && testMode && <p className="muted">Test mode is enabled on this installation. Linked imports stay private and cannot publish.</p>}
         {selected && <Targets campaign={selected} testMode={testMode}/>}
         {conflict && <div className="notice" role="alert">Campaign settings changed. Your upload details are kept. {current ? 'Review the latest targets before importing.' : 'This campaign is no longer available.'}{current && <button type="button" onClick={()=>setSelected(current)}>Review latest targets</button>}</div>}
       </fieldset>
@@ -327,8 +338,8 @@ function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, 
         {fileError && <p className="notice" role="alert" id="recording-error">Choose a Craig ZIP recording for this linked session, or switch to a different import type to use the selected file.</p>}
         <div className="form-grid" hidden={!!linked}><label hidden={!!selected}>Campaign<input name="campaign" disabled={!!(selected || linked)} required={!selected && !linked}/></label><label hidden={!!selected}>Slot reference (optional)<input name="slot" disabled={!!(selected || linked)}/></label><label>Session date<input type="date" name="date" required={!linked} disabled={!!linked}/></label><label>Session number<input type="number" name="number" min="0" step="1" required={!linked} disabled={!!linked}/></label></div>
         {selected?.foundryPosting && <label>Next session (local time)<input type="datetime-local" required value={nextAt} onChange={e=>setNextAt(e.target.value)}/></label>}
-        <button className="primary" disabled={blocked} type="submit">{mutation.isPending ? 'Importing…' : selected ? 'Import standalone session' : 'Import privately'}</button>
-      </fieldset><ErrorNotice error={mutation.error}/>{mutation.isSuccess && <div role="status">Recording imported. <a className="button" href={sessionsHref}>Open Sessions to continue →</a></div>}</form></>
+        <button className="primary" disabled={blocked} type="submit">{mutation.isPending ? (linked && !linkedPrivate ? 'Processing…' : 'Importing…') : linked && !linkedPrivate ? 'Process session' : selected ? 'Import standalone session' : 'Import privately'}</button>
+      </fieldset><ErrorNotice error={mutation.error}/></form></>
 }
 
 

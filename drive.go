@@ -246,7 +246,7 @@ func (d *DriveClient) FreezeRevision(ctx context.Context, file DriveFile, dst io
 const driveTrashDestination = "Drive trash"
 
 func driveCleanupReady(r Run, data RunData) bool {
-	if data.LocalInbox || r.Standalone || !r.Approved || r.Attempt < 1 || receiptState(r, "Vault") != "verified" || receiptState(r, schedulerResultDestination) != "verified" {
+	if data.LocalInbox || data.ManualUpload || r.Standalone || !r.Approved || r.Attempt < 1 || receiptState(r, "Vault") != "verified" || receiptState(r, schedulerResultDestination) != "verified" {
 		return false
 	}
 	notes := receiptState(r, schedulerNotesDestination)
@@ -271,12 +271,15 @@ func (a *App) trashAfterDelivery(r *Run) error {
 	if r.Private || r.Standalone || a.cfg.TestMode {
 		return nil
 	}
-	if receiptState(*r, driveTrashDestination) == "verified" {
-		return nil
-	}
 	data, err := runData(*r)
 	if err != nil {
 		return err
+	}
+	if data.ManualUpload {
+		return a.receipt(r, driveTrashDestination, "skipped", "Manual upload sources are never cleaned up")
+	}
+	if receiptState(*r, driveTrashDestination) == "verified" {
+		return nil
 	}
 	if data.LocalInbox {
 		return a.receipt(r, driveTrashDestination, "skipped", "Local inbox sources are never cleaned up")

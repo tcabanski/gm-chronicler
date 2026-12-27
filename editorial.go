@@ -193,7 +193,7 @@ func (a *App) generate(r *Run) error {
 	if len(r.Documents) != 0 && (covered != len(cues) || m.Verifier != nil && (data.Analysis == nil || !data.Analysis.Complete)) {
 		return errors.New("Frozen evidence does not cover all source cues")
 	}
-	if !r.Private && !r.Standalone && !r.OperatorAssisted {
+	if a.workRequiresClaim(*r) {
 		if e = a.claim(r); e != nil {
 			return e
 		}
@@ -1054,7 +1054,7 @@ func (a *App) documentWork(r *Run, work string, action Action) error {
 			return errors.New("Document requires an accepted full backbone")
 		}
 	}
-	if !r.Private && !r.Standalone && !r.OperatorAssisted {
+	if a.workRequiresClaim(*r) {
 		if e = a.claim(r); e != nil {
 			return e
 		}

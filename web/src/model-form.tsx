@@ -193,10 +193,36 @@ function inheritedSource(format: string) {
 
 type PreferenceDraft = {format: string; text: string; revision: string}
 
+function preferenceMap(value: unknown) {
+  if (value == null) return {}
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('Writing preferences response is invalid.')
+  const out: Record<string, string> = {}
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item !== 'string') throw new Error('Writing preferences response is invalid.')
+    out[key] = item
+  }
+  return out
+}
+
+function parsePreferences(value: unknown): WritingPreferences {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Writing preferences response is invalid.')
+  const data = value as Partial<WritingPreferences>
+  if (typeof data.revision !== 'string' || !data.revision) throw new Error('Writing preferences revision is unavailable.')
+  if (typeof data.writable !== 'boolean') throw new Error('Writing preferences permissions are unavailable.')
+  return {
+    revision: data.revision,
+    format: typeof data.format === 'string' ? data.format as WritingPreferences['format'] : 'legacy',
+    writable: data.writable,
+    preferences: preferenceMap(data.preferences),
+    inherited: preferenceMap(data.inherited),
+    message: typeof data.message === 'string' ? data.message : undefined,
+  }
+}
+
 export function PreferencesEditor({csrf, stale, setDirty}: {csrf: string; stale: boolean; setDirty: (dirty: boolean) => void}) {
   const qc = useQueryClient()
   const preferencesKey = ['models', 'preferences']
-  const query = useQuery({queryKey: preferencesKey, queryFn: () => request<WritingPreferences>('/models/preferences')})
+  const query = useQuery({queryKey: preferencesKey, queryFn: async () => parsePreferences(await request<unknown>('/models/preferences'))})
   const [draft, setDraft] = useState<PreferenceDraft | null>(null)
   const [savedMessage, setSavedMessage] = useState('')
   const textArea = useRef<HTMLTextAreaElement>(null)
@@ -213,7 +239,7 @@ export function PreferencesEditor({csrf, stale, setDirty}: {csrf: string; stale:
   }, [draft?.format])
 
   const mutation = useMutation({
-    mutationFn: (input: {format: string; value: string | null; revision: string}) => request<WritingPreferences>('/models/preferences', json('PUT', csrf, {revision: input.revision, preferences: {[input.format]: input.value}})),
+    mutationFn: async (input: {format: string; value: string | null; revision: string}) => parsePreferences(await request<unknown>('/models/preferences', json('PUT', csrf, {revision: input.revision, preferences: {[input.format]: input.value}}))),
     onSuccess: (response, input) => {
       const definition = preferenceDefinitions.find(item => item.key === input.format)
       qc.setQueryData(preferencesKey, response)

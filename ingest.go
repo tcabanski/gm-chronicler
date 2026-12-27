@@ -56,6 +56,7 @@ type RunData struct {
 	DriveParent      string           `json:"driveParent"`
 	DriveRevision    string           `json:"driveRevision"`
 	LocalInbox       bool             `json:"localInbox"`
+	ManualUpload     bool             `json:"manualUpload,omitempty"`
 	SourceHash       string           `json:"sourceHash"`
 	Context          string           `json:"context"`
 	CastContext      []ContextNote    `json:"castContext,omitempty"`
@@ -162,11 +163,22 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 	_, hasLinkedSlot := fields["linkedSlot"]
 	linked := hasLinkedID || hasLinkedSlot
 	_, standalone := fields["standaloneId"]
+	privateTest := false
 	var number int
 	if linked {
 		for k := range fields {
-			if k != "linkedId" && k != "linkedSlot" && k != "dramatic" {
+			if k != "linkedId" && k != "linkedSlot" && k != "dramatic" && k != "privateTest" {
 				problem(w, 400, "Linked imports cannot include manual or standalone settings")
+				return
+			}
+		}
+		if v, ok := fields["privateTest"]; ok {
+			switch v {
+			case "true":
+				privateTest = true
+			case "false":
+			default:
+				problem(w, 400, "privateTest must be true or false")
 				return
 			}
 		}
@@ -175,6 +187,10 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	} else {
+		if _, ok := fields["privateTest"]; ok {
+			problem(w, 400, "Only linked imports may include privateTest")
+			return
+		}
 		number, e = strconv.Atoi(fields["number"])
 		if e != nil || number < 0 || !standalone && (fields["campaign"] == "" || len(fields["campaign"]) > 200) {
 			problem(w, 400, "Campaign and nonnegative session number required")
@@ -185,6 +201,7 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
+	liveLinked := linked && !privateTest && !a.cfg.TestMode
 	format := ".zip"
 	var s Source
 	s, e = LoadSource(f.Name())
@@ -221,11 +238,47 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	data := RunData{Format: format, Dramatic: true, SourceHash: digest}
-	if linked && !a.freezeLinked(w, req, &r, &data, s, fields["linkedId"], fields["linkedSlot"]) {
-		return
+	var linkedSlot SchedulerSession
+	if linked {
+		if liveLinked {
+			var ok bool
+			linkedSlot, ok = a.freezeLinkedLive(w, req, &r, &data, s, fields["linkedId"], fields["linkedSlot"])
+			if !ok {
+				return
+			}
+		} else if !a.freezeLinked(w, req, &r, &data, s, fields["linkedId"], fields["linkedSlot"]) {
+			return
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if liveLinked {
+		runs, err := a.runs()
+		if err != nil {
+			problem(w, 500, "Run catalog unavailable")
+			return
+		}
+		for _, prior := range runs {
+			if prior.CampaignID != fields["linkedId"] || prior.Slot != linkedSlot.ID {
+				continue
+			}
+			if prior.Private || prior.Standalone || !matchesManualSource(prior, digest, s.Info.RecordingID) {
+				problem(w, 409, "Scheduler session already has a different recording")
+				return
+			}
+			respond(w, a.publicRun(prior))
+			return
+		}
+		first := a.cfg.FirstManagedDate
+		if first != "" && !validLocalManagedDate(first) {
+			problem(w, 409, "First managed date configuration is invalid")
+			return
+		}
+		if !eligibleSlot(linkedSlot, time.Now(), first) {
+			problem(w, 409, "Scheduler session is not eligible for manual processing")
+			return
+		}
+	}
 	_, rev, e := a.currentModels()
 	if e != nil {
 		problem(w, 500, "Model revision unavailable")
@@ -268,13 +321,31 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 	if r.Standalone && !r.Private {
 		detail = "Standalone source stored"
 	}
+	if liveLinked {
+		detail = "Manual linked source stored"
+	}
 	if e = a.save(&r, "import", detail); e != nil {
 		problem(w, 409, "This campaign session already exists or could not be saved")
 		return
 	}
 	keep = true
+	if liveLinked {
+		if e = a.startAutomaticLocked(&r, s); e != nil {
+			problem(w, 500, "Automatic processing could not be started")
+			return
+		}
+	}
 	respond(w, a.publicRun(r))
 }
+
+func matchesManualSource(prior Run, digest, recording string) bool {
+	if prior.Private || prior.Standalone || digest == "" || recording == "" {
+		return false
+	}
+	data, err := runData(prior)
+	return err == nil && data.SourceHash == digest && prior.Source.Recording == recording
+}
+
 func fileDigest(path string) (string, error) {
 	f, e := os.Open(path)
 	if e != nil {

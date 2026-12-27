@@ -36,12 +36,32 @@ func rememberMapping(tx *sql.Tx, campaign string, resolved map[string]Identity) 
 	return err
 }
 
+func isManualUpload(r Run) bool {
+	data, err := runData(r)
+	return err == nil && data.ManualUpload
+}
+
 func (a *App) automaticEnabled(r Run) bool {
 	if r.Private || r.Standalone || a.cfg.TestMode || !a.cfg.Automation || r.OperatorAssisted || !slices.Contains(a.cfg.AutoCampaigns, r.CampaignID) {
 		return false
 	}
 	data, err := runData(r)
-	return err == nil && a.localManagedAllowed(r, data)
+	return err == nil && !data.ManualUpload && a.localManagedAllowed(r, data)
+}
+
+func (a *App) manualAutomaticEnabled(r Run) bool {
+	data, err := runData(r)
+	if err != nil || !data.ManualUpload || r.Private || r.Standalone || a.cfg.TestMode {
+		return false
+	}
+	return a.managedRecording(r, data) && automaticPolicy(data)
+}
+
+func (a *App) automaticWorkEnabled(r Run) bool {
+	if data, err := runData(r); err == nil && data.ManualUpload {
+		return a.manualAutomaticEnabled(r)
+	}
+	return a.automaticEnabled(r)
 }
 
 // Scheduler v1 has no editorial approval flag. Its known settings are
@@ -157,10 +177,11 @@ func (a *App) resolveMapping(r *Run, s Source, campaign string) error {
 	return nil
 }
 
-// Called only at scan admission, with a.mu held and admission already durable.
-// Never called for existing editorial runs or to resume uncertain work.
+// Called only at scan or live manual-upload admission, with a.mu held and
+// admission already durable. Never called for existing editorial runs or to
+// resume uncertain work.
 func (a *App) startAutomaticLocked(r *Run, s Source) error {
-	if !a.automaticEnabled(*r) || r.Status != "ready" || r.Source.CueCount == 0 || len(s.Cues) == 0 || r.Attempt != 0 || r.Approved || len(r.Mapping) == 0 || len(r.Documents)+len(r.Receipts) != 0 || a.active[r.ID] {
+	if !a.automaticWorkEnabled(*r) || r.Status != "ready" || r.Source.CueCount == 0 || len(s.Cues) == 0 || r.Attempt != 0 || r.Approved || len(r.Mapping) == 0 || len(r.Documents)+len(r.Receipts) != 0 || a.active[r.ID] {
 		return nil
 	}
 	data, err := runData(*r)
@@ -220,7 +241,7 @@ func cleanEdition(r Run) bool {
 }
 
 func (a *App) automaticWork(r *Run) error {
-	if !a.automaticEnabled(*r) {
+	if !a.automaticWorkEnabled(*r) {
 		return errors.New("Automatic editorial work not authorized")
 	}
 	data, err := runData(*r)

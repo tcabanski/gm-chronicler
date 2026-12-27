@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strings"
@@ -83,34 +84,42 @@ func (a *App) getLinkedSessions(w http.ResponseWriter, req *http.Request) {
 	respond(w, out)
 }
 
-// Freeze Scheduler data before admission. No claims, Drive access or writes.
-func (a *App) freezeLinked(w http.ResponseWriter, req *http.Request, r *Run, data *RunData, source Source, id, slot string) bool {
+type linkedFrozen struct {
+	campaign SchedulerCampaign
+	workflow SchedulerWorkflow
+	settings CampaignSettings
+	cast     []CastMember
+	slot     SchedulerSession
+}
+
+func (a *App) loadLinked(w http.ResponseWriter, req *http.Request, source Source, id, slot string) (linkedFrozen, bool) {
+	var out linkedFrozen
 	ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
 	defer cancel()
 	sc, c, ok := a.linkedCampaign(w, ctx, id)
 	if !ok {
-		return false
+		return out, false
 	}
 	if c.Status != "active" {
 		problem(w, 409, "Scheduler campaign is inactive")
-		return false
+		return out, false
 	}
 	wf, err := sc.Workflow(ctx, id)
 	if err != nil {
 		problem(w, 503, "Scheduler workflow unavailable")
-		return false
+		return out, false
 	}
 	var settings CampaignSettings
 	var cast []CastMember
 	var rules []json.RawMessage
 	if wf.Status != "active" || json.Unmarshal(wf.Settings, &settings) != nil || json.Unmarshal(wf.Cast, &cast) != nil || cast == nil || json.Unmarshal(wf.Rules, &rules) != nil || rules == nil || settings.Mode != "full" || !snowflake(settings.GuildID) || !snowflake(settings.RecordingChannelID) {
 		problem(w, 409, "Scheduler workflow is inactive or recording route is unavailable")
-		return false
+		return out, false
 	}
 	slots, err := sc.Sessions(ctx, id)
 	if err != nil {
 		problem(w, 503, "Scheduler sessions unavailable")
-		return false
+		return out, false
 	}
 	for _, s := range slots {
 		if s.ID != slot {
@@ -118,20 +127,56 @@ func (a *App) freezeLinked(w http.ResponseWriter, req *http.Request, r *Run, dat
 		}
 		if !completedSlot(s, time.Now()) || !recordingMatches(s, settings, source) {
 			problem(w, 409, "Recording does not match a completed Scheduler session")
-			return false
+			return out, false
 		}
-		start, _ := time.Parse(time.RFC3339, s.StartsAt)
-		r.Campaign, r.CampaignID, r.Slot = c.Name, "private-linked-"+hash([]byte(id)), s.ID
-		r.Date, r.Number = start.In(a.loc).Format("2006-01-02"), *s.Number
-		data.LinkedCampaignID, data.Settings, data.Cast = id, settings, cast
-		data.WorkflowSettings, data.Rules = wf.Settings, wf.Rules
-		data.StartsAt, data.Duration = s.StartsAt, s.Duration
-		if err := a.vaultContext(data); err != nil {
-			problem(w, 409, "Scheduler vault context unavailable")
-			return false
-		}
-		return true
+		return linkedFrozen{c, wf, settings, cast, s}, true
 	}
 	problem(w, 404, "Scheduler session not found")
-	return false
+	return out, false
+}
+
+func (a *App) applyLinked(r *Run, data *RunData, lc linkedFrozen, private bool) error {
+	start, _ := time.Parse(time.RFC3339, lc.slot.StartsAt)
+	r.Campaign, r.CampaignID, r.Slot = lc.campaign.Name, "private-linked-"+hash([]byte(lc.campaign.ID)), lc.slot.ID
+	r.Date, r.Number = start.In(a.loc).Format("2006-01-02"), *lc.slot.Number
+	data.LinkedCampaignID, data.Settings, data.Cast = lc.campaign.ID, lc.settings, lc.cast
+	data.WorkflowSettings, data.Rules = lc.workflow.Settings, lc.workflow.Rules
+	data.StartsAt, data.Duration = lc.slot.StartsAt, lc.slot.Duration
+	if !private {
+		r.Private = false
+		r.CampaignID = lc.campaign.ID
+		data.ManualUpload = true
+		if !automaticPolicy(*data) {
+			return errors.New("Scheduler workflow policy is unsupported for managed processing")
+		}
+	}
+	if err := a.vaultContext(data); err != nil {
+		return errors.New("Scheduler vault context unavailable")
+	}
+	return nil
+}
+
+// Freeze Scheduler data before admission. No claims, Drive access or writes.
+func (a *App) freezeLinked(w http.ResponseWriter, req *http.Request, r *Run, data *RunData, source Source, id, slot string) bool {
+	lc, ok := a.loadLinked(w, req, source, id, slot)
+	if !ok {
+		return false
+	}
+	if err := a.applyLinked(r, data, lc, true); err != nil {
+		problem(w, 409, err.Error())
+		return false
+	}
+	return true
+}
+
+func (a *App) freezeLinkedLive(w http.ResponseWriter, req *http.Request, r *Run, data *RunData, source Source, id, slot string) (SchedulerSession, bool) {
+	lc, ok := a.loadLinked(w, req, source, id, slot)
+	if !ok {
+		return SchedulerSession{}, false
+	}
+	if err := a.applyLinked(r, data, lc, false); err != nil {
+		problem(w, 409, err.Error())
+		return SchedulerSession{}, false
+	}
+	return lc.slot, true
 }

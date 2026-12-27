@@ -625,6 +625,9 @@ func (a *App) managedRecording(r Run, data RunData) bool {
 	if data.SourceHash == "" {
 		return false
 	}
+	if data.ManualUpload {
+		return !r.Private && !r.Standalone && !data.LocalInbox && data.LinkedCampaignID != "" && linkedID(r.CampaignID) && r.CampaignID == data.LinkedCampaignID && data.DriveID == "" && data.DriveRevision == "" && data.DriveParent == ""
+	}
 	if data.LocalInbox {
 		return data.DriveID == "" && data.DriveRevision == "" && data.DriveParent == "" && a.localManagedAllowed(r, data)
 	}

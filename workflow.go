@@ -346,7 +346,11 @@ func (a *App) runWork(id, work string, in Action) {
 	case "retry evidence":
 		e = a.retryEvidence(&r)
 	case "generate":
-		e = a.generate(&r)
+		if isManualUpload(r) {
+			e = a.automaticWork(&r)
+		} else {
+			e = a.generate(&r)
+		}
 	case "automatic":
 		e = a.automaticWork(&r)
 	case "review", "rewrite":
@@ -365,7 +369,7 @@ func (a *App) runWork(id, work string, in Action) {
 		_ = a.checkpoint(&r, "attention", r.Reason)
 		return
 	}
-	if work != "release" && work != "automatic" && work != "retry evidence" {
+	if work != "release" && work != "automatic" && work != "retry evidence" && !(work == "generate" && isManualUpload(r)) {
 		refreshStatus(&r)
 	}
 	_ = a.checkpoint(&r, "checkpoint", r.Reason)
