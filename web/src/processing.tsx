@@ -9,6 +9,7 @@ function Fact({name, children}: {name: string; children: ReactNode}) {
 
 function RouteFacts({route}: {route: WorkflowRoute}) {
   return <dl className="processing-facts">
+    {route.endpoint && <Fact name="Connection">{route.endpoint}</Fact>}
     <Fact name="Model">{route.model || 'Unknown'}</Fact>
     <Fact name="Reasoning effort">{route.reasoningEffort || 'Not set'}</Fact>
     <Fact name="Max output tokens">{route.maxTokens}</Fact>

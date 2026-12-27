@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Example only: replace placeholder model names and endpoint. The connection
-# endpoint must appear in config.toml model_endpoints with a model_credentials
-# binding; credentials are never configured or edited here.
-connection = "https://example.invalid/v1/chat/completions"
-# Optional 9Router token-saver bypass; must match the connection endpoint.
+# Example only: replace placeholder model names and endpoints. Each tier's
+# connection endpoint must appear in config.toml model_endpoints with a
+# model_credentials binding; credentials are never configured or edited here.
+# A top-level connection remains supported as a fallback for existing files.
+# connection = "https://example.invalid/v1/chat/completions"
+# Optional 9Router token-saver bypass; each entry must exactly match a
+# configured tier or override endpoint.
 # nine_router_bypass_endpoints = ["https://example.invalid/v1/chat/completions"]
 timeout_seconds = 240
 max_response_bytes = 2097152
@@ -15,6 +17,7 @@ whole_input_bytes = 400000
 
 [tiers.premium]
 # Evidence, research and independent document reviewers.
+connection = "https://example.invalid/v1/chat/completions"
 model = "premium-model-placeholder"
 reasoning_effort = "high"
 max_tokens = 16000
@@ -22,6 +25,7 @@ context_tokens = 512000
 
 [tiers.standard]
 # Verification, all writers and compression, including limerick candidates.
+connection = "https://example.invalid/v1/chat/completions"
 model = "standard-model-placeholder"
 reasoning_effort = "high"
 max_tokens = 16000
@@ -29,6 +33,7 @@ context_tokens = 512000
 
 [tiers.economy]
 # GM-directed corrections. Remove the [correction] table to disable them.
+connection = "https://example.invalid/v1/chat/completions"
 model = "economy-model-placeholder"
 reasoning_effort = "high"
 max_tokens = 16000

@@ -22,6 +22,7 @@ type workflowLimits struct {
 }
 
 type workflowRoute struct {
+	Endpoint         string `json:"endpoint,omitempty"`
 	Model            string `json:"model"`
 	ReasoningEffort  string `json:"reasoningEffort,omitempty"`
 	MaxTokens        int    `json:"maxTokens"`
@@ -178,15 +179,29 @@ func routePromptVersion(base string, route ModelRoute) string {
 	return base
 }
 
-func workflowRouteFor(route ModelRoute) workflowRoute {
-	out := workflowRoute{Model: route.Model, ReasoningEffort: route.ReasoningEffort, MaxTokens: route.MaxTokens, PromptCustomized: route.Prompt != ""}
+func (a *App) workflowEndpoint(endpoint string, secrets []string) string {
+	allowed := false
+	for _, candidate := range a.cfg.ModelEndpoints {
+		if candidate == endpoint {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return ""
+	}
+	return safeWorkflowText(endpoint, secrets)
+}
+
+func (a *App) workflowRouteFor(route ModelRoute, secrets []string) workflowRoute {
+	out := workflowRoute{Endpoint: a.workflowEndpoint(route.Endpoint, secrets), Model: route.Model, ReasoningEffort: route.ReasoningEffort, MaxTokens: route.MaxTokens, PromptCustomized: route.Prompt != ""}
 	if route.ContextTokens > 0 {
 		out.ContextTokens = intPointer(route.ContextTokens)
 	}
 	return out
 }
 
-func workflowDocumentFor(m *Models, kind string, required, conditional bool, condition string) workflowDocument {
+func (a *App) workflowDocumentFor(m *Models, kind string, required, conditional bool, condition string, secrets []string) workflowDocument {
 	writer := m.writerRoute(kind, 0)
 	_, reviewer := m.documentRoutes(kind)
 	doc := workflowDocument{
@@ -195,8 +210,8 @@ func workflowDocumentFor(m *Models, kind string, required, conditional bool, con
 		Required:              required,
 		Conditional:           conditional,
 		Condition:             condition,
-		Writer:                workflowRouteFor(writer),
-		Reviewer:              workflowRouteFor(reviewer),
+		Writer:                a.workflowRouteFor(writer, secrets),
+		Reviewer:              a.workflowRouteFor(reviewer, secrets),
 		WriterPromptVersion:   routePromptVersion(WriterPromptVersion, writer),
 		ReviewerPromptVersion: routePromptVersion(ReviewPromptVersion, reviewer),
 		RewriteLimit:          m.RewriteLimit(kind),
@@ -206,7 +221,7 @@ func workflowDocumentFor(m *Models, kind string, required, conditional bool, con
 	for _, step := range m.writerEscalations(kind) {
 		doc.Escalations = append(doc.Escalations, workflowEscalation{
 			FromRewrite:         step.FromRewrite,
-			Route:               workflowRouteFor(step.Route),
+			Route:               a.workflowRouteFor(step.Route, secrets),
 			WriterPromptVersion: routePromptVersion(WriterPromptVersion, step.Route),
 		})
 	}
@@ -290,7 +305,7 @@ func (a *App) workflowResponse(doc *modelDocument, revision, scope, notice strin
 	}
 
 	routeStep := func(id, name, role string, route ModelRoute, version string, enabled, conditional bool, condition, description string) workflowStep {
-		r := workflowRouteFor(route)
+		r := a.workflowRouteFor(route, secrets)
 		return workflowStep{ID: id, Name: name, Role: role, Route: &r, PromptVersion: version, Enabled: enabled, Conditional: conditional, Condition: condition, Description: description}
 	}
 	input := workflowStage{
@@ -330,7 +345,7 @@ func (a *App) workflowResponse(doc *modelDocument, revision, scope, notice strin
 			routeStep("full-writer", "Full recap writer", "writer", fullWriter, routePromptVersion(WriterPromptVersion, fullWriter), true, false, "", "Writes or revises the full recap; runtime prompt hash is recorded per receipt."),
 			routeStep("full-reviewer", "Independent full review", "reviewer", fullReviewer, routePromptVersion(ReviewPromptVersion, fullReviewer), true, false, "", "Reviews each candidate against verified evidence and boundaries."),
 		},
-		Documents: []workflowDocument{workflowDocumentFor(m, "full", true, false, "")},
+		Documents: []workflowDocument{a.workflowDocumentFor(m, "full", true, false, "", secrets)},
 	}
 	compression := workflowStage{
 		ID: "compression-comparison", Label: "Compression & comparison", Order: 5, Enabled: true, Conditional: true,
@@ -352,11 +367,11 @@ func (a *App) workflowResponse(doc *modelDocument, revision, scope, notice strin
 			routeStep("limerick-comparison", "Limerick correction comparison", "reviewer", limReviewer, routePromptVersion(limerickComparisonVersion, limReviewer), true, true, "Limerick correction changed the candidate", "Independently accepts or declines the correction."),
 		},
 		Documents: []workflowDocument{
-			workflowDocumentFor(m, "snarky", true, false, ""),
-			workflowDocumentFor(m, "limerick", true, false, ""),
-			workflowDocumentFor(m, "dramatic", false, true, "Session flagged as dramatic"),
-			workflowDocumentFor(m, "campaign so far", true, false, ""),
-			workflowDocumentFor(m, "teaser", true, false, ""),
+			a.workflowDocumentFor(m, "snarky", true, false, "", secrets),
+			a.workflowDocumentFor(m, "limerick", true, false, "", secrets),
+			a.workflowDocumentFor(m, "dramatic", false, true, "Session flagged as dramatic", secrets),
+			a.workflowDocumentFor(m, "campaign so far", true, false, "", secrets),
+			a.workflowDocumentFor(m, "teaser", true, false, "", secrets),
 		},
 	}
 	correction := workflowStage{

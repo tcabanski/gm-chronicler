@@ -34,7 +34,12 @@ func (a *App) pinnedModelDocument(r Run) (*modelDocument, error) {
 		return nil, errors.New("Pinned model revision changed")
 	}
 	cfg := a.cfg
+	var tierCfg *TierConfig
+	hasTier := false
+	actual := map[modelBinding]bool{}
 	if tier, _ := hasTierConfig(b); tier {
+		hasTier = true
+		tierCfg, _ = decodeTierConfig(b)
 		rows, err := a.db.Query(`SELECT endpoint,ref_hash FROM model_bindings WHERE revision=?`, r.ModelRevision)
 		if err != nil {
 			return nil, errors.New("Pinned model revision unavailable")
@@ -54,6 +59,7 @@ func (a *App) pinnedModelDocument(r Run) (*modelDocument, error) {
 		}
 		pinned := make(map[string]string)
 		for _, v := range bindings {
+			actual[modelBinding{endpoint: v.endpoint, refHash: v.refHash}] = true
 			allowed := false
 			for _, endpoint := range a.cfg.ModelEndpoints {
 				if endpoint == v.endpoint {
@@ -79,10 +85,21 @@ func (a *App) pinnedModelDocument(r Run) (*modelDocument, error) {
 		cfg.ModelCredentials = pinned
 	}
 	doc, e := decodeModelTextForConfig(b, cfg)
-	if e != nil {
-		return nil, errors.New("Pinned model settings invalid or endpoint not approved by installation")
+	if e == nil {
+		if hasTier && !bindingsMatch(actual, modelBindings(doc)) {
+			return nil, errors.New("Pinned model settings invalid or endpoint not approved by installation")
+		}
+		return doc, nil
 	}
-	return doc, nil
+	if tierCfg != nil && !tierHasExplicitConnections(tierCfg) {
+		// Restricted legacy shared-format revisions stored only effective route
+		// bindings; accept the fallback only when those bindings match exactly.
+		fallback, fallbackErr := decodeModelTextForConfig(b, a.cfg)
+		if fallbackErr == nil && bindingsMatch(actual, routeOnlyModelBindings(fallback)) {
+			return fallback, nil
+		}
+	}
+	return nil, errors.New("Pinned model settings invalid or endpoint not approved by installation")
 }
 
 func (a *App) pinnedModelSettings(r Run) (*Models, error) {

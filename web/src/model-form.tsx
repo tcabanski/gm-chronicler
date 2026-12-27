@@ -15,33 +15,34 @@ const reasoningOptions: {value: ReasoningEffort; label: string}[] = [
   {value: 'high', label: 'High'},
 ]
 
-type TierDraft = {revision: string; connection: string; tiers: Record<TierName, TierSetting>}
+type TierDraft = {revision: string; tiers: Record<TierName, TierSetting>}
 
 function draftFromModels(data: Models): TierDraft {
   const tiers = {} as Record<TierName, TierSetting>
   for (const name of tierNames) {
     const setting = data.tiers?.[name]
-    tiers[name] = {model: setting?.model ?? '', reasoningEffort: setting?.reasoningEffort ?? ''}
+    tiers[name] = {connection: setting?.connection ?? data.connection ?? '', model: setting?.model ?? '', reasoningEffort: setting?.reasoningEffort ?? ''}
   }
-  return {revision: data.revision, connection: data.connection ?? '', tiers}
+  return {revision: data.revision, tiers}
 }
 
 function sameSelection(a: TierDraft, b: TierDraft) {
-  return a.connection === b.connection && tierNames.every(name =>
+  return tierNames.every(name =>
+    a.tiers[name].connection === b.tiers[name].connection &&
     a.tiers[name].model === b.tiers[name].model && a.tiers[name].reasoningEffort === b.tiers[name].reasoningEffort)
 }
 
 function draftKey(draft: TierDraft) {
-  return JSON.stringify({revision: draft.revision, connection: draft.connection, tiers: tierNames.map(name => [name, draft.tiers[name].model, draft.tiers[name].reasoningEffort])})
+  return JSON.stringify({revision: draft.revision, tiers: tierNames.map(name => [name, draft.tiers[name].connection, draft.tiers[name].model, draft.tiers[name].reasoningEffort])})
 }
 
 function validateTierDraft(value: TierDraft, connections: string[]) {
   const errors: Record<string, string> = {}
-  if (!value.connection) errors.connection = 'Choose an approved connection.'
-  else if (!connections.includes(value.connection)) errors.connection = connections.length > 0 ? 'Choose an approved connection from the list.' : 'No approved connection with credentials is available.'
   for (const name of tierNames) {
     const setting = value.tiers[name]
     const title = tierMeta[name].label
+    if (!setting.connection) errors[`${name}Connection`] = `Choose an approved ${title} connection.`
+    else if (!connections.includes(setting.connection)) errors[`${name}Connection`] = connections.length > 0 ? `Choose an approved ${title} connection from the list.` : 'No approved connection with credentials is available.'
     if (!setting.model.trim()) errors[`${name}Model`] = `${title} model is required.`
     else if (setting.model !== setting.model.trim()) errors[`${name}Model`] = `Remove leading or trailing spaces from the ${title} model name.`
     if (!reasoningOptions.some(option => option.value === setting.reasoningEffort)) errors[`${name}Reasoning`] = `Choose a supported ${title} reasoning effort.`
@@ -62,6 +63,9 @@ function scopeLabel(scope: string) {
     'role.correction': 'Correction role',
     'optional_stage.verifier': 'Optional stage · verifier',
     'optional_stage.correction': 'Optional stage · correction',
+    'tiers.premium': 'Premium tier',
+    'tiers.standard': 'Standard tier',
+    'tiers.economy': 'Economy tier',
   }
   if (roles[scope]) return roles[scope]
   if (scope.startsWith('documents.')) {
@@ -125,25 +129,24 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, onViewWork
   useEffect(() => {setDirty(dirty)}, [dirty, setDirty])
 
   const previewMutation = useMutation({
-    mutationFn: (input: {draft: TierDraft; key: string}) => request<MigrationPreview>('/models/preview', json('POST', csrf, {revision: input.draft.revision, connection: input.draft.connection, tiers: input.draft.tiers})),
+    mutationFn: (input: {draft: TierDraft; key: string}) => request<MigrationPreview>('/models/preview', json('POST', csrf, {revision: input.draft.revision, tiers: input.draft.tiers})),
     onSuccess: (data, input) => {setSaved(null); setPreview({key: input.key, data})},
   })
   const saveMutation = useMutation({
-    mutationFn: (input: {draft: TierDraft}) => request<ModelSaveResponse>('/models', json('PUT', csrf, {revision: input.draft.revision, confirm: true, connection: input.draft.connection, tiers: input.draft.tiers})),
+    mutationFn: (input: {draft: TierDraft}) => request<ModelSaveResponse>('/models', json('PUT', csrf, {revision: input.draft.revision, confirm: true, tiers: input.draft.tiers})),
     onSuccess: (result, input) => {
       setSaved(result); setDraft(null); setPreview(null)
-      qc.setQueryData<Models>(['models'], old => old ? {...old, revision: result.revision, format: 'tiers', connection: input.draft.connection, tiers: input.draft.tiers, overrides: result.overrides ?? old.overrides, conversion: undefined} : old)
+      const urls = tierNames.map(name => input.draft.tiers[name].connection)
+      const shared = urls.every(url => url === urls[0]) ? urls[0] : undefined
+      qc.setQueryData<Models>(['models'], old => old ? {...old, revision: result.revision, format: 'tiers', connection: shared, tiers: input.draft.tiers, overrides: result.overrides ?? old.overrides, conversion: undefined} : old)
       qc.setQueryData<Snapshot>(['snapshot'], old => old ? {...old, modelsRevision: result.revision} : old)
       void Promise.all([qc.invalidateQueries({queryKey: ['models']}), qc.invalidateQueries({queryKey: ['snapshot']})])
     },
     onError: () => {void qc.invalidateQueries({queryKey: ['models']}); void qc.invalidateQueries({queryKey: ['snapshot']})},
   })
   const testMutation = useMutation({
-    mutationFn: (input: {connection: string; revision: string; tiers?: Record<TierName, TierSetting>}) => {
-      const body: Record<string, unknown> = {connection: input.connection, revision: input.revision, confirm: false}
-      if (input.tiers) body.tiers = input.tiers
-      return request<ConnectionTestResponse>('/models/test-connection', json('POST', csrf, body))
-    },
+    mutationFn: (input: {revision: string; tiers: Record<TierName, TierSetting>}) =>
+      request<ConnectionTestResponse>('/models/test-connection', json('POST', csrf, {revision: input.revision, confirm: false, tiers: input.tiers})),
   })
 
   const change = (mutate: (current: TierDraft) => TierDraft) => {
@@ -185,7 +188,7 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, onViewWork
   }
   const checkConnection = () => {
     if (!value || !canCheck) return
-    testMutation.mutate({connection: value.connection, revision: value.revision, tiers: format === 'tiers' ? value.tiers : undefined})
+    testMutation.mutate({revision: value.revision, tiers: value.tiers})
   }
   const confirmSave = () => {
     if (!value || !canSave) return
@@ -193,7 +196,7 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, onViewWork
     if (window.confirm(message)) saveMutation.mutate({draft: value})
   }
 
-  return <><header className="heading"><p className="eyebrow">Configuration</p><h1>Model settings</h1><p className="muted">Choose one approved connection and a model plus reasoning effort for each tier. Changes apply to new sessions only after you compare and explicitly save a new revision.</p></header>
+  return <><header className="heading"><p className="eyebrow">Configuration</p><h1>Model settings</h1><p className="muted">Choose an approved connection, a model, and a reasoning effort for each tier. Changes apply to new sessions only after you compare and explicitly save a new revision.</p></header>
     {!data ? <><ErrorNotice error={query.error}/>{query.isError ? <button type="button" onClick={() => void query.refetch()}>Retry</button> : <p role="status">Loading model configuration…</p>}</> : value && <>
       <div className="panel form model-settings">
         <div className="section-heading"><div><p className="eyebrow">Revision <code>{value.revision}</code></p><h2>Model tiers</h2></div><button type="button" className="text-button" onClick={onViewWorkflow}>View processing workflow →</button></div>
@@ -201,29 +204,25 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, onViewWork
         {shownPreview && !shownPreview.convertible && <div className="notice" role="alert"><div><strong>Conversion blocked.</strong> {shownPreview.reason || 'This legacy configuration cannot be converted safely.'} The legacy file stays unchanged; update it manually on the server to resolve this.</div></div>}
         {overrides.length > 0 && <div className="notice" role="status"><div><strong>Advanced route overrides are preserved.</strong> These fields are set in the model file outside the tier controls and are not edited here; edit the server model file to change them.<OverrideList overrides={overrides}/></div></div>}
         <fieldset>
-          <legend>Shared connection</legend>
-          <label>Approved connection
-            <select value={value.connection} disabled={busy} aria-invalid={errors.connection ? true : undefined} aria-describedby={errors.connection ? 'connection-error' : 'connection-help'} onChange={e => change(current => ({...current, connection: e.target.value}))}>
-              <option value="">Choose an approved connection</option>
-              {connections.map(connection => <option key={connection} value={connection}>{connection}</option>)}
-              {value.connection && !connections.includes(value.connection) && <option value={value.connection}>{value.connection} (current, not approved)</option>}
-            </select>
-          </label>
-          <p className="muted" id="connection-help">All three tiers share this one allowlisted connection. Credential references stay server-side and are never shown or edited here.</p>
-          {errors.connection && <p role="alert" className="field-error" id="connection-error">{errors.connection}</p>}
-        </fieldset>
-        <fieldset>
           <legend>Model tiers</legend>
-          <p className="muted">Reasoning effort is provider-dependent; leave it at Provider default to use the provider's own default.</p>
+          <p className="muted">Each tier selects its own approved connection. Credential references stay server-side and are never shown or edited here. Reasoning effort is provider-dependent; leave it at Provider default to use the provider's own default.</p>
           <div className="tier-rows">{tierNames.map(name => {
             const meta = tierMeta[name]
             const setting = value.tiers[name]
+            const connectionError = errors[`${name}Connection`]
             const modelError = errors[`${name}Model`]
             const reasoningError = errors[`${name}Reasoning`]
             return <fieldset key={name} className="tier-row">
               <legend>{meta.label}</legend>
               <p className="muted tier-role">{meta.role}</p>
               <div className="tier-fields">
+                <label>{meta.label} connection
+                  <select value={setting.connection} disabled={busy} aria-invalid={connectionError ? true : undefined} aria-describedby={connectionError ? `${name}-connection-error` : undefined} onChange={e => change(current => ({...current, tiers: {...current.tiers, [name]: {...current.tiers[name], connection: e.target.value}}}))}>
+                    <option value="">Choose an approved connection</option>
+                    {connections.map(connection => <option key={connection} value={connection}>{connection}</option>)}
+                    {setting.connection && !connections.includes(setting.connection) && <option value={setting.connection}>{setting.connection} (current, not approved)</option>}
+                  </select>
+                </label>
                 <label>{meta.label} model
                   <input value={setting.model} disabled={busy} aria-invalid={modelError ? true : undefined} aria-describedby={modelError ? `${name}-model-error` : undefined} onChange={e => change(current => ({...current, tiers: {...current.tiers, [name]: {...current.tiers[name], model: e.target.value}}}))}/>
                 </label>
@@ -234,6 +233,7 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, onViewWork
                   </select>
                 </label>
               </div>
+              {connectionError && <p role="alert" className="field-error" id={`${name}-connection-error`}>{connectionError}</p>}
               {modelError && <p role="alert" className="field-error" id={`${name}-model-error`}>{modelError}</p>}
               {reasoningError && <p role="alert" className="field-error" id={`${name}-reasoning-error`}>{reasoningError}</p>}
             </fieldset>
@@ -241,14 +241,14 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, onViewWork
         </fieldset>
         <p role="status" className="muted">{dirty ? 'Unsaved changes' : format === 'legacy' ? 'Legacy settings unchanged; saving converts to tiers.' : 'No unsaved changes'}</p>
         {conflict && <div className="notice" role="alert"><div><p>Another model revision is current. Your local changes are preserved and saving is disabled until you load the latest revision.</p><button type="button" disabled={busy || query.isFetching} onClick={() => void reloadLatest()}>Load latest revision, keep my changes</button></div></div>}
-        {hasErrors && <p role="alert" className="notice">Correct the highlighted model values before comparing, checking, or saving. Nothing has been changed.</p>}
+        {hasErrors && <p role="alert" className="notice">Correct the highlighted model settings values before comparing, checking, or saving. Nothing has been changed.</p>}
         {staleComparison && <p role="status" className="muted">Settings changed since the last comparison. Compare again before saving.</p>}
         <div className="actions">
           <button type="button" disabled={!canCompare} onClick={compare}>{previewMutation.isPending ? 'Comparing…' : 'Compare changes'}</button>
-          <button type="button" disabled={!canCheck} aria-describedby="connection-check-note" onClick={checkConnection}>{testMutation.isPending ? 'Checking…' : 'Check connection'}</button>
+          <button type="button" disabled={!canCheck} aria-describedby="connection-check-note" onClick={checkConnection}>{testMutation.isPending ? 'Checking…' : 'Check connections'}</button>
           <button type="button" disabled={!draft || busy} onClick={() => {if (!dirty || window.confirm('Discard the unsaved model configuration changes?')) discard()}}>Discard changes</button>
         </div>
-        <p className="muted" id="connection-check-note">Validation only: Check connection verifies the approved connection configuration and credential availability. It does not contact the provider, test reachability, or run inference.</p>
+        <p className="muted" id="connection-check-note">Validation only: Check connections verifies each selected approved connection configuration and credential availability. It does not contact the provider, test reachability, or run inference.</p>
         <ErrorNotice error={previewMutation.error ?? saveMutation.error}/>
         {testMutation.error && <p role="alert" className="notice">{testMutation.error.message} No model file was changed.</p>}
         {testMutation.data && <p role="status" className="notice">Validation passed. {testMutation.data.message} This is a configuration check, not a reachability or inference test.</p>}

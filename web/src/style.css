@@ -765,7 +765,9 @@ summary {
 .form .tier-row legend { font: 700 1.1rem/1.2 Georgia, serif; margin: 0; }
 .tier-role { font-size: .9rem; }
 .tier-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 16px; min-width: 0; }
-.tier-fields label { margin: 0; }
+.tier-fields label { margin: 0; min-width: 0; }
+.tier-fields input, .tier-fields select { width: 100%; min-width: 0; max-width: 100%; }
+.tier-fields select { text-overflow: ellipsis; }
 .model-changes { list-style: none; margin: 12px 0; padding: 0; border-top: 1px solid var(--edge); }
 .model-change { padding: 12px 0; border-bottom: 1px solid var(--edge); min-width: 0; overflow-wrap: anywhere; }
 .model-change dl { margin: 4px 0 0; }
@@ -790,7 +792,7 @@ summary {
   .change-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (min-width: 900px) {
-  .tier-fields { grid-template-columns: minmax(0, 1.6fr) minmax(10rem, 1fr); }
+  .tier-fields { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(9rem, .9fr); }
 }
 @media (max-width: 700px) {
   .preference-summary > button { width: 100%; }

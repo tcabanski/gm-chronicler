@@ -31,11 +31,15 @@ func (a *App) approvedConnections() []string {
 }
 
 func selectionFromTier(tc *TierConfig) tierSelection {
-	sel := tierSelection{Connection: tc.Connection, Tiers: map[string]tierSetting{}}
+	sel := tierSelection{Tiers: map[string]tierSetting{}}
+	connections := make([]string, 0, len(tierNames))
 	for _, name := range tierNames {
 		t := tc.Tiers[name]
-		sel.Tiers[name] = tierSetting{Model: t.Model, ReasoningEffort: t.ReasoningEffort}
+		connection := tierConnection(tc, t)
+		sel.Tiers[name] = tierSetting{Connection: connection, Model: t.Model, ReasoningEffort: t.ReasoningEffort}
+		connections = append(connections, connection)
 	}
+	sel.Connection = commonConnection(connections)
 	return sel
 }
 
@@ -172,9 +176,66 @@ func (a *App) testModelConnection(w http.ResponseWriter, r *http.Request) {
 		Confirm    bool                   `json:"confirm"`
 		Tiers      map[string]tierSetting `json:"tiers"`
 	}
-	if decode(w, r, &in) != nil || !validEndpoint(in.Connection) {
+	if decode(w, r, &in) != nil {
 		problem(w, 400, "Select an approved connection")
 		return
+	}
+	type connectionCheck struct {
+		connection string
+		tiers      []string
+	}
+	var checks []connectionCheck
+	index := map[string]int{}
+	add := func(connection, tier string) {
+		if at, ok := index[connection]; ok {
+			if tier != "" {
+				checks[at].tiers = append(checks[at].tiers, tier)
+			}
+			return
+		}
+		index[connection] = len(checks)
+		var tiers []string
+		if tier != "" {
+			tiers = append(tiers, tier)
+		}
+		checks = append(checks, connectionCheck{connection: connection, tiers: tiers})
+	}
+	if in.Tiers != nil {
+		for _, name := range tierNames {
+			t, ok := in.Tiers[name]
+			if !ok {
+				problem(w, 400, "Select an approved connection")
+				return
+			}
+			connection := t.Connection
+			if strings.TrimSpace(connection) == "" {
+				connection = in.Connection
+			}
+			if strings.TrimSpace(connection) == "" {
+				problem(w, 400, "Select an approved connection")
+				return
+			}
+			add(connection, name)
+		}
+	} else {
+		if strings.TrimSpace(in.Connection) == "" {
+			problem(w, 400, "Select an approved connection")
+			return
+		}
+		add(in.Connection, "")
+	}
+	labelFor := func(check connectionCheck) string {
+		if len(check.tiers) == 0 {
+			return ""
+		}
+		labels := make([]string, 0, len(check.tiers))
+		for _, name := range check.tiers {
+			labels = append(labels, strings.ToUpper(name[:1])+name[1:])
+		}
+		if len(labels) == 1 {
+			return " for " + labels[0] + " tier"
+		}
+		return " for " + strings.Join(labels, ", ") + " tiers"
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -186,6 +247,34 @@ func (a *App) testModelConnection(w http.ResponseWriter, r *http.Request) {
 	if in.Revision != "" && in.Revision != rev {
 		problem(w, 409, "Model file changed; compare current revision")
 		return
+	}
+	approvedList := a.approvedConnections()
+	for _, check := range checks {
+		if !validEndpoint(check.connection) {
+			problem(w, 400, "Select an approved connection"+labelFor(check))
+			return
+		}
+		approved := false
+		for _, connection := range approvedList {
+			if connection == check.connection {
+				approved = true
+				break
+			}
+		}
+		if !approved {
+			problem(w, 400, "Connection is not approved or credential-bound"+labelFor(check))
+			return
+		}
+		env, file, e := bindTierCredential(a.cfg, check.connection, true)
+		if e != nil {
+			problem(w, 400, "Connection configuration or credential unavailable"+labelFor(check))
+			return
+		}
+		route := ModelRoute{Endpoint: check.connection, Model: "validation-only", CredentialEnv: env, CredentialFile: file, MaxTokens: 1}
+		if _, e := credential(route); e != nil {
+			problem(w, 400, "Connection configuration or credential unavailable"+labelFor(check))
+			return
+		}
 	}
 	if in.Tiers != nil {
 		doc, err := decodeModelTextForConfig(b, a.cfg)
@@ -199,29 +288,16 @@ func (a *App) testModelConnection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	approved := false
-	for _, connection := range a.approvedConnections() {
-		if connection == in.Connection {
-			approved = true
-			break
-		}
+	connections := make([]string, 0, len(checks))
+	for _, check := range checks {
+		connections = append(connections, check.connection)
 	}
-	if !approved {
-		problem(w, 400, "Connection is not approved or credential-bound")
-		return
+	response := map[string]any{"ok": true, "mode": "validation-only", "inference": false, "connections": connections,
+		"message": "Connection configuration and credential availability validated; no inference request was sent."}
+	if len(connections) == 1 {
+		response["connection"] = connections[0]
 	}
-	env, file, e := bindTierCredential(a.cfg, in.Connection, true)
-	if e != nil {
-		problem(w, 400, "Connection configuration or credential unavailable")
-		return
-	}
-	route := ModelRoute{Endpoint: in.Connection, Model: "validation-only", CredentialEnv: env, CredentialFile: file, MaxTokens: 1}
-	if _, e := credential(route); e != nil {
-		problem(w, 400, "Connection configuration or credential unavailable")
-		return
-	}
-	respond(w, map[string]any{"ok": true, "mode": "validation-only", "inference": false, "connection": in.Connection,
-		"message": "Connection configuration and credential availability validated; no inference request was sent."})
+	respond(w, response)
 }
 
 type writingPreferencesResponse struct {

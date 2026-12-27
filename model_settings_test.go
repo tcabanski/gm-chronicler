@@ -201,40 +201,78 @@ func TestLegacyModelConversionPreviewHoldAndPinnedIsolation(t *testing.T) {
 	}
 }
 
-func TestLegacyConversionRefusesMultipleConnections(t *testing.T) {
+func TestLegacyConversionPreservesMultipleConnectionsOverridesAndBypass(t *testing.T) {
 	endpoint := tierTestEndpoint
 	other := "https://other.invalid/v1/chat/completions"
 	content := strings.ReplaceAll(legacyConversionFixture, `allowed_endpoints = ["https://example.invalid/v1/chat/completions"]`,
-		`allowed_endpoints = ["https://example.invalid/v1/chat/completions", "https://other.invalid/v1/chat/completions"]`)
+		`allowed_endpoints = ["https://example.invalid/v1/chat/completions", "https://other.invalid/v1/chat/completions"]`+"\n"+`nine_router_bypass_endpoints = ["https://example.invalid/v1/chat/completions", "https://other.invalid/v1/chat/completions"]`)
 	content = strings.Replace(content, "[writer]\nendpoint = \"https://example.invalid/v1/chat/completions\"\nmodel = \"legacy-writer\"\ncredential_file = \"/run/secrets/model_api_key\"",
 		"[writer]\nendpoint = \""+other+"\"\nmodel = \"legacy-writer\"\ncredential_env = \"OTHER_KEY\"", 1)
+	content += `
+[documents.teaser.writer]
+endpoint = "https://example.invalid/v1/chat/completions"
+model = "legacy-teaser"
+credential_file = "/run/secrets/model_api_key"
+max_tokens = 4000
+reasoning_effort = "medium"
+`
 	a, path := modelSettingsApp(t, content, []string{endpoint, other}, map[string]string{"/run/secrets/model_api_key": endpoint, "OTHER_KEY": other})
 	before, _ := os.ReadFile(path)
-	body, _ := json.Marshal(map[string]any{"connection": endpoint,
+	_, oldRev, _ := a.currentModels()
+	previewBody, _ := json.Marshal(map[string]any{"revision": oldRev,
 		"tiers": map[string]any{
-			"premium":  map[string]string{"model": "new-premium", "reasoningEffort": "high"},
-			"standard": map[string]string{"model": "new-standard", "reasoningEffort": "high"},
-			"economy":  map[string]string{"model": "new-economy", "reasoningEffort": "high"},
+			"premium":  map[string]string{"connection": endpoint, "model": "new-premium", "reasoningEffort": "high"},
+			"standard": map[string]string{"connection": other, "model": "new-standard", "reasoningEffort": "high"},
+			"economy":  map[string]string{"connection": other, "model": "new-economy", "reasoningEffort": "high"},
 		}})
-	preview := modelCall(t, a, "POST", "/api/models/preview", string(body))
+	preview := modelCall(t, a, "POST", "/api/models/preview", string(previewBody))
 	var pv migrationPreview
-	if preview.Code != 200 || json.Unmarshal(preview.Body.Bytes(), &pv) != nil || pv.Convertible || pv.Reason == "" {
-		t.Fatalf("expected nonconvertible preview: %d %s", preview.Code, preview.Body.String())
+	if preview.Code != 200 || json.Unmarshal(preview.Body.Bytes(), &pv) != nil || !pv.Convertible || !pv.Required {
+		t.Fatalf("expected convertible mixed endpoint preview: %d %s", preview.Code, preview.Body.String())
 	}
-	_, rev, _ := a.currentModels()
-	body, _ = json.Marshal(map[string]any{"revision": rev, "confirm": true, "connection": endpoint,
+	for _, change := range pv.Changes {
+		if change.Field == "connection" && change.Action == "changed" {
+			t.Fatalf("conversion silently moved a configured endpoint: %+v", pv.Changes)
+		}
+	}
+	afterPreview, _ := os.ReadFile(path)
+	if !bytes.Equal(before, afterPreview) {
+		t.Fatal("mixed endpoint preview rewrote legacy file")
+	}
+	saveBody, _ := json.Marshal(map[string]any{"revision": oldRev, "confirm": true,
 		"tiers": map[string]any{
-			"premium":  map[string]string{"model": "new-premium", "reasoningEffort": "high"},
-			"standard": map[string]string{"model": "new-standard", "reasoningEffort": "high"},
-			"economy":  map[string]string{"model": "new-economy", "reasoningEffort": "high"},
+			"premium":  map[string]string{"connection": endpoint, "model": "new-premium", "reasoningEffort": "high"},
+			"standard": map[string]string{"connection": other, "model": "new-standard", "reasoningEffort": "high"},
+			"economy":  map[string]string{"connection": other, "model": "new-economy", "reasoningEffort": "high"},
 		}})
-	saved := modelCall(t, a, "PUT", "/api/models", string(body))
-	if saved.Code != 409 {
-		t.Fatalf("nonconvertible save status %d %s", saved.Code, saved.Body.String())
+	saved := modelCall(t, a, "PUT", "/api/models", string(saveBody))
+	if saved.Code != 200 {
+		t.Fatal(saved.Code, saved.Body.String())
 	}
-	after, _ := os.ReadFile(path)
-	if !bytes.Equal(before, after) {
-		t.Fatal("nonconvertible legacy file was rewritten")
+	written, _ := os.ReadFile(path)
+	next, err := decodeModelTextForConfig(written, a.cfg)
+	if err != nil || next.Legacy {
+		t.Fatalf("converted mixed endpoint config invalid: %v", err)
+	}
+	if next.Tier.Connection != "" || next.Tier.Tiers["premium"].Connection != endpoint ||
+		next.Tier.Tiers["standard"].Connection != other || next.Tier.Tiers["economy"].Connection != other {
+		t.Fatalf("mixed tier connections not persisted explicitly: %+v", next.Tier)
+	}
+	if next.Models.Evidence.Endpoint != endpoint || next.Models.Reviewer.Endpoint != endpoint ||
+		next.Models.Writer.Endpoint != other || next.Models.Writer.CredentialEnv != "OTHER_KEY" {
+		t.Fatalf("base endpoints or credentials changed during conversion: %+v %+v", next.Models.Evidence, next.Models.Writer)
+	}
+	teaserWriter := next.Models.writerRoute("teaser", 0)
+	if teaserWriter.Endpoint != endpoint || teaserWriter.CredentialFile != "/run/secrets/model_api_key" ||
+		teaserWriter.Model != "legacy-teaser" || teaserWriter.ReasoningEffort != "medium" {
+		t.Fatalf("document endpoint/reference override lost: %+v", teaserWriter)
+	}
+	if len(next.Models.NineRouterBypassEndpoints) != 2 || next.Models.NineRouterBypassEndpoints[0] != endpoint || next.Models.NineRouterBypassEndpoints[1] != other {
+		t.Fatalf("exact per-endpoint bypass not preserved: %v", next.Models.NineRouterBypassEndpoints)
+	}
+	pinned, err := a.pinnedModelSettings(Run{ModelRevision: oldRev})
+	if err != nil || pinned.Writer.Endpoint != other || pinned.Writer.CredentialEnv != "OTHER_KEY" || pinned.Reviewer.Model != "legacy-reviewer" {
+		t.Fatalf("historical pinned mixed legacy settings changed: %v %+v", err, pinned)
 	}
 }
 
@@ -292,7 +330,8 @@ func TestTierSettingsReplaceRoutesPreserveBudgetsAndOverrides(t *testing.T) {
 	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Format != "tiers" || got.Connection != endpoint || len(got.Overrides) == 0 {
+	if got.Format != "tiers" || got.Connection != endpoint || len(got.Overrides) == 0 ||
+		got.Tiers["premium"].Connection != endpoint || got.Tiers["standard"].Connection != endpoint || got.Tiers["economy"].Connection != endpoint {
 		t.Fatalf("unexpected tier read: %+v", got)
 	}
 	foundOverride := false
@@ -345,6 +384,10 @@ func TestTierSettingsReplaceRoutesPreserveBudgetsAndOverrides(t *testing.T) {
 		next.Models.Writer.Model != "new-standard" || next.Models.Verifier.Model != "new-standard" ||
 		next.Models.Correction.Model != "new-economy" {
 		t.Fatal("tier replacement did not update all roles distinctly")
+	}
+	if next.Tier.Connection != endpoint || next.Tier.Tiers["premium"].Connection != endpoint ||
+		next.Tier.Tiers["standard"].Connection != endpoint || next.Tier.Tiers["economy"].Connection != endpoint {
+		t.Fatal("new save did not persist explicit per-tier connection URLs")
 	}
 	if next.Models.Reviewer.MaxTokens != 8000 || next.Models.writerRoute("teaser", 0).MaxTokens != 4000 ||
 		next.Models.writerRoute("teaser", 0).Model != "teaser-override" || next.Models.writerRoute("teaser", 0).ReasoningEffort != "medium" {
@@ -575,5 +618,313 @@ func TestCurrentModelsAtomicBindingsAndKnownRevisionSelectionDrift(t *testing.T)
 	}
 	if _, _, err = a.currentModels(); err == nil {
 		t.Fatal("known tier revision with drifted pinned credential binding was accepted")
+	}
+}
+
+func TestTierMixedAndSameConnectionsSaveAndBypassExactness(t *testing.T) {
+	endpointA := tierTestEndpoint
+	endpointB := "https://other.invalid/v1/chat/completions"
+	t.Setenv("CONN_A_KEY", "synthetic-a-secret")
+	t.Setenv("CONN_B_KEY", "synthetic-b-secret")
+	content := strings.Replace(tierFixture, `connection = "https://example.invalid/v1/chat/completions"`,
+		`connection = "https://example.invalid/v1/chat/completions"`+"\n"+`nine_router_bypass_endpoints = ["https://example.invalid/v1/chat/completions"]`, 1)
+	a, path := modelSettingsApp(t, content, []string{endpointA, endpointB}, map[string]string{"CONN_A_KEY": endpointA, "CONN_B_KEY": endpointB})
+	read := modelCall(t, a, "GET", "/api/models", "")
+	var got modelsReadResponse
+	if read.Code != 200 || json.Unmarshal(read.Body.Bytes(), &got) != nil || got.Connection != endpointA ||
+		got.Tiers["premium"].Connection != endpointA || got.Tiers["standard"].Connection != endpointA || got.Tiers["economy"].Connection != endpointA {
+		t.Fatalf("old shared file did not read per-tier connections: %s", read.Body.String())
+	}
+	_, rev, _ := a.currentModels()
+	mixedBody, _ := json.Marshal(map[string]any{"revision": rev, "confirm": true,
+		"tiers": map[string]any{
+			"premium":  map[string]string{"connection": endpointA, "model": "premium-old", "reasoningEffort": "high"},
+			"standard": map[string]string{"connection": endpointB, "model": "standard-old", "reasoningEffort": "medium"},
+			"economy":  map[string]string{"connection": endpointA, "model": "economy-old", "reasoningEffort": "low"},
+		}})
+	preview := modelCall(t, a, "POST", "/api/models/preview", string(mixedBody))
+	var pv migrationPreview
+	if preview.Code != 200 || json.Unmarshal(preview.Body.Bytes(), &pv) != nil ||
+		!hasModelChange(pv.Changes, "role.writer", "connection", "changed", endpointA, endpointB) ||
+		!hasModelChange(pv.Changes, "role.verifier", "connection", "changed", endpointA, endpointB) {
+		t.Fatalf("preview did not report per-tier endpoint changes: %d %s", preview.Code, preview.Body.String())
+	}
+	saved := modelCall(t, a, "PUT", "/api/models", string(mixedBody))
+	if saved.Code != 200 {
+		t.Fatal(saved.Code, saved.Body.String())
+	}
+	raw, _ := os.ReadFile(path)
+	next, err := decodeModelTextForConfig(raw, a.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Tier.Tiers["standard"].Connection != endpointB || next.Models.Writer.Endpoint != endpointB || next.Models.Writer.CredentialEnv != "CONN_B_KEY" ||
+		next.Models.Verifier == nil || next.Models.Verifier.Endpoint != endpointB || next.Models.Verifier.CredentialEnv != "CONN_B_KEY" ||
+		next.Models.Evidence.Endpoint != endpointA || next.Models.Correction.Endpoint != endpointA || next.Models.Correction.CredentialEnv != "CONN_A_KEY" {
+		t.Fatalf("mixed connections did not bind distinct tier credentials: %+v", next.Models)
+	}
+	if len(next.Models.NineRouterBypassEndpoints) != 1 || next.Models.NineRouterBypassEndpoints[0] != endpointA {
+		t.Fatalf("bypass changed when only one tier changed: %v", next.Models.NineRouterBypassEndpoints)
+	}
+	_, rev, _ = a.currentModels()
+	sameBody, _ := json.Marshal(map[string]any{"revision": rev, "confirm": true,
+		"tiers": map[string]any{
+			"premium":  map[string]string{"connection": endpointB, "model": "premium-old", "reasoningEffort": "high"},
+			"standard": map[string]string{"connection": endpointB, "model": "standard-old", "reasoningEffort": "medium"},
+			"economy":  map[string]string{"connection": endpointB, "model": "economy-old", "reasoningEffort": "low"},
+		}})
+	saved = modelCall(t, a, "PUT", "/api/models", string(sameBody))
+	if saved.Code != 200 {
+		t.Fatal(saved.Code, saved.Body.String())
+	}
+	raw, _ = os.ReadFile(path)
+	next, err = decodeModelTextForConfig(raw, a.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Tier.Connection != endpointB || next.Tier.Tiers["premium"].Connection != endpointB ||
+		next.Tier.Tiers["standard"].Connection != endpointB || next.Tier.Tiers["economy"].Connection != endpointB ||
+		next.Models.Writer.Endpoint != endpointB || next.Models.Correction.Endpoint != endpointB || next.Models.Correction.CredentialEnv != "CONN_B_KEY" {
+		t.Fatalf("same URL selection across tiers not persisted or bound: %+v", next.Tier)
+	}
+	if len(next.Models.NineRouterBypassEndpoints) != 0 {
+		t.Fatalf("old provider bypass was copied or retained after becoming unused: %v", next.Models.NineRouterBypassEndpoints)
+	}
+	pinned, err := a.pinnedModelSettings(Run{ModelRevision: rev})
+	if err != nil || pinned.Writer.Endpoint != endpointB || pinned.Correction.Endpoint != endpointA {
+		t.Fatalf("old mixed tier pin changed: %v %+v", err, pinned)
+	}
+}
+
+func TestTierDisabledStageAndOverrideCredentialIsolationAndDedupedCheck(t *testing.T) {
+	endpointA := tierTestEndpoint
+	endpointB := "https://other.invalid/v1/chat/completions"
+	missing := "https://missing.invalid/v1/chat/completions"
+	t.Setenv("CONN_A_KEY", "synthetic-a-secret")
+	t.Setenv("CONN_B_KEY", "synthetic-b-secret")
+	content := `connection = "https://unused.invalid/v1/chat/completions"
+timeout_seconds = 240
+max_response_bytes = 2097152
+whole_input_bytes = 400000
+
+[tiers.premium]
+connection = "https://example.invalid/v1/chat/completions"
+model = "premium"
+reasoning_effort = "high"
+max_tokens = 8000
+context_tokens = 64000
+
+[tiers.standard]
+connection = "https://other.invalid/v1/chat/completions"
+model = "standard"
+reasoning_effort = "medium"
+max_tokens = 8000
+context_tokens = 64000
+
+[tiers.economy]
+connection = "https://example.invalid/v1/chat/completions"
+model = "economy"
+reasoning_effort = "low"
+max_tokens = 8000
+context_tokens = 64000
+`
+	a, path := modelSettingsApp(t, content, []string{endpointA, endpointB}, map[string]string{"CONN_A_KEY": endpointA, "CONN_B_KEY": endpointB})
+	_, rev, _ := a.currentModels()
+	checkSegments := map[string]any{
+		"premium":  map[string]string{"connection": endpointA, "model": "premium", "reasoningEffort": "high"},
+		"standard": map[string]string{"connection": endpointA, "model": "standard", "reasoningEffort": "medium"},
+		"economy":  map[string]string{"connection": endpointB, "model": "economy", "reasoningEffort": "low"},
+	}
+	body, _ := json.Marshal(map[string]any{"revision": rev, "confirm": false, "tiers": checkSegments})
+	check := modelCall(t, a, "POST", "/api/models/test-connection", string(body))
+	var result struct {
+		OK          bool     `json:"ok"`
+		Connections []string `json:"connections"`
+	}
+	if check.Code != 200 || json.Unmarshal(check.Body.Bytes(), &result) != nil || !result.OK ||
+		len(result.Connections) != 2 || result.Connections[0] != endpointA || result.Connections[1] != endpointB {
+		t.Fatalf("connection check did not dedupe per-tier URLs: %d %s", check.Code, check.Body.String())
+	}
+	if strings.Contains(check.Body.String(), "CONN_A_KEY") || strings.Contains(check.Body.String(), "CONN_B_KEY") || strings.Contains(check.Body.String(), "synthetic-") {
+		t.Fatal("connection check leaked credential reference or value")
+	}
+	previewBody, _ := json.Marshal(map[string]any{"revision": rev, "tiers": checkSegments})
+	preview := modelCall(t, a, "POST", "/api/models/preview", string(previewBody))
+	var pv migrationPreview
+	if preview.Code != 200 || json.Unmarshal(preview.Body.Bytes(), &pv) != nil ||
+		!hasModelChange(pv.Changes, "tiers.economy", "connection", "changed", endpointA, endpointB) {
+		t.Fatalf("changed disabled tier URL was not previewed: %d %s", preview.Code, preview.Body.String())
+	}
+	bad := map[string]any{
+		"premium":  map[string]string{"connection": endpointA, "model": "premium", "reasoningEffort": "high"},
+		"standard": map[string]string{"connection": endpointA, "model": "standard", "reasoningEffort": "medium"},
+		"economy":  map[string]string{"connection": missing, "model": "economy", "reasoningEffort": "low"},
+	}
+	body, _ = json.Marshal(map[string]any{"revision": rev, "confirm": false, "tiers": bad})
+	failed := modelCall(t, a, "POST", "/api/models/test-connection", string(body))
+	if failed.Code != 400 || !strings.Contains(failed.Body.String(), "Economy") || strings.Contains(failed.Body.String(), missing) ||
+		strings.Contains(failed.Body.String(), "CONN_") || strings.Contains(failed.Body.String(), "synthetic-") {
+		t.Fatalf("failed connection check did not identify tier safely: %d %s", failed.Code, failed.Body.String())
+	}
+	// Removing the unused top-level connection must not affect this file.
+	if err := os.WriteFile(path, []byte(strings.Replace(content, `connection = "https://unused.invalid/v1/chat/completions"`, "", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if read := modelCall(t, a, "GET", "/api/models", ""); read.Code != 200 {
+		t.Fatalf("unused top-level connection blocked valid tier file: %d %s", read.Code, read.Body.String())
+	}
+	// An override endpoint without its own credential mapping must fail closed.
+	override := strings.Replace(content, "[documents.teaser]\n", "", 1) + `
+[documents.teaser.writer]
+endpoint = "https://missing.invalid/v1/chat/completions"
+model = "teaser"
+reasoning_effort = "medium"
+max_tokens = 4000
+`
+	if err := os.WriteFile(path, []byte(override), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if read := modelCall(t, a, "GET", "/api/models", ""); read.Code != 500 {
+		t.Fatalf("override endpoint without own credential mapping was accepted: %d %s", read.Code, read.Body.String())
+	}
+	// Economy is bound even while correction is disabled: changing its URL to an
+	// unapproved endpoint fails closed.
+	disabled := strings.ReplaceAll(strings.Replace(content, `connection = "https://unused.invalid/v1/chat/completions"`, "", 1),
+		"[tiers.economy]\nconnection = \"https://example.invalid/v1/chat/completions\"",
+		"[tiers.economy]\nconnection = \"https://missing.invalid/v1/chat/completions\"")
+	disabled = strings.Replace(disabled, `connection = "https://unused.invalid/v1/chat/completions"`+"\n", "", 1)
+	if err := os.WriteFile(path, []byte(disabled), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if read := modelCall(t, a, "GET", "/api/models", ""); read.Code != 500 {
+		t.Fatalf("disabled optional tier endpoint without mapping was accepted: %d %s", read.Code, read.Body.String())
+	}
+}
+
+func TestOldSharedTierPinRouteOnlyBindingsCompatibilityAndDrift(t *testing.T) {
+	endpointA := tierTestEndpoint
+	endpointB := "https://other.invalid/v1/chat/completions"
+	t.Setenv("CONN_A_KEY", "synthetic-a-secret")
+	t.Setenv("CONN_B_KEY", "synthetic-b-secret")
+	content := `connection = "https://example.invalid/v1/chat/completions"
+timeout_seconds = 240
+max_response_bytes = 2097152
+whole_input_bytes = 400000
+
+[tiers.premium]
+model = "premium"
+reasoning_effort = "high"
+max_tokens = 8000
+context_tokens = 64000
+
+[tiers.standard]
+model = "standard"
+reasoning_effort = "medium"
+max_tokens = 8000
+context_tokens = 64000
+
+[tiers.economy]
+model = "economy"
+reasoning_effort = "low"
+max_tokens = 8000
+context_tokens = 64000
+
+[evidence]
+endpoint = "https://other.invalid/v1/chat/completions"
+
+[writer]
+endpoint = "https://other.invalid/v1/chat/completions"
+
+[reviewer]
+endpoint = "https://other.invalid/v1/chat/completions"
+`
+	a, _ := modelSettingsApp(t, content, []string{endpointA, endpointB}, map[string]string{"CONN_A_KEY": endpointA, "CONN_B_KEY": endpointB})
+	_, rev, err := a.currentModels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a historical route-only binding row that omitted the unused shared tier base.
+	if _, err = a.db.Exec(`DELETE FROM model_bindings WHERE revision=? AND endpoint=?`, rev, endpointA); err != nil {
+		t.Fatal(err)
+	}
+	if _, again, err := a.currentModels(); err != nil || again != rev {
+		t.Fatalf("historical route-only tier pin rejected: %v rev=%q", err, again)
+	}
+	pinned, err := a.pinnedModelSettings(Run{ModelRevision: rev})
+	if err != nil || pinned.Evidence.Endpoint != endpointB || pinned.Writer.Endpoint != endpointB || pinned.Reviewer.Endpoint != endpointB {
+		t.Fatalf("historical route-only tier pin changed: %v %+v", err, pinned)
+	}
+	if _, err = a.db.Exec(`UPDATE model_bindings SET ref_hash=? WHERE revision=? AND endpoint=?`, hash([]byte("CONN_A_KEY")), rev, endpointB); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = a.currentModels(); err == nil {
+		t.Fatal("historical tier revision accepted drifted credential binding")
+	}
+	if _, err = a.pinnedModelSettings(Run{ModelRevision: rev}); err == nil {
+		t.Fatal("historical pinned tier accepted drifted credential binding")
+	}
+}
+
+func TestMixedExplicitTierPinnedBindingsIncludeDisabledTierAndRejectDrift(t *testing.T) {
+	endpointA := tierTestEndpoint
+	endpointB := "https://other.invalid/v1/chat/completions"
+	t.Setenv("CONN_A_KEY", "synthetic-a-secret")
+	t.Setenv("CONN_B_KEY", "synthetic-b-secret")
+	content := `timeout_seconds = 240
+max_response_bytes = 2097152
+whole_input_bytes = 400000
+
+[tiers.premium]
+connection = "https://example.invalid/v1/chat/completions"
+model = "premium"
+reasoning_effort = "high"
+max_tokens = 8000
+context_tokens = 64000
+
+[tiers.standard]
+connection = "https://example.invalid/v1/chat/completions"
+model = "standard"
+reasoning_effort = "medium"
+max_tokens = 8000
+context_tokens = 64000
+
+[tiers.economy]
+connection = "https://other.invalid/v1/chat/completions"
+model = "economy"
+reasoning_effort = "low"
+max_tokens = 8000
+context_tokens = 64000
+`
+	a, _ := modelSettingsApp(t, content, []string{endpointA, endpointB}, map[string]string{"CONN_A_KEY": endpointA, "CONN_B_KEY": endpointB})
+	_, rev, err := a.currentModels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = a.db.QueryRow(`SELECT COUNT(*) FROM model_bindings WHERE revision=?`, rev).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("mixed explicit tier bindings missing disabled tier: count=%d err=%v", count, err)
+	}
+	if pinned, err := a.pinnedModelSettings(Run{ModelRevision: rev}); err != nil || pinned.Evidence.Endpoint != endpointA || pinned.Writer.Endpoint != endpointA || pinned.Correction != nil {
+		t.Fatalf("mixed explicit pin unavailable: %v %+v", err, pinned)
+	}
+	changed := strings.Replace(content, `model = "premium"`, `model = "premium-changed"`, 1)
+	if err = os.WriteFile(a.cfg.Models, []byte(changed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	newRev := hash([]byte(changed))
+	if _, _, err = a.currentModels(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.db.Exec(`DELETE FROM model_bindings WHERE revision=? AND endpoint=?`, newRev, endpointB); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = a.currentModels(); err == nil {
+		t.Fatal("new explicit tier revision accepted missing disabled-tier credential binding")
+	}
+	if _, err = a.db.Exec(`INSERT INTO model_bindings VALUES(?,?,?)`, newRev, endpointB, hash([]byte("CONN_B_KEY"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = a.currentModels(); err != nil {
+		t.Fatalf("restored mixed explicit revision rejected: %v", err)
 	}
 }

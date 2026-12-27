@@ -107,7 +107,7 @@ func TestWorkflowEffectiveRequiresAuthAndDescribesConfiguredRoutes(t *testing.T)
 		t.Fatalf("file-only override missing: %+v", wf.FileOnlyOverrides)
 	}
 	full := findWorkflowDocument(t, wf, "full")
-	if full.Writer.Model != "standard-old" || full.Writer.MaxTokens != 16000 || full.Writer.ContextTokens == nil || *full.Writer.ContextTokens != 512000 {
+	if full.Writer.Model != "standard-old" || full.Writer.Endpoint != endpoint || full.Writer.MaxTokens != 16000 || full.Writer.ContextTokens == nil || *full.Writer.ContextTokens != 512000 {
 		t.Fatalf("full writer route wrong: %+v", full.Writer)
 	}
 	teaser := findWorkflowDocument(t, wf, "teaser")
@@ -130,7 +130,10 @@ func TestWorkflowEffectiveRequiresAuthAndDescribesConfiguredRoutes(t *testing.T)
 	if correction := findWorkflowStage(t, wf, "operator-correction"); !correction.Enabled || !correction.Conditional {
 		t.Fatalf("configured correction stage wrong: %+v", correction)
 	}
-	for _, forbidden := range []string{"synthetic-secret", "CHRONICLER_TEST_KEY", endpoint, "allowed_endpoints", "credential"} {
+	if !strings.Contains(raw, endpoint) {
+		t.Fatal("workflow omitted configured connection URL")
+	}
+	for _, forbidden := range []string{"synthetic-secret", "CHRONICLER_TEST_KEY", "allowed_endpoints", "credential"} {
 		if strings.Contains(raw, forbidden) {
 			t.Fatalf("workflow leaked %q", forbidden)
 		}
@@ -146,13 +149,13 @@ func TestWorkflowLegacyStylePreferenceSafety(t *testing.T) {
 		t.Fatalf("unexpected legacy workflow: %+v", wf)
 	}
 	teaser := findWorkflowDocument(t, wf, "teaser")
-	if teaser.Writer.Model != "legacy-writer" || !teaser.StylePreference || teaser.RewriteLimit != 1 || teaser.AcceptancePolicy != "hold" {
+	if teaser.Writer.Model != "legacy-writer" || teaser.Writer.Endpoint != endpoint || !teaser.StylePreference || teaser.RewriteLimit != 1 || teaser.AcceptancePolicy != "hold" {
 		t.Fatalf("legacy teaser document wrong: %+v", teaser)
 	}
 	if wf.AdministratorStylePreferences["teaser"] != "Keep teaser short." {
 		t.Fatalf("safe style preference missing: %+v", wf.AdministratorStylePreferences)
 	}
-	for _, forbidden := range []string{"/run/secrets/model_api_key", "model_api_key", "credential_file", endpoint, "allowed_endpoints"} {
+	for _, forbidden := range []string{"/run/secrets/model_api_key", "model_api_key", "credential_file", "allowed_endpoints"} {
 		if strings.Contains(raw, forbidden) {
 			t.Fatalf("legacy workflow leaked %q", forbidden)
 		}
@@ -194,7 +197,7 @@ func TestProcessingPinnedHistoricalRevisionAndUnavailable(t *testing.T) {
 	if findWorkflowDocument(t, effective, "full").Writer.Model != "standard-new" || findWorkflowDocument(t, effective, "teaser").Writer.Model != "teaser-new" {
 		t.Fatalf("updated effective workflow wrong: %+v", effective)
 	}
-	for _, forbidden := range []string{"synthetic-secret", "CHRONICLER_TEST_KEY", endpoint, "allowed_endpoints"} {
+	for _, forbidden := range []string{"synthetic-secret", "CHRONICLER_TEST_KEY", "allowed_endpoints"} {
 		if strings.Contains(effectiveRaw, forbidden) {
 			t.Fatalf("effective workflow leaked %q", forbidden)
 		}
@@ -226,7 +229,7 @@ func TestProcessingPinnedHistoricalRevisionAndUnavailable(t *testing.T) {
 	if len(pinned.Timeline.Events) != 0 {
 		t.Fatalf("unexpected timeline events: %+v", pinned.Timeline)
 	}
-	for _, forbidden := range []string{"synthetic-secret", "CHRONICLER_TEST_KEY", endpoint, "allowed_endpoints"} {
+	for _, forbidden := range []string{"synthetic-secret", "CHRONICLER_TEST_KEY", "allowed_endpoints"} {
 		if strings.Contains(pinnedRaw, forbidden) {
 			t.Fatalf("pinned processing leaked %q", forbidden)
 		}

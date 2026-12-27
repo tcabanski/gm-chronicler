@@ -14,6 +14,7 @@ import (
 // Per-tier model identity and reasoning effort. Per-role budgets remain on the
 // resolved routes and are preserved independently of tier edits.
 type TierSettings struct {
+	Connection      string `toml:"connection,omitempty"`
 	Model           string `toml:"model"`
 	ReasoningEffort string `toml:"reasoning_effort,omitempty"`
 	MaxTokens       int    `toml:"max_tokens,omitempty"`
@@ -48,7 +49,7 @@ type TierDocument struct {
 }
 
 type TierConfig struct {
-	Connection                string                  `toml:"connection"`
+	Connection                string                  `toml:"connection,omitempty"`
 	NineRouterBypassEndpoints []string                `toml:"nine_router_bypass_endpoints,omitempty"`
 	TimeoutSeconds            int                     `toml:"timeout_seconds"`
 	MaxResponseBytes          int64                   `toml:"max_response_bytes"`
@@ -75,6 +76,7 @@ type ModelOverride struct {
 type modelDocument struct {
 	Models     *Models
 	Tier       *TierConfig
+	TierBases  []ModelRoute
 	Legacy     bool
 	Connection string
 	Overrides  []ModelOverride
@@ -117,10 +119,10 @@ type modelBinding struct {
 	refHash  string
 }
 
-func modelBindings(doc *modelDocument) []modelBinding {
+func collectModelBindings(routes []ModelRoute) []modelBinding {
 	seen := map[modelBinding]bool{}
 	var out []modelBinding
-	for _, route := range doc.Models.Routes() {
+	for _, route := range routes {
 		v := modelBinding{route.Endpoint, hash([]byte(routeCredentialRef(route)))}
 		if !seen[v] {
 			seen[v] = true
@@ -134,6 +136,40 @@ func modelBindings(doc *modelDocument) []modelBinding {
 		return out[i].refHash < out[j].refHash
 	})
 	return out
+}
+
+func modelBindings(doc *modelDocument) []modelBinding {
+	routes := append([]ModelRoute{}, doc.Models.Routes()...)
+	routes = append(routes, doc.TierBases...)
+	return collectModelBindings(routes)
+}
+
+func routeOnlyModelBindings(doc *modelDocument) []modelBinding {
+	return collectModelBindings(doc.Models.Routes())
+}
+
+func bindingsMatch(actual map[modelBinding]bool, expected []modelBinding) bool {
+	if len(actual) != len(expected) {
+		return false
+	}
+	for _, binding := range expected {
+		if !actual[binding] {
+			return false
+		}
+	}
+	return true
+}
+
+func tierHasExplicitConnections(tc *TierConfig) bool {
+	if tc == nil {
+		return false
+	}
+	for _, name := range tierNames {
+		if tc.Tiers[name].Connection != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func credentialBinding(ref string) (env, file string) {
@@ -245,13 +281,16 @@ func applyRouteOverride(base ModelRoute, ov *RouteOverride, c Config, install bo
 	return r, nil
 }
 
-func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, error) {
-	if len(tc.Tiers) != len(tierNames) {
-		return nil, errors.New("invalid model configuration TOML")
+func tierConnection(tc *TierConfig, t TierSettings) string {
+	if t.Connection != "" {
+		return t.Connection
 	}
-	env, file, err := bindTierCredential(c, tc.Connection, install)
-	if err != nil {
-		return nil, err
+	return tc.Connection
+}
+
+func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, []ModelRoute, error) {
+	if len(tc.Tiers) != len(tierNames) {
+		return nil, nil, errors.New("invalid model configuration TOML")
 	}
 	base := func(name string) (ModelRoute, error) {
 		t, ok := tc.Tiers[name]
@@ -270,45 +309,51 @@ func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, error) 
 		if err != nil {
 			return ModelRoute{}, err
 		}
-		return ModelRoute{Endpoint: tc.Connection, Model: t.Model, CredentialEnv: env, CredentialFile: file,
+		endpoint := tierConnection(tc, t)
+		env, file, err := bindTierCredential(c, endpoint, install)
+		if err != nil {
+			return ModelRoute{}, err
+		}
+		return ModelRoute{Endpoint: endpoint, Model: t.Model, CredentialEnv: env, CredentialFile: file,
 			MaxTokens: maxTokens, ContextTokens: t.ContextTokens, ReasoningEffort: t.ReasoningEffort}, nil
 	}
 	premium, err := base("premium")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	standard, err := base("standard")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	economy, err := base("economy")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	bases := []ModelRoute{premium, standard, economy}
 	m := &Models{ChronicleContextWords: tc.ChronicleContextWords, InitializeChronicle: tc.InitializeChronicle,
 		NineRouterBypassEndpoints: tc.NineRouterBypassEndpoints, TimeoutSeconds: tc.TimeoutSeconds,
 		MaxResponseBytes: tc.MaxResponseBytes, MaxRewrites: tc.MaxRewrites, WholeInputBytes: tc.WholeInputBytes,
 		LegacyPlanner: tc.LegacyPlanner, Documents: map[string]DocumentModels{}}
 	if m.Evidence, err = applyRouteOverride(premium, tc.Evidence, c, install); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if m.Writer, err = applyRouteOverride(standard, tc.Writer, c, install); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if m.Reviewer, err = applyRouteOverride(premium, tc.Reviewer, c, install); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if tc.Verifier != nil {
 		r, err := applyRouteOverride(standard, tc.Verifier, c, install)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		m.Verifier = &r
 	}
 	if tc.Correction != nil {
 		r, err := applyRouteOverride(economy, tc.Correction, c, install)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		m.Correction = &r
 	}
@@ -318,19 +363,19 @@ func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, error) 
 		if cat := category(kind); cat != kind {
 			if cov := tc.Documents[cat].Writer; cov != nil {
 				if baseWriter, err = applyRouteOverride(baseWriter, cov, c, install); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 			}
 			if cov := tc.Documents[cat].Reviewer; cov != nil {
 				if baseReviewer, err = applyRouteOverride(baseReviewer, cov, c, install); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 			}
 		}
 		docWriter := baseWriter
 		if td.Writer != nil {
 			if docWriter, err = applyRouteOverride(baseWriter, td.Writer, c, install); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			r := docWriter
 			dm.Writer = &r
@@ -338,7 +383,7 @@ func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, error) 
 		if td.Reviewer != nil {
 			docReviewer, err := applyRouteOverride(baseReviewer, td.Reviewer, c, install)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			r := docReviewer
 			dm.Reviewer = &r
@@ -346,13 +391,19 @@ func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, error) 
 		for _, step := range td.WriterEscalation {
 			route, err := applyRouteOverride(docWriter, &step.Route, c, install)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			dm.WriterEscalation = append(dm.WriterEscalation, WriterEscalation{FromRewrite: step.FromRewrite, Route: route})
 		}
 		m.Documents[kind] = dm
 	}
-	allowed := map[string]bool{tc.Connection: true}
+	allowed := map[string]bool{}
+	if validEndpoint(tc.Connection) {
+		allowed[tc.Connection] = true
+	}
+	for _, r := range bases {
+		allowed[r.Endpoint] = true
+	}
 	for _, r := range m.Routes() {
 		allowed[r.Endpoint] = true
 	}
@@ -361,7 +412,7 @@ func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, error) 
 	}
 	sort.Strings(m.AllowedEndpoints)
 	if err := m.Validate(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if install {
 		for _, r := range m.Routes() {
@@ -373,14 +424,14 @@ func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, error) 
 				}
 			}
 			if !ok {
-				return nil, errors.New("Model endpoint is not in installation allowlist")
+				return nil, nil, errors.New("Model endpoint is not in installation allowlist")
 			}
 			if c.ModelCredentials[routeCredentialRef(r)] != r.Endpoint {
-				return nil, errors.New("Credential reference not authorized for model endpoint")
+				return nil, nil, errors.New("Credential reference not authorized for model endpoint")
 			}
 		}
 	}
-	return m, nil
+	return m, bases, nil
 }
 
 func decodeModelDocument(data []byte, c Config, install bool) (*modelDocument, error) {
@@ -393,11 +444,11 @@ func decodeModelDocument(data []byte, c Config, install bool) (*modelDocument, e
 		if err != nil {
 			return nil, err
 		}
-		m, err := resolveTierConfig(tc, c, install)
+		m, bases, err := resolveTierConfig(tc, c, install)
 		if err != nil {
 			return nil, err
 		}
-		return &modelDocument{Models: m, Tier: tc, Connection: tc.Connection, Overrides: tierOverrides(tc)}, nil
+		return &modelDocument{Models: m, Tier: tc, TierBases: bases, Connection: tc.Connection, Overrides: tierOverrides(tc)}, nil
 	}
 	var m Models
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&m); err != nil {
@@ -501,11 +552,12 @@ func resolveStandaloneModelText(data []byte) (*Models, error) {
 }
 
 type tierSelection struct {
-	Connection string                 `json:"connection"`
+	Connection string                 `json:"connection,omitempty"`
 	Tiers      map[string]tierSetting `json:"tiers"`
 }
 
 type tierSetting struct {
+	Connection      string `json:"connection"`
 	Model           string `json:"model"`
 	ReasoningEffort string `json:"reasoningEffort"`
 }
@@ -531,37 +583,142 @@ func intPointer(v int) *int          { return &v }
 func stringPointer(v string) *string { return &v }
 
 func legacyCannotConvert(c Config, legacy *Models) string {
-	sharedEndpoint := legacy.Evidence.Endpoint
-	sharedRef := routeCredentialRef(legacy.Evidence)
 	for _, r := range legacy.Routes() {
-		if r.Endpoint != sharedEndpoint || routeCredentialRef(r) != sharedRef {
-			return "Legacy model configuration uses more than one connection endpoint or credential reference; keep the file unchanged or edit it manually."
+		allowlisted := false
+		for _, endpoint := range c.ModelEndpoints {
+			if endpoint == r.Endpoint {
+				allowlisted = true
+				break
+			}
+		}
+		if !validEndpoint(r.Endpoint) || !allowlisted {
+			return "Legacy model configuration uses an endpoint not in the installation allowlist; keep the file unchanged or edit it manually."
+		}
+		if c.ModelCredentials[routeCredentialRef(r)] != r.Endpoint {
+			return "Legacy model configuration uses a credential reference not authorized for its endpoint; keep the file unchanged or edit it manually."
 		}
 	}
-	if refs := authorizedCredentialRefs(c, sharedEndpoint); len(refs) > 0 && refs[0] != sharedRef {
-		return "Legacy model configuration uses multiple credential bindings for its endpoint; keep the file unchanged or edit it manually."
+	for kind := range legacy.Documents {
+		docWriter, _ := legacy.documentRoutes(kind)
+		for _, step := range legacy.Documents[kind].WriterEscalation {
+			if step.Route.Endpoint != docWriter.Endpoint || step.Route.CredentialEnv != docWriter.CredentialEnv || step.Route.CredentialFile != docWriter.CredentialFile {
+				return "Legacy writer escalation changes endpoint or credential from its document writer; keep the file unchanged or edit it manually."
+			}
+		}
 	}
 	return ""
 }
 
-func deriveTierConfig(legacy *Models) *TierConfig {
+func setCredentialOverride(ov *RouteOverride, route ModelRoute) {
+	ov.CredentialEnv, ov.CredentialFile = nil, nil
+	if route.CredentialEnv != "" {
+		ov.CredentialEnv = stringPointer(route.CredentialEnv)
+	}
+	if route.CredentialFile != "" {
+		ov.CredentialFile = stringPointer(route.CredentialFile)
+	}
+}
+
+func overrideEmpty(ov *RouteOverride) bool {
+	return ov == nil || (ov.Endpoint == nil && ov.CredentialEnv == nil && ov.CredentialFile == nil &&
+		ov.Model == nil && ov.ReasoningEffort == nil && ov.MaxTokens == nil && ov.ContextTokens == nil && ov.Prompt == nil)
+}
+
+func preserveEndpointRef(ov *RouteOverride, old, base ModelRoute, c Config) error {
+	if _, _, err := bindTierCredential(c, old.Endpoint, true); err != nil {
+		return err
+	}
+	if c.ModelCredentials[routeCredentialRef(old)] != old.Endpoint {
+		return errors.New("Credential reference not authorized for model endpoint")
+	}
+	if old.Endpoint == base.Endpoint && old.CredentialEnv == base.CredentialEnv && old.CredentialFile == base.CredentialFile {
+		return nil
+	}
+	// A distinct endpoint or credential binding is an explicit exception from
+	// the assigned tier: keep its provider-bound identity and anchor both
+	// endpoint and credential so later tier changes cannot reuse them.
+	ov.Endpoint = stringPointer(old.Endpoint)
+	ov.Model = stringPointer(old.Model)
+	ov.ReasoningEffort = stringPointer(old.ReasoningEffort)
+	setCredentialOverride(ov, old)
+	return nil
+}
+
+func sameEndpointRef(a, b ModelRoute) bool {
+	return a.Endpoint == b.Endpoint && a.CredentialEnv == b.CredentialEnv && a.CredentialFile == b.CredentialFile
+}
+
+func verifyDerivedEndpoints(legacy, next *Models) bool {
+	for _, pair := range [][2]ModelRoute{{legacy.Evidence, next.Evidence}, {legacy.Writer, next.Writer}, {legacy.Reviewer, next.Reviewer}} {
+		if !sameEndpointRef(pair[0], pair[1]) {
+			return false
+		}
+	}
+	for _, optional := range []struct {
+		old, new *ModelRoute
+	}{{legacy.Verifier, next.Verifier}, {legacy.Correction, next.Correction}} {
+		if (optional.old == nil) != (optional.new == nil) {
+			return false
+		}
+		if optional.old != nil && !sameEndpointRef(*optional.old, *optional.new) {
+			return false
+		}
+	}
+	kinds := []string{"full", "variant", "snarky", "limerick", "dramatic", "cumulative", "campaign so far", "teaser"}
+	seen := map[string]bool{}
+	for _, kind := range kinds {
+		seen[kind] = true
+	}
+	for kind := range legacy.Documents {
+		seen[kind] = true
+	}
+	for kind := range seen {
+		ow, or := legacy.documentRoutes(kind)
+		nw, nr := next.documentRoutes(kind)
+		if !sameEndpointRef(ow, nw) || !sameEndpointRef(or, nr) {
+			return false
+		}
+		oldDocWriter, _ := legacy.documentRoutes(kind)
+		nextRoutes := map[int]ModelRoute{}
+		for _, step := range next.writerEscalations(kind) {
+			nextRoutes[step.FromRewrite] = step.Route
+		}
+		for _, step := range legacy.writerEscalations(kind) {
+			if pureEffortEscalation(oldDocWriter, step.Route) {
+				nextWriter, _ := next.documentRoutes(kind)
+				if !sameEndpointRef(step.Route, nextWriter) {
+					return false
+				}
+				continue
+			}
+			r, ok := nextRoutes[step.FromRewrite]
+			if !ok || !sameEndpointRef(step.Route, r) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func deriveTierConfig(legacy *Models, c Config) (*TierConfig, error) {
 	premium := legacy.Evidence
 	standard := legacy.Writer
 	economy := legacy.Writer
 	if legacy.Correction != nil {
 		economy = *legacy.Correction
 	}
+	connections := []string{premium.Endpoint, standard.Endpoint, economy.Endpoint}
 	tc := &TierConfig{
-		Connection:          legacy.Evidence.Endpoint,
+		Connection:          commonConnection(connections),
 		TimeoutSeconds:      legacy.TimeoutSeconds,
 		MaxResponseBytes:    legacy.MaxResponseBytes,
 		WholeInputBytes:     legacy.WholeInputBytes,
 		InitializeChronicle: legacy.InitializeChronicle,
 		LegacyPlanner:       legacy.LegacyPlanner,
 		Tiers: map[string]TierSettings{
-			"premium":  {Model: premium.Model, ReasoningEffort: premium.ReasoningEffort, MaxTokens: premium.MaxTokens, ContextTokens: premium.ContextTokens},
-			"standard": {Model: standard.Model, ReasoningEffort: standard.ReasoningEffort, MaxTokens: standard.MaxTokens, ContextTokens: standard.ContextTokens},
-			"economy":  {Model: economy.Model, ReasoningEffort: economy.ReasoningEffort, MaxTokens: economy.MaxTokens, ContextTokens: economy.ContextTokens},
+			"premium":  {Connection: premium.Endpoint, Model: premium.Model, ReasoningEffort: premium.ReasoningEffort, MaxTokens: premium.MaxTokens, ContextTokens: premium.ContextTokens},
+			"standard": {Connection: standard.Endpoint, Model: standard.Model, ReasoningEffort: standard.ReasoningEffort, MaxTokens: standard.MaxTokens, ContextTokens: standard.ContextTokens},
+			"economy":  {Connection: economy.Endpoint, Model: economy.Model, ReasoningEffort: economy.ReasoningEffort, MaxTokens: economy.MaxTokens, ContextTokens: economy.ContextTokens},
 		},
 		Documents: map[string]TierDocument{},
 	}
@@ -571,17 +728,46 @@ func deriveTierConfig(legacy *Models) *TierConfig {
 	if legacy.ChronicleContextWords != nil {
 		tc.ChronicleContextWords = intPointer(*legacy.ChronicleContextWords)
 	}
-	for _, endpoint := range legacy.NineRouterBypassEndpoints {
-		if endpoint == tc.Connection {
-			tc.NineRouterBypassEndpoints = append(tc.NineRouterBypassEndpoints, endpoint)
+	baseRaw := func(endpoint string) (ModelRoute, error) {
+		env, file, err := bindTierCredential(c, endpoint, true)
+		if err != nil {
+			return ModelRoute{}, err
 		}
+		return ModelRoute{Endpoint: endpoint, CredentialEnv: env, CredentialFile: file}, nil
 	}
-	// Preserve advanced prompts without retaining collapsed model identities.
+	premiumBase, err := baseRaw(premium.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	standardBase, err := baseRaw(standard.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	economyBase, err := baseRaw(economy.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	// Preserve advanced prompts and explicit endpoint/binding exceptions while
+	// same-router model identities still collapse to their assigned tier.
+	evidenceOV := &RouteOverride{}
 	if legacy.Evidence.Prompt != "" {
-		tc.Evidence = &RouteOverride{Prompt: stringPointer(legacy.Evidence.Prompt)}
+		evidenceOV.Prompt = stringPointer(legacy.Evidence.Prompt)
 	}
+	if err := preserveEndpointRef(evidenceOV, legacy.Evidence, premiumBase, c); err != nil {
+		return nil, err
+	}
+	if !overrideEmpty(evidenceOV) {
+		tc.Evidence = evidenceOV
+	}
+	writerOV := &RouteOverride{}
 	if legacy.Writer.Prompt != "" {
-		tc.Writer = &RouteOverride{Prompt: stringPointer(legacy.Writer.Prompt)}
+		writerOV.Prompt = stringPointer(legacy.Writer.Prompt)
+	}
+	if err := preserveEndpointRef(writerOV, legacy.Writer, standardBase, c); err != nil {
+		return nil, err
+	}
+	if !overrideEmpty(writerOV) {
+		tc.Writer = writerOV
 	}
 	reviewerOV := &RouteOverride{}
 	if legacy.Reviewer.Prompt != "" {
@@ -593,7 +779,10 @@ func deriveTierConfig(legacy *Models) *TierConfig {
 	if legacy.Reviewer.ContextTokens != premium.ContextTokens {
 		reviewerOV.ContextTokens = intPointer(legacy.Reviewer.ContextTokens)
 	}
-	if reviewerOV.Prompt != nil || reviewerOV.MaxTokens != nil || reviewerOV.ContextTokens != nil {
+	if err := preserveEndpointRef(reviewerOV, legacy.Reviewer, premiumBase, c); err != nil {
+		return nil, err
+	}
+	if !overrideEmpty(reviewerOV) {
 		tc.Reviewer = reviewerOV
 	}
 	if legacy.Verifier != nil {
@@ -607,6 +796,9 @@ func deriveTierConfig(legacy *Models) *TierConfig {
 		if legacy.Verifier.ContextTokens != standard.ContextTokens {
 			ov.ContextTokens = intPointer(legacy.Verifier.ContextTokens)
 		}
+		if err := preserveEndpointRef(ov, *legacy.Verifier, standardBase, c); err != nil {
+			return nil, err
+		}
 		tc.Verifier = ov
 	}
 	if legacy.Correction != nil {
@@ -614,17 +806,28 @@ func deriveTierConfig(legacy *Models) *TierConfig {
 		if legacy.Correction.Prompt != "" {
 			ov.Prompt = stringPointer(legacy.Correction.Prompt)
 		}
+		if err := preserveEndpointRef(ov, *legacy.Correction, economyBase, c); err != nil {
+			return nil, err
+		}
 		tc.Correction = ov
 	}
-	baseWriter := ModelRoute{Endpoint: tc.Connection, Model: standard.Model, CredentialEnv: legacy.Writer.CredentialEnv,
-		CredentialFile: legacy.Writer.CredentialFile, MaxTokens: legacy.Writer.MaxTokens,
-		ContextTokens: legacy.Writer.ContextTokens, ReasoningEffort: standard.ReasoningEffort, Prompt: legacy.Writer.Prompt}
-	baseReviewer := ModelRoute{Endpoint: tc.Connection, Model: premium.Model, CredentialEnv: legacy.Reviewer.CredentialEnv,
-		CredentialFile: legacy.Reviewer.CredentialFile, MaxTokens: legacy.Reviewer.MaxTokens,
-		ContextTokens: legacy.Reviewer.ContextTokens, ReasoningEffort: premium.ReasoningEffort, Prompt: legacy.Reviewer.Prompt}
-	docOverride := func(old *ModelRoute, base ModelRoute) *RouteOverride {
+	fullStandard := ModelRoute{Endpoint: standard.Endpoint, Model: standard.Model,
+		CredentialEnv: standardBase.CredentialEnv, CredentialFile: standardBase.CredentialFile,
+		MaxTokens: legacy.Writer.MaxTokens, ContextTokens: legacy.Writer.ContextTokens, ReasoningEffort: standard.ReasoningEffort}
+	baseWriter, err := applyRouteOverride(fullStandard, tc.Writer, c, true)
+	if err != nil {
+		return nil, err
+	}
+	fullPremium := ModelRoute{Endpoint: premium.Endpoint, Model: premium.Model,
+		CredentialEnv: premiumBase.CredentialEnv, CredentialFile: premiumBase.CredentialFile,
+		MaxTokens: legacy.Evidence.MaxTokens, ContextTokens: legacy.Evidence.ContextTokens, ReasoningEffort: premium.ReasoningEffort}
+	baseReviewer, err := applyRouteOverride(fullPremium, tc.Reviewer, c, true)
+	if err != nil {
+		return nil, err
+	}
+	docOverride := func(old *ModelRoute, base ModelRoute) (*RouteOverride, error) {
 		if old == nil {
-			return nil
+			return nil, nil
 		}
 		ov := &RouteOverride{}
 		if old.Prompt != base.Prompt {
@@ -636,10 +839,13 @@ func deriveTierConfig(legacy *Models) *TierConfig {
 		if old.ContextTokens != base.ContextTokens {
 			ov.ContextTokens = intPointer(old.ContextTokens)
 		}
-		if ov.Prompt == nil && ov.MaxTokens == nil && ov.ContextTokens == nil {
-			return nil
+		if err := preserveEndpointRef(ov, *old, base, c); err != nil {
+			return nil, err
 		}
-		return ov
+		if overrideEmpty(ov) {
+			return nil, nil
+		}
+		return ov, nil
 	}
 	keys := make([]string, 0, len(legacy.Documents))
 	for kind := range legacy.Documents {
@@ -652,8 +858,12 @@ func deriveTierConfig(legacy *Models) *TierConfig {
 		if old.MaxRewrites != nil {
 			td.MaxRewrites = intPointer(*old.MaxRewrites)
 		}
-		td.Writer = docOverride(old.Writer, baseWriter)
-		td.Reviewer = docOverride(old.Reviewer, baseReviewer)
+		if td.Writer, err = docOverride(old.Writer, baseWriter); err != nil {
+			return nil, err
+		}
+		if td.Reviewer, err = docOverride(old.Reviewer, baseReviewer); err != nil {
+			return nil, err
+		}
 		oldDocWriter, _ := legacy.documentRoutes(kind)
 		for _, step := range old.WriterEscalation {
 			r := step.Route
@@ -668,7 +878,20 @@ func deriveTierConfig(legacy *Models) *TierConfig {
 			tc.Documents[kind] = td
 		}
 	}
-	return tc
+	used := tierConfigEndpoints(tc)
+	for _, endpoint := range legacy.NineRouterBypassEndpoints {
+		if used[endpoint] {
+			tc.NineRouterBypassEndpoints = append(tc.NineRouterBypassEndpoints, endpoint)
+		}
+	}
+	next, _, err := resolveTierConfig(tc, c, true)
+	if err != nil {
+		return nil, err
+	}
+	if !verifyDerivedEndpoints(legacy, next) {
+		return nil, errors.New("Conversion could not preserve distinct endpoints or credential references safely; keep the file unchanged or edit it manually.")
+	}
+	return tc, nil
 }
 
 func pureEffortEscalation(base, escalation ModelRoute) bool {
@@ -681,20 +904,83 @@ func pureEffortEscalation(base, escalation ModelRoute) bool {
 		base.ContextTokens == escalation.ContextTokens
 }
 
+func commonConnection(connections []string) string {
+	if len(connections) == 0 {
+		return ""
+	}
+	for _, connection := range connections[1:] {
+		if connection != connections[0] {
+			return ""
+		}
+	}
+	return connections[0]
+}
+
+func tierConfigEndpoints(tc *TierConfig) map[string]bool {
+	used := map[string]bool{}
+	for _, name := range tierNames {
+		if t, ok := tc.Tiers[name]; ok {
+			if endpoint := tierConnection(tc, t); endpoint != "" {
+				used[endpoint] = true
+			}
+		}
+	}
+	add := func(ov *RouteOverride) {
+		if ov != nil && ov.Endpoint != nil && *ov.Endpoint != "" {
+			used[*ov.Endpoint] = true
+		}
+	}
+	add(tc.Evidence)
+	add(tc.Writer)
+	add(tc.Reviewer)
+	add(tc.Verifier)
+	add(tc.Correction)
+	for _, td := range tc.Documents {
+		add(td.Writer)
+		add(td.Reviewer)
+		for _, step := range td.WriterEscalation {
+			r := step.Route
+			add(&r)
+		}
+	}
+	return used
+}
+
 func applyTierSelection(tc *TierConfig, sel tierSelection) error {
-	if strings.TrimSpace(sel.Connection) == "" || len(sel.Tiers) != len(tierNames) {
+	if len(sel.Tiers) != len(tierNames) {
 		return errors.New("invalid model configuration selection")
 	}
+	connections := make([]string, 0, len(tierNames))
 	for _, name := range tierNames {
 		t, ok := sel.Tiers[name]
 		if !ok {
 			return errors.New("invalid model configuration selection")
 		}
+		connection := t.Connection
+		if strings.TrimSpace(connection) == "" {
+			connection = sel.Connection
+		}
+		if strings.TrimSpace(connection) == "" {
+			return errors.New("invalid model configuration selection")
+		}
+		if connection != strings.TrimSpace(connection) {
+			return errors.New("invalid model configuration selection")
+		}
 		cur := tc.Tiers[name]
+		cur.Connection = connection
 		cur.Model, cur.ReasoningEffort = t.Model, t.ReasoningEffort
 		tc.Tiers[name] = cur
+		connections = append(connections, connection)
 	}
-	tc.Connection = sel.Connection
+	tc.Connection = commonConnection(connections)
+	used := tierConfigEndpoints(tc)
+	var retained []string
+	for _, endpoint := range tc.NineRouterBypassEndpoints {
+		if used[endpoint] {
+			retained = append(retained, endpoint)
+		}
+	}
+	tc.NineRouterBypassEndpoints = retained
 	return nil
 }
 
@@ -709,6 +995,23 @@ func compareRoute(prefix string, old, new ModelRoute, changes *[]modelChange) {
 	diff("connection", old.Endpoint, new.Endpoint)
 	diff("max_tokens", strconv.Itoa(old.MaxTokens), strconv.Itoa(new.MaxTokens))
 	diff("context_tokens", strconv.Itoa(old.ContextTokens), strconv.Itoa(new.ContextTokens))
+}
+
+func compareTierSelection(old, new tierSelection) []modelChange {
+	changes := []modelChange{}
+	for _, name := range tierNames {
+		a, b := old.Tiers[name], new.Tiers[name]
+		scope := "tiers." + name
+		diff := func(field, from, to string) {
+			if from != to {
+				changes = append(changes, modelChange{Scope: scope, Field: field, From: from, To: to, Action: "changed"})
+			}
+		}
+		diff("connection", a.Connection, b.Connection)
+		diff("model", a.Model, b.Model)
+		diff("reasoning_effort", a.ReasoningEffort, b.ReasoningEffort)
+	}
+	return changes
 }
 
 func compareModels(old, new *Models) []modelChange {
@@ -811,7 +1114,12 @@ func prepareTierUpdate(raw []byte, doc *modelDocument, sel tierSelection, c Conf
 			preview.Reason = reason
 			return preview, nil, nil, nil
 		}
-		tc := deriveTierConfig(doc.Models)
+		tc, err := deriveTierConfig(doc.Models, c)
+		if err != nil {
+			preview.Reason = err.Error()
+			return preview, nil, nil, nil
+		}
+		before := selectionFromTier(tc)
 		if err := applyTierSelection(tc, sel); err != nil {
 			return nil, nil, nil, err
 		}
@@ -824,6 +1132,7 @@ func prepareTierUpdate(raw []byte, doc *modelDocument, sel tierSelection, c Conf
 			return nil, nil, nil, err
 		}
 		preview.Convertible = true
+		preview.Changes = append(preview.Changes, compareTierSelection(before, selectionFromTier(tc))...)
 		preview.Changes = append(preview.Changes, compareModels(doc.Models, next.Models)...)
 		preview.Changes = append(preview.Changes, conversionRetainedChanges(doc.Models)...)
 		preview.Overrides = next.Overrides
@@ -833,6 +1142,7 @@ func prepareTierUpdate(raw []byte, doc *modelDocument, sel tierSelection, c Conf
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	before := selectionFromTier(tc)
 	if err := applyTierSelection(tc, sel); err != nil {
 		return nil, nil, nil, err
 	}
@@ -844,15 +1154,31 @@ func prepareTierUpdate(raw []byte, doc *modelDocument, sel tierSelection, c Conf
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return &migrationPreview{Required: false, Convertible: true, Changes: compareModels(doc.Models, next.Models), Overrides: next.Overrides}, tc, next, nil
+	changes := append(compareTierSelection(before, selectionFromTier(tc)), compareModels(doc.Models, next.Models)...)
+	return &migrationPreview{Required: false, Convertible: true, Changes: changes, Overrides: next.Overrides}, tc, next, nil
 }
 
 func derivedTierSelection(legacy *Models) tierSelection {
-	tc := deriveTierConfig(legacy)
-	sel := tierSelection{Connection: tc.Connection, Tiers: map[string]tierSetting{}}
-	for _, name := range tierNames {
-		t := tc.Tiers[name]
-		sel.Tiers[name] = tierSetting{Model: t.Model, ReasoningEffort: t.ReasoningEffort}
+	premium := legacy.Evidence
+	standard := legacy.Writer
+	economy := legacy.Writer
+	if legacy.Correction != nil {
+		economy = *legacy.Correction
 	}
+	sel := tierSelection{Tiers: map[string]tierSetting{}}
+	urls := []string{premium.Endpoint, standard.Endpoint, economy.Endpoint}
+	for i, name := range tierNames {
+		var route ModelRoute
+		switch name {
+		case "premium":
+			route = premium
+		case "standard":
+			route = standard
+		default:
+			route = economy
+		}
+		sel.Tiers[name] = tierSetting{Connection: urls[i], Model: route.Model, ReasoningEffort: route.ReasoningEffort}
+	}
+	sel.Connection = commonConnection(urls)
 	return sel
 }

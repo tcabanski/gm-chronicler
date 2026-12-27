@@ -447,11 +447,13 @@ func (a *App) currentModels() ([]byte, string, error) {
 	rev := hash(b)
 	tier, _ := hasTierConfig(b)
 	var bindings []modelBinding
+	var tierDoc *modelDocument
 	if tier {
 		doc, err := decodeModelTextForConfig(b, a.cfg)
 		if err != nil {
 			return nil, "", err
 		}
+		tierDoc = doc
 		bindings = modelBindings(doc)
 	}
 	tx, e := a.db.Begin()
@@ -492,12 +494,9 @@ func (a *App) currentModels() ([]byte, string, error) {
 		if e != nil {
 			return nil, "", e
 		}
-		matched := len(actual) == len(bindings)
-		for _, binding := range bindings {
-			if !actual[binding] {
-				matched = false
-				break
-			}
+		matched := bindingsMatch(actual, bindings)
+		if !matched && !tierHasExplicitConnections(tierDoc.Tier) {
+			matched = bindingsMatch(actual, routeOnlyModelBindings(tierDoc))
 		}
 		if !matched {
 			return nil, "", errors.New("Model revision credential bindings differ from installed selection")

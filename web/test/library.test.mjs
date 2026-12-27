@@ -24,7 +24,7 @@ test('GM library and research: safe writes, recovery, responsive keyboard flow',
   const run = {id:'fixture',campaign:'Fixture North',slot:'Friday',date:'2026-12-18',number:2,status:'held',reason:'',version:1,source:{recording:'fixture.zip',voices:[],tracks:[]},mapping:{},documents:[],receipts:[],modelRevision:'fixture',approved:false,private:true}
   const snapshot = {runs:[run],events:[],sequence:1,nextScan:'',csrf:'fixture-token',modelsRevision:'fixture',testMode:true}
   const connection = 'https://example.invalid/v1/chat/completions'
-  let models = {revision:'fixture',format:'tiers',connection,connections:[connection],tiers:{premium:{model:'fixture',reasoningEffort:'high'},standard:{model:'standard-fixture',reasoningEffort:'high'},economy:{model:'economy-fixture',reasoningEffort:'high'}}}
+  let models = {revision:'fixture',format:'tiers',connection,connections:[connection],tiers:{premium:{connection,model:'fixture',reasoningEffort:'high'},standard:{connection,model:'standard-fixture',reasoningEffort:'high'},economy:{connection,model:'economy-fixture',reasoningEffort:'high'}}}
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=','base64')
   const writes = [], reads = [], streams = new Set()
   let releaseUpload
@@ -64,7 +64,7 @@ test('GM library and research: safe writes, recovery, responsive keyboard flow',
       writes.push({method:req.method,path:u.pathname,body})
       if(failWrite){failWrite=false;await pendingUpload;return send({error:'Fixture upload failed; try again'},503)}
       if(u.pathname==='/api/models/preview') {const update=JSON.parse(raw);return send({revision:models.revision,required:false,convertible:true,changes:[{scope:'role.premium',field:'model',from:models.tiers.premium.model,to:update.tiers.premium.model,action:'changed'}],overrides:[]})}
-      if(u.pathname==='/api/models') {assert.equal(body.revision,models.revision);assert.equal(body.confirm,true);models={...models,revision:'fixture-2',connection:body.connection,tiers:body.tiers};snapshot.modelsRevision=models.revision;return send({revision:models.revision,converted:false,changes:[],overrides:[]})}
+      if(u.pathname==='/api/models') {assert.equal(body.revision,models.revision);assert.equal(body.confirm,true);assert.equal(body.connection,undefined);const urls=['premium','standard','economy'].map(name=>body.tiers[name].connection);models={...models,revision:'fixture-2',connection:urls.every(url=>url===urls[0])?urls[0]:undefined,tiers:body.tiers};snapshot.modelsRevision=models.revision;return send({revision:models.revision,converted:false,changes:[],overrides:[]})}
       assert.equal(body.campaign,campaign.id)
       const played=role=>['history','transcript'].includes(role)
       if(req.method==='PUT') {
@@ -263,7 +263,9 @@ test('GM library and research: safe writes, recovery, responsive keyboard flow',
     stale=true;for(const stream of streams)stream.write('data: {}\n\n');await page.getByText('Updates interrupted',{exact:true}).waitFor();assert.equal(await upload.isDisabled(),true)
     stale=false;for(const stream of streams)stream.write('data: {}\n\n');await page.getByText('Live updates',{exact:true}).waitFor()
     await nav.getByRole('button',{name:'Models',exact:true}).click();await page.getByRole('heading',{name:'Model settings',exact:true}).waitFor()
-    const connectionSelect=page.getByLabel('Approved connection'), model=page.getByLabel('Premium model')
+    const connectionSelect=page.getByRole('combobox',{name:'Premium connection',exact:true}), model=page.getByLabel('Premium model')
+    assert.equal(await page.getByRole('combobox',{name:'Approved connection',exact:true}).count(),0)
+    assert.deepEqual(await Promise.all(['Premium','Standard','Economy'].map(name=>page.getByRole('combobox',{name:`${name} connection`,exact:true}).inputValue())),[connection,connection,connection])
     await model.fill('')
     await page.getByText('Premium model is required.',{exact:true}).waitFor()
     assert.equal(await model.getAttribute('aria-invalid'),'true')
