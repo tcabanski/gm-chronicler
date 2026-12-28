@@ -227,7 +227,7 @@ func defaultTierTokens(t TierSettings) (int, error) {
 	if maxTokens == 0 {
 		maxTokens = 16000
 	}
-	if maxTokens < 1 || maxTokens > 128000 || contextTokens < 0 || (contextTokens != 0 && contextTokens <= maxTokens+1024) {
+	if maxTokens < 1 || maxTokens > 128000 || contextTokens < 0 || (contextTokens != 0 && contextTokens <= maxTokens) {
 		return 0, errors.New("invalid model route, credential reference endpoint not allowlisted")
 	}
 	return maxTokens, nil
@@ -434,6 +434,18 @@ func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, []Model
 }
 
 func decodeModelDocument(data []byte, c Config, install bool) (*modelDocument, error) {
+	if err := validateModelTokenizers(c); err != nil {
+		return nil, err
+	}
+	doc, err := decodeModelDocumentBase(data, c, install)
+	if err != nil {
+		return nil, err
+	}
+	doc.Models.bindTokenizers(c.ModelTokenizers)
+	return doc, nil
+}
+
+func decodeModelDocumentBase(data []byte, c Config, install bool) (*modelDocument, error) {
 	role, err := hasRoleConfig(data)
 	if err != nil {
 		return nil, errors.New("invalid model configuration TOML")

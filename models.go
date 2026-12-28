@@ -257,6 +257,7 @@ type Models struct {
 	Writer                    ModelRoute                `toml:"writer"`
 	Reviewer                  ModelRoute                `toml:"reviewer"`
 	Documents                 map[string]DocumentModels `toml:"documents"`
+	tokenizers                map[string]ModelTokenizer // Installation-only route bindings; never persisted in model TOML.
 }
 
 func LoadModels(path string) (*Models, error) {
@@ -351,7 +352,7 @@ func (m *Models) Validate() error {
 	}
 	for _, r := range m.Routes() {
 		validRef := (r.CredentialEnv != "" && r.CredentialFile == "" && credentialName.MatchString(r.CredentialEnv)) || (r.CredentialEnv == "" && validSecretPath(r.CredentialFile))
-		if !allowed[r.Endpoint] || strings.TrimSpace(r.Model) == "" || r.Model != strings.TrimSpace(r.Model) || !validRef || r.MaxTokens < 1 || r.MaxTokens > 128000 || r.ContextTokens < 0 || (r.ContextTokens != 0 && r.ContextTokens <= r.MaxTokens+1024) {
+		if !allowed[r.Endpoint] || strings.TrimSpace(r.Model) == "" || r.Model != strings.TrimSpace(r.Model) || !validRef || r.MaxTokens < 1 || r.MaxTokens > 128000 || r.ContextTokens < 0 || (r.ContextTokens != 0 && r.ContextTokens <= r.MaxTokens) {
 			return errors.New("invalid model route, credential reference or endpoint not allowlisted")
 		}
 		switch r.ReasoningEffort {
@@ -588,10 +589,22 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 	if len(data) > 32*1024*1024 || ((m.Verifier != nil || m.WholeInputBytes != 0 || route.ContextTokens != 0) && !m.fits(budgetRoute, version, system, len(data))) {
 		return "", receipt, errors.New("model request exceeds input size limit")
 	}
+	messages := []outboundMessage{{Role: "system", Content: version + "\n" + system}, {Role: "user", Content: string(data)}}
+	if route.ContextTokens > 0 {
+		if _, installed := m.tokenizerFor(route); installed {
+			tokens, err := m.countRouteTokens(ctx, route, messages)
+			if err != nil {
+				return "", receipt, err
+			}
+			if tokens+route.MaxTokens > route.ContextTokens {
+				return "", receipt, errContextTokens
+			}
+		}
+	}
 	streaming := slices.Contains(m.StreamingModels, route.Model)
 	payload := map[string]any{
 		"model": route.Model, "max_tokens": route.MaxTokens, "stream": false,
-		"messages": []map[string]string{{"role": "system", "content": version + "\n" + system}, {"role": "user", "content": string(data)}},
+		"messages": messages,
 	}
 	if streaming {
 		payload["stream"] = true

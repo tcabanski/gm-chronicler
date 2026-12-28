@@ -101,7 +101,7 @@ func resolveRoleBinding(rb RoleBinding, c Config, install bool) (ModelRoute, err
 	if maxTokens == 0 {
 		maxTokens = 16000
 	}
-	if maxTokens < 1 || maxTokens > 128000 || contextTokens < 0 || (contextTokens != 0 && contextTokens <= maxTokens+1024) {
+	if maxTokens < 1 || maxTokens > 128000 || contextTokens < 0 || (contextTokens != 0 && contextTokens <= maxTokens) {
 		return ModelRoute{}, errors.New("invalid model route, credential reference or endpoint not allowlisted")
 	}
 	var env, file string

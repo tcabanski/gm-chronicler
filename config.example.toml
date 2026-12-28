@@ -50,3 +50,10 @@ foundry_timezone = ""
 model_endpoints = ["https://example.invalid/v1/chat/completions"]
 [model_credentials]
 "/run/secrets/model_api_key" = "https://example.invalid/v1/chat/completions"
+# Optional installation-only llama.cpp tokenizer bindings. Key by exact
+# requested model ID; connection must exactly match an allowed model_endpoints
+# chat-completions URL; base_url must be HTTPS or loopback HTTP without
+# userinfo, query or fragment. Never add this table to models.toml.
+# [model_tokenizers."writing-model-placeholder"]
+# connection = "https://example.invalid/v1/chat/completions"
+# base_url = "http://127.0.0.1:8080"

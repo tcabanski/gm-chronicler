@@ -214,8 +214,12 @@ func TestWholeAnalysisOverlapAndBudget(t *testing.T) {
 	}
 	m.Evidence.ContextTokens = 10000
 	m.Evidence.MaxTokens = 5000
-	if m.fits(m.Evidence, "version", "prompt", 4000) {
-		t.Fatal("output reserve ignored")
+	if !m.fits(m.Evidence, "version", "prompt", 4000) {
+		t.Fatal("route context tokens mixed into byte budget")
+	}
+	m.WholeInputBytes = 5000
+	if m.fits(m.Evidence, "version", "prompt", 5000) {
+		t.Fatal("byte budget not enforced")
 	}
 }
 

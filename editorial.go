@@ -984,6 +984,10 @@ func editorialFailure(role string, u UsageReceipt, err error) error {
 		category = "unsafe output"
 	case s == "model request exceeds input size limit":
 		category = "input size limit"
+	case errors.Is(err, errContextTokens):
+		category = "route context token capacity exceeded"
+	case errors.Is(err, errModelTokenizer):
+		category = "model tokenizer unavailable or invalid; check [model_tokenizers] configuration"
 	case s == "missing document title", s == "missing document evidence", s == "document requires an accepted full backbone", s == "unknown document kind", s == "empty document", s == "invalid writer rewrite number":
 		category = "invalid document input"
 	}

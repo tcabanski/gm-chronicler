@@ -80,8 +80,8 @@ func TestSelectorSceneContextUsesRemainingBudget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Set the route context to the actual JSON size plus existing framing and retry headroom.
-			m.Evidence.ContextTokens = len(encoded) + len(researchSelectionVersion) + len(researchSelectionPrompt) + len(m.Evidence.Prompt) + 256 + 512 + m.Evidence.MaxTokens + 1024
+			// Set the byte budget to the actual JSON size plus existing framing and retry headroom.
+			m.WholeInputBytes = len(encoded) + len(researchSelectionVersion) + len(researchSelectionPrompt) + len(m.Evidence.Prompt) + 256 + 512
 			data, err := runData(r)
 			if err != nil {
 				t.Fatal(err)

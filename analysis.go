@@ -67,12 +67,9 @@ func compactEvidence(evidence []Evidence) []Evidence {
 func (m *Models) fits(route ModelRoute, version, system string, inputBytes int) bool {
 	budget := m.WholeInputBytes
 	if budget == 0 {
-		budget = 128000 - route.MaxTokens - 1024
-	}
-	// A byte per token is conservative even for non-English dialogue. Explicit
-	// context windows reserve the route's full requested output plus framing.
-	if route.ContextTokens > 0 {
-		budget = min(budget, route.ContextTokens-route.MaxTokens-1024)
+		// Implicit byte ceiling for contexts/whole-session mode. Route
+		// context_tokens and max_tokens are real tokens, never byte budgets.
+		budget = 128000
 	}
 	return inputBytes+len(version)+len(system)+len(route.Prompt)+256 <= budget
 }

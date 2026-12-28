@@ -35,34 +35,35 @@ import (
 var assets embed.FS
 
 type Config struct {
-	Listen                  string            `toml:"listen"`
-	State                   string            `toml:"state"`
-	Vault                   string            `toml:"vault"`
-	Models                  string            `toml:"models"`
-	AppOrigin               string            `toml:"app_origin"`
-	DiscordClientID         string            `toml:"discord_client_id"`
-	DiscordClientSecretFile string            `toml:"discord_client_secret_file"`
-	AdminsFile              string            `toml:"admins_file"`
-	Timezone                string            `toml:"timezone"`
-	Nightly                 string            `toml:"nightly"`
-	Automation              bool              `toml:"automation"`
-	AutoPublish             bool              `toml:"auto_publish"`
-	AutoCampaigns           []string          `toml:"auto_campaigns"`
-	FirstManagedDate        string            `toml:"first_managed_date"`
-	TestMode                bool              `toml:"test_mode"`
-	SchedulerURL            string            `toml:"scheduler_url"`
-	SchedulerTokenFile      string            `toml:"scheduler_token_file"`
-	DiscordTokenFile        string            `toml:"discord_token_file"`
-	DriveFolder             string            `toml:"drive_folder"`
-	DriveClientFile         string            `toml:"drive_client_file"`
-	DriveTokenFile          string            `toml:"drive_token_file"`
-	LocalInbox              string            `toml:"local_inbox"`
-	LocalCampaigns          []string          `toml:"local_campaigns"`
-	TrashAfterDelivery      bool              `toml:"trash_after_delivery"`
-	FoundryURL              string            `toml:"foundry_url"`
-	FoundryTimezone         string            `toml:"foundry_timezone"`
-	ModelEndpoints          []string          `toml:"model_endpoints"`
-	ModelCredentials        map[string]string `toml:"model_credentials"`
+	Listen                  string                    `toml:"listen"`
+	State                   string                    `toml:"state"`
+	Vault                   string                    `toml:"vault"`
+	Models                  string                    `toml:"models"`
+	AppOrigin               string                    `toml:"app_origin"`
+	DiscordClientID         string                    `toml:"discord_client_id"`
+	DiscordClientSecretFile string                    `toml:"discord_client_secret_file"`
+	AdminsFile              string                    `toml:"admins_file"`
+	Timezone                string                    `toml:"timezone"`
+	Nightly                 string                    `toml:"nightly"`
+	Automation              bool                      `toml:"automation"`
+	AutoPublish             bool                      `toml:"auto_publish"`
+	AutoCampaigns           []string                  `toml:"auto_campaigns"`
+	FirstManagedDate        string                    `toml:"first_managed_date"`
+	TestMode                bool                      `toml:"test_mode"`
+	SchedulerURL            string                    `toml:"scheduler_url"`
+	SchedulerTokenFile      string                    `toml:"scheduler_token_file"`
+	DiscordTokenFile        string                    `toml:"discord_token_file"`
+	DriveFolder             string                    `toml:"drive_folder"`
+	DriveClientFile         string                    `toml:"drive_client_file"`
+	DriveTokenFile          string                    `toml:"drive_token_file"`
+	LocalInbox              string                    `toml:"local_inbox"`
+	LocalCampaigns          []string                  `toml:"local_campaigns"`
+	TrashAfterDelivery      bool                      `toml:"trash_after_delivery"`
+	FoundryURL              string                    `toml:"foundry_url"`
+	FoundryTimezone         string                    `toml:"foundry_timezone"`
+	ModelEndpoints          []string                  `toml:"model_endpoints"`
+	ModelCredentials        map[string]string         `toml:"model_credentials"`
+	ModelTokenizers         map[string]ModelTokenizer `toml:"model_tokenizers"`
 }
 
 type SourceView struct {
@@ -333,6 +334,9 @@ func openApp(c Config) (*App, error) {
 		return nil, errors.New("invalid nightly time")
 	}
 	if e = validateLocalConfig(c); e != nil {
+		return nil, e
+	}
+	if e = validateModelTokenizers(c); e != nil {
 		return nil, e
 	}
 	if c.Automation {
