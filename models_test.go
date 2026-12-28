@@ -47,9 +47,14 @@ func testModelWorkflow(t *testing.T, bypass bool) {
 			Max      int                 `json:"max_tokens"`
 			Effort   string              `json:"reasoning_effort"`
 			Messages []map[string]string `json:"messages"`
+			Stream   *bool               `json:"stream"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Max != 1200 || len(req.Messages) != 2 {
 			t.Error("bad payload", err)
+			return
+		}
+		if req.Stream == nil || *req.Stream {
+			t.Error("stream must be explicitly false")
 			return
 		}
 		calls = append(calls, req.Model)

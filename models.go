@@ -579,7 +579,7 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 		return "", receipt, errors.New("model request exceeds input size limit")
 	}
 	payload := map[string]any{
-		"model": route.Model, "max_tokens": route.MaxTokens,
+		"model": route.Model, "max_tokens": route.MaxTokens, "stream": false,
 		"messages": []map[string]string{{"role": "system", "content": version + "\n" + system}, {"role": "user", "content": string(data)}},
 	}
 	if route.ReasoningEffort != "" {
