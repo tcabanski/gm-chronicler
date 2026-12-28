@@ -171,7 +171,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 					modelResponse(w, encode(evidence))
 				case strings.HasPrefix(prompt, compressorVersion+"\n"):
 					calls = append(calls, "compress")
-					if json.Unmarshal([]byte(data), &in) != nil || in.Previous != reviewed || len(in.SourceCues) != 0 || len(in.Dialogue) != 0 || len(in.Evidence) != 1 || in.Feedback != nil || strings.Contains(data, "scene_plan") || !strings.Contains(prompt, "900–1100 body words") || payload.Model != "full-writer" || payload.Format["type"] != "json_object" {
+					if json.Unmarshal([]byte(data), &in) != nil || in.Previous != reviewed || len(in.SourceCues) != 0 || len(in.Dialogue) != 0 || len(in.Evidence) != 1 || in.Feedback != nil || strings.Contains(data, "scene_plan") || !strings.Contains(prompt, "900–1100 body words") || !strings.Contains(prompt, recapNarrationPrompt) || strings.Contains(prompt, recapReviewPrompt) || payload.Model != "full-writer" || payload.Format["type"] != "json_object" {
 						t.Error("compressor did not receive final reviewed copy and legacy ledger on pinned full writer")
 					}
 					stored, err := a.load(r.ID)
@@ -192,7 +192,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 					case wrongSpeaker:
 						want = strings.Replace(compressed, "Vedo offered", "Nara offered", 1)
 					}
-					if json.Unmarshal([]byte(data), &v) != nil || v.Original != reviewed || v.Compressed != want || v.Input.Previous != "" || v.Input.Feedback != nil || len(v.Input.SourceCues) != 6 || v.Input.SourceCues[5].Text != beats[5] || len(v.Input.Evidence) != 1 || len(v.Input.Evidence[0].Facts) != 6 || payload.Model != "full-reviewer" || payload.Format["type"] != "json_object" || strings.Contains(prompt, reviewPrompt) || strings.Contains(prompt, fullReviewDetailPrompt) || !strings.Contains(prompt, fullComparisonPrompt) {
+					if json.Unmarshal([]byte(data), &v) != nil || v.Original != reviewed || v.Compressed != want || v.Input.Previous != "" || v.Input.Feedback != nil || len(v.Input.SourceCues) != 6 || v.Input.SourceCues[5].Text != beats[5] || len(v.Input.Evidence) != 1 || len(v.Input.Evidence[0].Facts) != 6 || payload.Model != "full-reviewer" || payload.Format["type"] != "json_object" || strings.Contains(prompt, reviewPrompt) || strings.Contains(prompt, fullReviewDetailPrompt) || !strings.Contains(prompt, fullComparisonPrompt) || !strings.Contains(prompt, recapNarrationPrompt) || !strings.Contains(prompt, "Reject NEW meaningful attribution damage or introduced narrator address") || strings.Contains(prompt, recapReviewPrompt) {
 						t.Error("comparison missing both complete copies, isolated evidence, or comparison-only rubric")
 					}
 					stored, err := a.load(r.ID)

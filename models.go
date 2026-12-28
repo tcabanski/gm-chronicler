@@ -1236,6 +1236,9 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 		version += "-prose-v1"
 	}
 	prompt += "\n" + formatPrompt(kind, input.ChronicleMode)
+	if usesRecapNarration(kind) {
+		prompt += "\n" + recapReviewPrompt
+	}
 	if input.Kind == "full" {
 		prompt += "\n" + fullReviewDetailPrompt
 		version += "-full-v3"

@@ -137,7 +137,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 				switch {
 				case strings.HasPrefix(prompt, limerickCandidateVersion+"\n"):
 					_, angle, ok := strings.Cut(prompt, "\nCreative angle: ")
-					if !ok || strings.Contains(strings.Join(angles, "\n"), angle) || !strings.Contains(prompt, limerickExamples) || !strings.Contains(prompt, "AABBA") || strings.Contains(prompt, shortMeasurePrompt("limerick", full, false)) {
+					if !ok || strings.Contains(strings.Join(angles, "\n"), angle) || !strings.Contains(prompt, limerickExamples) || !strings.Contains(prompt, "AABBA") || !strings.Contains(prompt, recapNarrationPrompt) || strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, shortMeasurePrompt("limerick", full, false)) {
 						t.Error("missing distinct angle or verse craft guidance")
 					}
 					angles = append(angles, angle)
@@ -167,7 +167,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						Full       string
 						Candidates []limerickCandidate
 					}
-					if call.Model != "verse-reviewer" || call.Format["type"] != "json_object" || strictJSON(body, &in) != nil || in.Full != full || len(in.Candidates) != 2 || in.Candidates[0] != (limerickCandidate{2, winner}) || in.Candidates[1] != (limerickCandidate{3, loser}) {
+					if call.Model != "verse-reviewer" || call.Format["type"] != "json_object" || !strings.Contains(prompt, recapNarrationPrompt) || !strings.Contains(prompt, "Prefer compliant POV when otherwise comparable") || strings.Contains(prompt, recapReviewPrompt) || strictJSON(body, &in) != nil || in.Full != full || len(in.Candidates) != 2 || in.Candidates[0] != (limerickCandidate{2, winner}) || in.Candidates[1] != (limerickCandidate{3, loser}) {
 						t.Error("selector inputs missing eligible original slots or full recap")
 					}
 					modelResponse(w, tc.decision)
@@ -182,7 +182,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						Proposed string `json:"proposed_correction"`
 						Issues   []ReviewFinding
 					}
-					if call.Model != "verse-reviewer" || call.Format["type"] != "json_object" || json.Unmarshal([]byte(body), &in) != nil || in.Original != winner || in.Proposed != fixed || in.Input.Backbone != full || in.Input.Previous != "" || in.Input.Feedback != nil || len(in.Input.Evidence) == 0 || len(in.Input.Dialogue)+len(in.Input.SourceCues) != 2 || len(in.Issues) != 1 || !strings.Contains(body, "We’re taking the blue lantern.") || !strings.Contains(prompt, "degradation of humor, rhyme, rhythm or voice") {
+					if call.Model != "verse-reviewer" || call.Format["type"] != "json_object" || !strings.Contains(prompt, recapNarrationPrompt) || !strings.Contains(prompt, "Reject NEW meaningful attribution damage or introduced narrator address") || strings.Contains(prompt, recapReviewPrompt) || json.Unmarshal([]byte(body), &in) != nil || in.Original != winner || in.Proposed != fixed || in.Input.Backbone != full || in.Input.Previous != "" || in.Input.Feedback != nil || len(in.Input.Evidence) == 0 || len(in.Input.Dialogue)+len(in.Input.SourceCues) != 2 || len(in.Issues) != 1 || !strings.Contains(body, "We’re taking the blue lantern.") || !strings.Contains(prompt, "degradation of humor, rhyme, rhythm or voice") {
 						t.Error("comparison lacked intact poems, full review context, pinned route or explicit craft check")
 					}
 					stored, err := a.load(r.ID)
@@ -208,7 +208,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 					if manual && adopted {
 						want = fixed
 					}
-					if json.Unmarshal([]byte(body), &in) != nil || in.Candidate != want || in.Input.Previous != "" || in.Input.Feedback != nil || in.Input.Backbone != full || !strings.Contains(prompt, limerickReviewPrompt) || strings.Contains(prompt, reviewPromptSeverity) || !strings.Contains(body, "We’re taking the blue lantern.") || tc.whole && len(in.Input.Dialogue) != 2 || !tc.whole && len(in.Input.SourceCues) != 2 {
+					if json.Unmarshal([]byte(body), &in) != nil || in.Candidate != want || in.Input.Previous != "" || in.Input.Feedback != nil || in.Input.Backbone != full || !strings.Contains(prompt, limerickReviewPrompt) || !strings.Contains(prompt, recapNarrationPrompt) || !strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, reviewPromptSeverity) || !strings.Contains(body, "We’re taking the blue lantern.") || tc.whole && len(in.Input.Dialogue) != 2 || !tc.whole && len(in.Input.SourceCues) != 2 {
 						t.Error("normal review did not isolate the winner with the lighter rubric and all dialogue")
 					}
 					if manual {
@@ -222,7 +222,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						t.Error("wrong pinned verse writer for correction attempt", fixes)
 					}
 					var in DocumentInput
-					if json.Unmarshal([]byte(body), &in) != nil || in.Previous != winner || in.Feedback == nil || len(in.Feedback.Findings) != 1 || strings.Contains(body, "Optional smoother rhyme") || !strings.Contains(prompt, limerickEditPrompt) || strings.Contains(prompt, editPrompt) || strings.Contains(prompt, shortVariantPrompt) {
+					if json.Unmarshal([]byte(body), &in) != nil || in.Previous != winner || in.Feedback == nil || len(in.Feedback.Findings) != 1 || strings.Contains(body, "Optional smoother rhyme") || !strings.Contains(prompt, limerickEditPrompt) || !strings.Contains(prompt, recapNarrationPrompt) || strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, editPrompt) || strings.Contains(prompt, shortVariantPrompt) {
 						t.Error("correction received advisory feedback or wrong patch contract")
 					}
 					stored, err := a.load(r.ID)

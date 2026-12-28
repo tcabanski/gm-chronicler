@@ -64,6 +64,7 @@ func TestFormatPromptRequests(t *testing.T) {
 				}
 				prose := short && tc.style != "limerick"
 				restrained := prose || tc.kind == "full"
+				recap := usesRecapNarration(tc.kind) || usesRecapNarration(tc.style)
 				for _, check := range []struct {
 					block string
 					want  bool
@@ -81,6 +82,8 @@ func TestFormatPromptRequests(t *testing.T) {
 					{narrativeEditPrompt, restrained && calls == 2},
 					{limerickExamples, tc.style == "limerick" && calls <= 2},
 					{limerickReviewPrompt, tc.style == "limerick" && calls > 2},
+					{recapNarrationPrompt, recap},
+					{recapReviewPrompt, recap && calls > 2},
 					{fullCompressionPrompt, false},
 					{fullComparisonPrompt, false},
 					{"150 for setup", false},
@@ -210,6 +213,92 @@ func TestFormatPromptRequests(t *testing.T) {
 				t.Fatalf("major voice finding altered: %+v", v.Findings[0])
 			}
 		})
+	}
+}
+
+func TestRecapNarrationPromptPolicy(t *testing.T) {
+	for _, phrase := range []string{
+		"third person",
+		"Name the specific character when supported",
+		"audience or group",
+		"never guess an actor",
+		"party or companions for shared decisions",
+		"second person only inside genuine character dialogue attributed to a speaker",
+		"not as narrator address",
+		"quoted dialogue attributed to a character",
+	} {
+		if !strings.Contains(recapNarrationPrompt, phrase) {
+			t.Errorf("narration policy lacks %q", phrase)
+		}
+	}
+	if strings.Contains(recapNarrationPrompt, "findings") || strings.Contains(recapNarrationPrompt, "Reviewers must") {
+		t.Error("common narration policy must not require findings")
+	}
+	for _, phrase := range []string{
+		"POV drift",
+		"misattributed",
+		"ambiguous actor attribution",
+		"findings",
+		"actual severity",
+		"do not inflate every style issue to major",
+	} {
+		if !strings.Contains(recapReviewPrompt, phrase) {
+			t.Errorf("reviewer-only narration instruction lacks %q", phrase)
+		}
+	}
+	for _, kind := range []string{"full", "snarky", "dramatic", "limerick"} {
+		if !usesRecapNarration(kind) {
+			t.Errorf("%s must use recap narration policy", kind)
+		}
+		if !strings.Contains(formatPrompt(kind, ""), recapNarrationPrompt) {
+			t.Errorf("%s format policy lacks recap narration rule", kind)
+		}
+		if strings.Contains(formatPrompt(kind, ""), recapReviewPrompt) {
+			t.Errorf("%s format policy must not include reviewer-only findings instruction", kind)
+		}
+	}
+	for _, tc := range []struct{ kind, mode string }{
+		{"cumulative", ""},
+		{"cumulative", "initial"},
+		{"cumulative", "continuation"},
+		{"cumulative", "bootstrap"},
+		{"campaign so far", "continuation"},
+		{"teaser", ""},
+		{"variant", ""},
+	} {
+		if usesRecapNarration(tc.kind) || strings.Contains(formatPrompt(tc.kind, tc.mode), recapNarrationPrompt) {
+			t.Errorf("%s (%s) format policy unexpectedly includes recap narration rule", tc.kind, tc.mode)
+		}
+	}
+	for name, prompt := range map[string]string{
+		"full compression":    fullCompressionPrompt,
+		"full comparison":     fullComparisonPrompt,
+		"limerick selection":  limerickSelectionPrompt,
+		"limerick comparison": limerickComparisonPrompt,
+	} {
+		if !strings.Contains(prompt, recapNarrationPrompt) {
+			t.Errorf("%s prompt lacks recap narration rule", name)
+		}
+		if strings.Contains(prompt, recapReviewPrompt) {
+			t.Errorf("%s prompt unexpectedly includes reviewer-only formatted-review instruction", name)
+		}
+	}
+	if !strings.Contains(limerickSelectionPrompt, "Prefer compliant POV when otherwise comparable") {
+		t.Error("limerick selection lacks compliant POV preference")
+	}
+	for name, prompt := range map[string]string{
+		"full comparison":     fullComparisonPrompt,
+		"limerick comparison": limerickComparisonPrompt,
+	} {
+		for _, phrase := range []string{
+			"Reject NEW meaningful attribution damage or introduced narrator address",
+			"preexisting defects",
+			"Do not request rewrites",
+		} {
+			if !strings.Contains(prompt, phrase) {
+				t.Errorf("%s lacks %q", name, phrase)
+			}
+		}
 	}
 }
 
