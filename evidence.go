@@ -107,12 +107,21 @@ func (a *App) retainRejected(r Run, m *Models, role, name, content string) {
 func (a *App) evidenceWindow(r *Run, m *Models, cues []SourceCue, data *RunData, evidence *[]Evidence, start, end int, recoverInvalid bool) error {
 	correction := ""
 	for {
+		if err := a.stopBoundary(r); err != nil {
+			return err
+		}
 		data.EvidenceRetryEnd = 0
 		setData(r, *data)
 		r.Reason = fmt.Sprintf("Reading evidence cues %d–%d", start+1, end)
-		if err := a.checkpoint(r, "evidence", r.Reason); err != nil {
+		if err := a.reserveCheckpoint(r, "evidence", r.Reason); err != nil {
+			if errors.Is(err, errRunStopped) {
+				return err
+			}
 			r.Status = "interrupted"
 			return errors.New("Evidence reservation could not be saved")
+		}
+		if err := a.stopBoundary(r); err != nil {
+			return err
 		}
 		v, u, err := m.extract(context.Background(), cues[start:end], correction)
 		a.usage(*r, u)
@@ -195,6 +204,9 @@ func (a *App) evidenceRetryInputs(r Run) (*Models, []SourceCue, RunData, []Evide
 }
 
 func (a *App) retryEvidence(r *Run) error {
+	if r.Status == "stopping" || r.Status == "stopped" || r.StopUncertain {
+		return errors.New("Stopped or uncertain work requires reconciliation before evidence retry")
+	}
 	r.Status = "interrupted" // preflight or persistence failure must not unlock generation
 	preflight, err := runData(*r)
 	if err != nil || !a.localManagedAllowed(*r, preflight) {

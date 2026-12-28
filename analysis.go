@@ -660,10 +660,27 @@ func (a *App) analysisSafe(m *Models, text string) bool {
 }
 
 func (a *App) analysisCheckpoint(r *Run, data RunData, detail string) error {
+	return a.analysisCheckpointStop(r, data, detail, false)
+}
+
+func (a *App) analysisReserveCheckpoint(r *Run, data RunData, detail string) error {
+	return a.analysisCheckpointStop(r, data, detail, true)
+}
+
+func (a *App) analysisCheckpointStop(r *Run, data RunData, detail string, reserve bool) error {
 	previous := r.Internal
 	setData(r, data)
 	r.Reason = detail
-	if err := a.checkpoint(r, "evidence", detail); err != nil {
+	var err error
+	if reserve {
+		err = a.reserveCheckpoint(r, "evidence", detail)
+	} else {
+		err = a.checkpoint(r, "evidence", detail)
+	}
+	if err != nil {
+		if errors.Is(err, errRunStopped) {
+			return err
+		}
 		r.Internal = previous
 		r.Status = "interrupted"
 		return errors.New("Analysis checkpoint could not be saved; reconcile before continuing")
@@ -680,10 +697,16 @@ func (a *App) analysisCall(r *Run, m *Models, data RunData, role, version string
 	}
 	var diagnostic string
 	for attempt := 0; attempt < 2; attempt++ {
+		if err := a.stopBoundary(r); err != nil {
+			return err
+		}
 		if !m.fits(route, version, prompt, len(encoded)) {
 			return fmt.Errorf("%s input exceeds pinned route budget; use larger context routes for a new run", version)
 		}
-		if err := a.analysisCheckpoint(r, data, fmt.Sprintf("%s request %d reserved", role, attempt+1)); err != nil {
+		if err := a.analysisReserveCheckpoint(r, data, fmt.Sprintf("%s request %d reserved", role, attempt+1)); err != nil {
+			return err
+		}
+		if err := a.stopBoundary(r); err != nil {
 			return err
 		}
 		text, u, err := m.complete(context.Background(), role, version, route, prompt, input, true)
@@ -1060,10 +1083,13 @@ func (a *App) consultResearch(r *Run, m *Models, data *RunData, pin libraryPin, 
 
 func (a *App) wholeSession(r *Run, m *Models, data *RunData, cues []SourceCue) (err error) {
 	defer func() {
-		if err != nil && !errors.Is(err, errHistoryHold) {
+		if err != nil && !errors.Is(err, errHistoryHold) && !errors.Is(err, errRunStopped) {
 			r.Status = "interrupted"
 		}
 	}()
+	if r.Status == "stopping" || r.Status == "stopped" || r.StopUncertain {
+		return errors.New("Stopped or uncertain run requires reconciliation before analysis")
+	}
 	if len(cues) == 0 {
 		return errors.New("empty analysis source")
 	}

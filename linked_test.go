@@ -169,15 +169,15 @@ func TestLinkedPrivateImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := localResult[Run](t, localUpload(t, a, fields, source))
-	if !r.Private || r.Standalone || r.Attempt != 0 || r.Campaign != "Synthetic linked campaign" || r.CampaignID == "campaign-1" || r.Slot != slot.ID || r.Number != one || r.Date != "2026-06-02" || r.Status != "ready" || r.Mapping["Bobby"] != "444" || !strings.Contains(r.Destination, "Private") || r.Internal != nil || len(r.Receipts) != 0 {
+	if !r.Private || r.Standalone || r.Attempt != 0 || r.Campaign != "Synthetic linked campaign" || r.CampaignID == "campaign-1" || r.Slot != slot.ID || r.Number != one || r.Date != "2026-06-02" || r.Status != "running" || r.Mapping["Bobby"] != "444" || !strings.Contains(r.Destination, "Private") || r.Internal != nil || len(r.Receipts) != 0 {
 		t.Fatal(r)
 	}
-	stored, err := a.load(r.ID)
-	if err != nil {
-		t.Fatal(err)
+	stored := waitManualWork(t, a, r.ID)
+	if stored.Status == "running" || stored.Approved || stored.Attempt != 0 || len(stored.Receipts) != 0 {
+		t.Fatal("private linked automatic drafting escaped isolation", stored.Status, stored.Receipts)
 	}
 	d, err := runData(stored)
-	if err != nil || d.LinkedCampaignID != "campaign-1" || d.Settings != settings || len(d.Cast) != 2 || d.StartsAt != slot.StartsAt || d.Duration != slot.Duration || string(d.Rules) != "[]" || string(d.WorkflowSettings) != string(settingsRaw) || d.SourceHash != hash(source) || d.DriveID != "" || !d.Dramatic || !strings.Contains(d.Context, "Frozen linked context") {
+	if err != nil || !d.AutoDraft || d.LinkedCampaignID != "campaign-1" || d.Settings != settings || len(d.Cast) != 2 || d.StartsAt != slot.StartsAt || d.Duration != slot.Duration || string(d.Rules) != "[]" || string(d.WorkflowSettings) != string(settingsRaw) || d.SourceHash != hash(source) || d.DriveID != "" || !d.Dramatic || !strings.Contains(d.Context, "Frozen linked context") {
 		t.Fatal(d, err)
 	}
 	if err := a.verifySource(stored); err != nil {
@@ -201,11 +201,6 @@ func TestLinkedPrivateImport(t *testing.T) {
 	var mappingBefore, mappingAfter string
 	if err := a.db.QueryRow(`SELECT value FROM settings WHERE key=?`, mappingKey("campaign-1")).Scan(&mappingBefore); err != nil {
 		t.Fatal(err)
-	}
-	// Manual private confirmation must not write either live or private mappings.
-	mapped := localResult[Run](t, localJSON(a, "/api/runs/"+r.ID+"/action", Action{Action: "map", Version: r.Version, ActionID: "linked-confirm", Mapping: map[string]string{"Alice": "444", "Bobby": "333"}}))
-	if mapped.Mapping["Bobby"] != "333" {
-		t.Fatal(mapped)
 	}
 	if err := a.db.QueryRow(`SELECT value FROM settings WHERE key=?`, mappingKey("campaign-1")).Scan(&mappingAfter); err != nil || mappingBefore != mappingAfter {
 		t.Fatal("Live mapping changed", err)

@@ -64,6 +64,14 @@ func (a *App) automaticWorkEnabled(r Run) bool {
 	return a.automaticEnabled(r)
 }
 
+// Manual auto-draft intent is persisted per run so legacy held imports keep
+// their original ready-then-explicit-generate workflow. Drafting never implies
+// publication or managed authority.
+func (a *App) manualDraftEnabled(r Run) bool {
+	data, err := runData(r)
+	return err == nil && data.AutoDraft && !data.ManualUpload && (r.Private || r.Standalone && !a.testModeEnabled())
+}
+
 // Scheduler v1 has no editorial approval flag. Its known settings are
 // operational permissions and rules are scheduling recurrences. Unknown
 // fields may introduce new policy, so unattended work fails closed.
@@ -177,11 +185,11 @@ func (a *App) resolveMapping(r *Run, s Source, campaign string) error {
 	return nil
 }
 
-// Called only at scan or live manual-upload admission, with a.mu held and
-// admission already durable. Never called for existing editorial runs or to
-// resume uncertain work.
-func (a *App) startAutomaticLocked(r *Run, s Source) error {
-	if !a.automaticWorkEnabled(*r) || r.Status != "ready" || r.Source.CueCount == 0 || len(s.Cues) == 0 || r.Attempt != 0 || r.Approved || len(r.Mapping) == 0 || len(r.Documents)+len(r.Receipts) != 0 || a.active[r.ID] {
+// Called only at scan or live manual-upload admission (or its mapping
+// confirmation), with a.mu held and admission already durable. Never called
+// for existing editorial runs or to resume uncertain work.
+func (a *App) startAutomaticLocked(r *Run) error {
+	if !a.automaticWorkEnabled(*r) || r.Status != "ready" || r.Source.CueCount == 0 || r.Attempt != 0 || r.Approved || len(r.Mapping) == 0 || len(r.Documents)+len(r.Receipts) != 0 || a.active[r.ID] {
 		return nil
 	}
 	data, err := runData(*r)
@@ -198,6 +206,21 @@ func (a *App) startAutomaticLocked(r *Run, s Source) error {
 	}
 	a.markActiveLocked(r.ID, !r.Private)
 	go a.runWork(r.ID, "automatic", Action{})
+	return nil
+}
+
+// Called with a.mu held only after durable admission or mapping confirmation.
+func (a *App) startManualDraftLocked(r *Run) error {
+	if !a.manualDraftEnabled(*r) || r.Status != "ready" || r.Source.CueCount == 0 || r.Attempt != 0 || r.Approved || len(r.Mapping) == 0 || len(r.Documents)+len(r.Receipts) != 0 || a.active[r.ID] {
+		return nil
+	}
+	r.Status = "running"
+	r.Reason = "Speaker mapping confirmed; automatic drafting started"
+	if err := a.save(r, "automatic generation", r.Reason); err != nil {
+		return err
+	}
+	a.markActiveLocked(r.ID, !r.Private)
+	go a.runWork(r.ID, "generate", Action{})
 	return nil
 }
 
@@ -251,6 +274,9 @@ func (a *App) automaticWork(r *Run) error {
 	if err := a.generate(r); err != nil {
 		return err
 	}
+	if err := a.stopBoundary(r); err != nil {
+		return err
+	}
 	if !a.cfg.AutoPublish || !cleanEdition(*r) || unknownReceipt(*r) {
 		refreshStatus(r)
 		return nil
@@ -258,10 +284,7 @@ func (a *App) automaticWork(r *Run) error {
 	if err := a.prepareRelease(r); err != nil {
 		return err
 	}
-	r.Approved = true
-	r.Status = "releasing"
-	r.Reason = "Automatic release approved: all independent reviews clean"
-	if err := a.checkpoint(r, "automatic approval", r.Reason); err != nil {
+	if err := a.beginAutomaticRelease(r); err != nil {
 		return err
 	}
 	return a.publish(r)

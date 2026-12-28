@@ -99,6 +99,9 @@ func (a *App) workRequiresClaim(r Run) bool {
 }
 
 func (a *App) claim(r *Run) error {
+	if r.Status == "stopping" || r.Status == "stopped" || r.StopUncertain {
+		return errors.New("Stopped or uncertain work requires reconciliation before claiming")
+	}
 	if r.Private || r.Standalone || a.testModeEnabled() {
 		return nil
 	}
@@ -149,6 +152,9 @@ func (a *App) prepareReleaseWithToken(r *Run, token string) error {
 }
 
 func (a *App) prepareReleaseToken(r *Run, token string, requireToken bool) error {
+	if r.Status == "stopping" || r.Status == "stopped" || r.StopUncertain {
+		return errors.New("Stopped or uncertain work requires reconciliation before release")
+	}
 	if e := editionTeaserError(*r); e != nil {
 		return e
 	}
@@ -410,6 +416,9 @@ func (a *App) reconcileNextContent(r *Run, data *RunData, observed *SchedulerSes
 }
 
 func (a *App) publish(r *Run) error {
+	if r.Status == "stopping" || r.Status == "stopped" || r.StopUncertain {
+		return errors.New("Stopped or uncertain work requires reconciliation before publication")
+	}
 	if e := editionTeaserError(*r); e != nil {
 		return e
 	}

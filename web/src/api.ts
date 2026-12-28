@@ -3,7 +3,7 @@ export type Finding = {severity: Severity; code: string; description: string}
 export type Highest = 'clean' | Severity
 export type Document = {kind: string; text: string; revision: number; state: string; used: number; max: number; continuation?: boolean; findings: string[] | null; review?: {verdict: string; findings?: (Finding & {verified:boolean})[] | null}; history?: {revision:number; text:string; state:string}[]}
 export type Receipt = {destination: string; state: string; detail: string}
-export type Run = {id: string; campaign: string; slot: string; date: string; number: number; status: string; reason: string; version: number; source: {format?: string; recording: string; voices: string[] | null; tracks: {name: string; id: string}[] | null; cues?: unknown; cueCount?: number}; private?: boolean; standalone?: boolean; destination?: string; mapping: Record<string, string> | null; documents: Document[] | null; receipts: Receipt[] | null; modelRevision: string; approved: boolean; attempt?: number; canRetryEvidence?: boolean}
+export type Run = {id: string; campaign: string; slot: string; date: string; number: number; status: string; reason: string; version: number; source: {format?: string; recording: string; voices: string[] | null; tracks: {name: string; id: string}[] | null; cues?: unknown; cueCount?: number}; private?: boolean; standalone?: boolean; destination?: string; mapping: Record<string, string> | null; documents: Document[] | null; receipts: Receipt[] | null; modelRevision: string; approved: boolean; attempt?: number; updated?: string; canRetryEvidence?: boolean; canStop?: boolean; canResume?: boolean; resumeBlocked?: boolean}
 export type Event = {sequence: number; run: string; at: string; stage: string; detail: string; review?: {kind: string; revision: number; state: string; highest: Highest; findings: Finding[]}}
 export type Snapshot = {runs: Run[] | null; events: Event[] | null; sequence: number; nextScan: string; csrf: string; modelsRevision: string; testMode?: boolean; testModeBlocked?: string; automation?: boolean; scanConfigured?: boolean; scanning?: boolean}
 export type Campaign = {id: string; name: string; obsidianFolder: string; roster: string; guildId: string; notesChannelId: string; notesDelivery: boolean; foundryWorld: string; foundryPosting: boolean; revision: number}
@@ -62,6 +62,35 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
 }
 export function json(method: string, csrf: string, data: unknown): RequestInit {
   return {method, headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}, body: JSON.stringify(data)}
+}
+export type UploadProgress = {loaded: number; total: number; complete: boolean}
+export function upload<T>(path: string, csrf: string, body: FormData, onProgress?: (progress: UploadProgress) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `/api${path}`)
+    xhr.withCredentials = true
+    xhr.setRequestHeader('X-CSRF-Token', csrf)
+    xhr.upload.onprogress = (event: ProgressEvent) => onProgress?.({loaded: event.loaded, total: event.lengthComputable ? event.total : 0, complete: false})
+    xhr.upload.onload = (event: ProgressEvent) => onProgress?.({loaded: event.loaded, total: event.lengthComputable ? event.total : 0, complete: true})
+    xhr.onerror = () => reject(new Error('Upload failed. Check your connection and try again.'))
+    xhr.onabort = () => reject(new Error('Upload cancelled.'))
+    xhr.onload = () => {
+      let payload: any = null
+      try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null } catch {}
+      if (xhr.status === 401) {
+        const error = new AuthError(payload?.error || 'Sign in required.')
+        for (const listener of unauthorizedListeners) listener()
+        reject(error)
+        return
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(payload?.error || `Request failed (${xhr.status}).`))
+        return
+      }
+      resolve(payload as T)
+    }
+    xhr.send(body)
+  })
 }
 export const actionId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
 export const label = (value: string) => value.replaceAll(/[_-]/g, ' ').replace(/^./, c => c.toUpperCase())

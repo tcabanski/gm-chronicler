@@ -82,9 +82,9 @@ func TestPrivateImportAndDecisions(t *testing.T) {
 	if w.Code != 409 {
 		t.Fatal("stale decision", w.Code)
 	}
-	r, e = a.load(r.ID)
-	if e != nil || r.Status != "ready" {
-		t.Fatal(r, e)
+	r = waitManualWork(t, a, r.ID)
+	if r.Status != "held" && r.Status != "review" {
+		t.Fatal("private mapping did not settle", r.Status, r.Reason)
 	}
 	if data, err := runData(r); err != nil || !data.Dramatic {
 		t.Fatal("private import without dramatic field did not enable dramatic", err)

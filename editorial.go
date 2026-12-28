@@ -171,8 +171,8 @@ func (a *App) usage(r Run, u UsageReceipt) {
 	a.event(r.ID, "model usage", string(b))
 }
 func (a *App) generate(r *Run) error {
-	if r.Status == "interrupted" || unknownDocument(*r) || unknownReceipt(*r) || hasEffects(*r) || r.Approved {
-		return errors.New("Uncertain or released work requires reconciliation before generation")
+	if r.Status == "stopping" || r.Status == "stopped" || r.StopUncertain || r.Status == "interrupted" || unknownDocument(*r) || unknownReceipt(*r) || hasEffects(*r) || r.Approved {
+		return errors.New("Stopped, uncertain or released work requires reconciliation before generation")
 	}
 	m, e := a.pinnedModels(*r)
 	if e != nil {
@@ -229,6 +229,9 @@ func (a *App) generate(r *Run) error {
 	}
 	kinds = append(kinds, "campaign so far", "teaser")
 	for _, kind := range kinds {
+		if e = a.stopBoundary(r); e != nil {
+			return e
+		}
 		d := findDoc(r, kind)
 		if d != nil {
 			if kind == "teaser" && accepted(*d) {
@@ -252,7 +255,10 @@ func (a *App) generate(r *Run) error {
 				continue
 			}
 		}
-		if e = a.checkpoint(r, "draft", kind+": initial writer reserved"); e != nil {
+		if e = a.reserveCheckpoint(r, "draft", kind+": initial writer reserved"); e != nil {
+			if errors.Is(e, errRunStopped) {
+				return e
+			}
 			return errors.New("Writer reservation could not be saved")
 		}
 		if kind == "limerick" {
@@ -386,6 +392,9 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, direction string) error {
 	var diagnostic rejectedEdit
 	for {
+		if err := a.stopBoundary(r); err != nil {
+			return err
+		}
 		in := documentInput(*r, *d, cues, ev, m)
 		in.editReason, diagnostic = diagnostic, ""
 		if direction != "" {
@@ -447,7 +456,10 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 		}
 		newCandidate(d, txt)
 		d.State = "in review"
-		if e = a.checkpoint(r, "review", d.Kind+": candidate saved, review reserved"); e != nil {
+		if e = a.reserveCheckpoint(r, "review", d.Kind+": candidate saved, review reserved"); e != nil {
+			if errors.Is(e, errRunStopped) {
+				return e
+			}
 			return errors.New("Review reservation could not be saved")
 		}
 		if d.Kind == "limerick" {
@@ -473,7 +485,10 @@ func (a *App) reviewAndReserveRewrite(r *Run, d *Document, m *Models, cues []Sou
 func (a *App) reserveRewrite(r *Run, d *Document, detail string) error {
 	d.Used++
 	d.State = "revising"
-	if err := a.checkpoint(r, "rewrite", fmt.Sprintf("%s: rewrite %d reserved%s", d.Kind, d.Used, detail)); err != nil {
+	if err := a.reserveCheckpoint(r, "rewrite", fmt.Sprintf("%s: rewrite %d reserved%s", d.Kind, d.Used, detail)); err != nil {
+		if errors.Is(err, errRunStopped) {
+			return err
+		}
 		return errors.New("Rewrite reservation could not be saved")
 	}
 	return nil
@@ -550,6 +565,9 @@ func (a *App) fullDraftMetrics(r Run, d Document) {
 }
 
 func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence) error {
+	if err := a.stopBoundary(r); err != nil {
+		return err
+	}
 	var prior Review
 	if len(d.Review) == 0 || strictJSON(string(d.Review), &prior) != nil {
 		return nil // There is no independently reviewed copy to compress.
@@ -587,12 +605,6 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 	detail := func(outcome string) string {
 		return fmt.Sprintf("Full revision %d, %s: %s; words before=%d after=%d; sections %v", original.Revision, mode, outcome, before, after, ids)
 	}
-	// Keep the reviewed text but reserve the operation in a locked writer state.
-	// The tentative result is not saved as a reviewable or releasable candidate.
-	d.State = "revising"
-	if err := a.checkpoint(r, "scene compression", detail("writer reserved")); err != nil {
-		return errors.New("Compression reservation could not be saved")
-	}
 	finish := func(chosen Document, outcome string) error {
 		*d = chosen
 		if err := a.checkpoint(r, "scene compression", detail(outcome)); err != nil {
@@ -601,6 +613,29 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 			return errors.New("Compression outcome could not be saved; reconcile before continuing")
 		}
 		return nil
+	}
+	if err := a.stopBoundary(r); err != nil {
+		return err
+	}
+	// Keep the reviewed text but reserve the operation in a locked writer state.
+	// The tentative result is not saved as a reviewable or releasable candidate.
+	d.State = "revising"
+	if err := a.reserveCheckpoint(r, "scene compression", detail("writer reserved")); err != nil {
+		if errors.Is(err, errRunStopped) {
+			if err := finish(original, "original retained: stopped"); err != nil {
+				return err
+			}
+			return errRunStopped
+		}
+		return errors.New("Compression reservation could not be saved")
+	}
+	if err := a.stopBoundary(r); err != nil {
+		if errors.Is(err, errRunStopped) {
+			if err := finish(original, "original retained: stopped"); err != nil {
+				return err
+			}
+		}
+		return err
 	}
 	route := m.writerRoute("full", 0)
 	encoded, err := json.Marshal(in)
@@ -640,9 +675,29 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 	if text == original.Text {
 		return finish(original, "no-op; prior verdict retained")
 	}
+	if a.stopRequested(r.ID) {
+		if err := finish(original, "stopped before independent comparison; prior verdict retained"); err != nil {
+			return err
+		}
+		return a.stopBoundary(r)
+	}
 	after = fullBodyWords(text)
-	if err := a.checkpoint(r, "scene compression", detail("independent comparison reserved")); err != nil {
+	if err := a.reserveCheckpoint(r, "scene compression", detail("independent comparison reserved")); err != nil {
+		if errors.Is(err, errRunStopped) {
+			if err := finish(original, "stopped before independent comparison; prior verdict retained"); err != nil {
+				return err
+			}
+			return errRunStopped
+		}
 		return errors.New("Compression comparison reservation could not be saved")
+	}
+	if err := a.stopBoundary(r); err != nil {
+		if errors.Is(err, errRunStopped) {
+			if err := finish(original, "stopped before independent comparison; prior verdict retained"); err != nil {
+				return err
+			}
+		}
+		return err
 	}
 	in = documentInput(*r, original, cues, ev, m)
 	in.Previous, in.Feedback = "", nil
@@ -714,6 +769,9 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 }
 
 func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, ev []Evidence, directions ...string) error {
+	if err := a.stopBoundary(r); err != nil {
+		return err
+	}
 	if d.Kind == "full" {
 		a.fullDraftMetrics(*r, *d)
 	}
@@ -754,8 +812,17 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 			d.Findings = []string{"Independent review rejected twice by local validation; explicitly review this saved candidate again. Last diagnostic: " + reviewCorrection(rejected.detail)}
 			return a.reviewVerdict(r, d, d.Kind+": held (review validation failed twice)", nil)
 		}
-		if e = a.checkpoint(r, "review", d.Kind+": corrective review reserved"); e != nil {
+		if err := a.stopBoundary(r); err != nil {
+			return err
+		}
+		if e = a.reserveCheckpoint(r, "review", d.Kind+": corrective review reserved"); e != nil {
+			if errors.Is(e, errRunStopped) {
+				return e
+			}
 			return errors.New("Corrective review reservation could not be saved")
+		}
+		if e = a.stopBoundary(r); e != nil {
+			return e
 		}
 		v, u, e = m.review(context.Background(), in, d.Text, rejected.detail)
 		u.Operation = "review correction"
@@ -1017,8 +1084,8 @@ func eligibleException(d Document, runs ...Run) bool {
 	return e == nil && decision == ReviewAccept && v.Verdict == "minor"
 }
 func (a *App) documentWork(r *Run, work string, action Action) error {
-	if hasEffects(*r) || unknownReceipt(*r) || r.Approved {
-		return errors.New("Uncertain or released work requires reconciliation before editorial work")
+	if r.Status == "stopping" || r.Status == "stopped" || r.StopUncertain || hasEffects(*r) || unknownReceipt(*r) || r.Approved {
+		return errors.New("Stopped, uncertain or released work requires reconciliation before editorial work")
 	}
 	m, e := a.pinnedModels(*r)
 	if e != nil {

@@ -34,7 +34,22 @@ func localTestApp(t *testing.T) *App {
 		}
 		switch in.Model {
 		case "evidence":
-			modelResponse(w, `{"coverage":[{"cue":1,"status":"evidence"},{"cue":2,"status":"no_event"},{"cue":3,"status":"no_event"}],"facts":[{"fact":"Someone says hello.","citations":[{"cue":1,"quote":"Hello."}]}]}`)
+			var cues []SourceCue
+			if json.Unmarshal([]byte(in.Messages[1].Content), &cues) != nil || len(cues) == 0 {
+				t.Error("invalid evidence cues")
+				return
+			}
+			e := Evidence{Facts: []EvidenceFact{}}
+			for i, cue := range cues {
+				status := "no_event"
+				if i == 0 && strings.TrimSpace(cue.Text) != "" {
+					status = "evidence"
+					e.Facts = append(e.Facts, EvidenceFact{Fact: "Someone says hello.", Citations: []Citation{{Cue: cue.Number, Quote: cue.Text}}})
+				}
+				e.Coverage = append(e.Coverage, CueCoverage{Cue: cue.Number, Status: status})
+			}
+			b, _ := json.Marshal(e)
+			modelResponse(w, string(b))
 		case "writer":
 			var d DocumentInput
 			_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
@@ -259,21 +274,16 @@ func TestStandaloneAdmissionAndMapping(t *testing.T) {
 			t.Fatal("Partial confirmation accepted", w.Code)
 		}
 		r = localResult[Run](t, localJSON(a, path, Action{Action: "map", ActionID: randomID(), Version: r.Version, Mapping: mapping}))
-		stored, _ = a.load(r.ID)
-		if _, err := a.cues(stored); err != nil || r.Status != "ready" {
-			t.Fatal(r.Status, err)
+		if r.Status != "running" {
+			t.Fatal("Standalone mapping did not start automatic drafting", r.Status)
+		}
+		stored = waitManualWork(t, a, r.ID)
+		if _, err := a.cues(stored); err != nil || findDoc(&stored, "full") == nil || stored.Approved || stored.Attempt != 0 || len(stored.Receipts) != 0 {
+			t.Fatal("Standalone generation did not stay local", stored.Status, stored.Reason, err)
 		}
 		a.cfg.Automation, a.cfg.AutoPublish, a.cfg.AutoCampaigns = true, true, []string{c.ID}
 		if a.automaticEnabled(stored) || stored.Attempt != 0 {
 			t.Fatal("Standalone automation or claim")
-		}
-		if i == 0 {
-			if err := a.generate(&stored); err != nil {
-				t.Fatal("Disconnected standalone generation", err)
-			}
-			if findDoc(&stored, "full") == nil || stored.Attempt != 0 || len(stored.Receipts) != 0 {
-				t.Fatal("Standalone generation did not stay local", stored.Status)
-			}
 		}
 	}
 	var raw string

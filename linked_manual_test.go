@@ -213,8 +213,12 @@ func TestLinkedManualUploadPrivateModes(t *testing.T) {
 		}
 	}
 	r := localResult[Run](t, localUpload(t, a, map[string]string{"linkedId": "campaign-1", "linkedSlot": "slot", "privateTest": "true"}, source))
-	if !r.Private || r.CampaignID == "campaign-1" || r.Status != "ready" {
+	if !r.Private || r.CampaignID == "campaign-1" || r.Status != "running" {
 		t.Fatal("explicit private linked upload not private", r)
+	}
+	stored := waitManualWork(t, a, r.ID)
+	if stored.Status == "running" || stored.Approved || stored.Attempt != 0 || len(stored.Receipts) != 0 {
+		t.Fatal("private linked automatic drafting escaped isolation", stored.Status, stored.Receipts)
 	}
 	if claims, results := m.counts(); claims != 0 || results != 0 {
 		t.Fatal("private linked upload wrote to scheduler", claims, results)
@@ -351,32 +355,45 @@ func TestLinkedManualUploadUpdatesNextContentOnce(t *testing.T) {
 	}
 }
 
-func TestLinkedManualUploadMappingConfirmationAndGenerate(t *testing.T) {
+func TestLinkedManualUploadMappingConfirmationAndAutomaticPublish(t *testing.T) {
 	a, m := manualLinkedTestApp(t, true)
 	info := strings.NewReplacer("alice#0", "narr#0", "bob#0", "bystander#0").Replace(fixtureInfo)
 	source := manualLinkedArchive(t, info, fixtureSRT)
-	r := localResult[Run](t, localUpload(t, a, map[string]string{"linkedId": "campaign-1", "linkedSlot": "slot"}, source))
+	fields := map[string]string{"linkedId": "campaign-1", "linkedSlot": "slot"}
+	r := localResult[Run](t, localUpload(t, a, fields, source))
 	if r.Private || r.Status != "held" || len(r.Mapping) != 0 {
 		t.Fatal("unmatched manual mapping not held", r)
+	}
+	duplicate := localResult[Run](t, localUpload(t, a, fields, source))
+	if duplicate.ID != r.ID || duplicate.Version != r.Version || duplicate.Status != "held" {
+		t.Fatal("exact duplicate changed held manual upload", duplicate, r)
+	}
+	a.mu.Lock()
+	busy := a.active[r.ID]
+	a.mu.Unlock()
+	if busy {
+		t.Fatal("held or duplicate manual upload launched work")
 	}
 	if claims, results := m.counts(); claims != 0 || results != 0 {
 		t.Fatal("held manual upload wrote to scheduler", claims, results)
 	}
 	path := "/api/runs/" + r.ID + "/action"
 	mapped := localResult[Run](t, localJSON(a, path, Action{Action: "map", Version: r.Version, ActionID: "manual-map-1", Mapping: map[string]string{"Alice": "333", "Bobby": "444"}}))
-	if mapped.Status != "ready" || !mapped.OperatorAssisted {
-		t.Fatal("mapping confirmation did not ready manual upload", mapped)
+	if mapped.Status != "running" || mapped.OperatorAssisted {
+		t.Fatal("mapping confirmation did not start unattended manual work", mapped)
 	}
-	if claims, results := m.counts(); claims != 0 || results != 0 {
-		t.Fatal("mapping confirmation wrote to scheduler", claims, results)
-	}
-	localResult[Run](t, localJSON(a, path, Action{Action: "generate", Version: mapped.Version, ActionID: "manual-generate-1"}))
 	stored := waitManualWork(t, a, r.ID)
-	if stored.Status != "completed" || !stored.Approved || !cleanEdition(stored) || receiptState(stored, schedulerResultDestination) != "verified" {
-		t.Fatal("manual generate did not auto publish", stored.Status, stored.Reason, stored.Receipts)
+	if stored.Status != "completed" || !stored.Approved || stored.OperatorAssisted || !cleanEdition(stored) || receiptState(stored, schedulerResultDestination) != "verified" {
+		t.Fatal("mapping confirmation did not auto publish", stored.Status, stored.Reason, stored.Receipts)
 	}
 	if claims, results := m.counts(); claims != 1 || results != 1 {
 		t.Fatal("unexpected scheduler side effects", claims, results)
+	}
+	// Exact duplicate returns the completed run without launching work.
+	version := stored.Version
+	replay := localResult[Run](t, localUpload(t, a, fields, source))
+	if replay.ID != stored.ID || replay.Version != version || replay.Status != "completed" {
+		t.Fatal("duplicate did not return existing run", replay)
 	}
 	// Viewing/reloading does not replay generation or publication.
 	if w := localRequest(a, "GET", "/api/snapshot", nil, "", ""); w.Code != 200 {
@@ -387,7 +404,7 @@ func TestLinkedManualUploadMappingConfirmationAndGenerate(t *testing.T) {
 		t.Fatal("view/reload replayed manual work", loaded, err)
 	}
 	if claims, results := m.counts(); claims != 1 || results != 1 {
-		t.Fatal("view/reload triggered scheduler work", claims, results)
+		t.Fatal("view/reload/duplicate triggered scheduler work", claims, results)
 	}
 }
 

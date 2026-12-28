@@ -76,6 +76,7 @@ test('query routes, history, unsaved navigation and auth controls', async () => 
     assert.equal(await page.getByRole('link',{name:/Open .* session/}).count(),3)
     const sessionLink = page.getByRole('link',{name:'Open Alpha Expedition session 11',exact:true})
     assert.equal(await sessionLink.getAttribute('href'),'/?view=workbench&run=run-1')
+    assert.ok((await page.getByRole('link',{name:'View progress',exact:true}).evaluateAll(links => links.map(link => link.getAttribute('href')))).includes('/?view=progress&run=run-1'))
     await sessionLink.click()
     await ready('Alpha Expedition')
     assert.deepEqual(routeOf(),{path:'/',view:'workbench',run:'run-1',campaign:null})

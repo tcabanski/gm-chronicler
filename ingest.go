@@ -57,6 +57,7 @@ type RunData struct {
 	DriveRevision    string           `json:"driveRevision"`
 	LocalInbox       bool             `json:"localInbox"`
 	ManualUpload     bool             `json:"manualUpload,omitempty"`
+	AutoDraft        bool             `json:"autoDraft,omitempty"`
 	SourceHash       string           `json:"sourceHash"`
 	Context          string           `json:"context"`
 	CastContext      []ContextNote    `json:"castContext,omitempty"`
@@ -238,7 +239,7 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 		problem(w, 500, "Source hash unavailable")
 		return
 	}
-	data := RunData{Format: format, Dramatic: true, SourceHash: digest}
+	data := RunData{Format: format, Dramatic: true, SourceHash: digest, AutoDraft: !liveLinked}
 	var linkedSlot SchedulerSession
 	if linked {
 		if liveLinked {
@@ -335,10 +336,13 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 	}
 	keep = true
 	if liveLinked {
-		if e = a.startAutomaticLocked(&r, s); e != nil {
+		if e = a.startAutomaticLocked(&r); e != nil {
 			problem(w, 500, "Automatic processing could not be started")
 			return
 		}
+	} else if e = a.startManualDraftLocked(&r); e != nil {
+		problem(w, 500, "Automatic processing could not be started")
+		return
 	}
 	respond(w, a.publicRun(r))
 }

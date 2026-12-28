@@ -1,11 +1,12 @@
 import {StrictMode, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react'
 import {createRoot} from 'react-dom/client'
 import {QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {AuthError, actionId, json, label, localTime, onUnauthorized, request, stamp, type Action, type Campaign, type Document, type Finding, type Highest, type LinkedSession, type NextPreview, type Run, type Snapshot} from './api'
+import {AuthError, actionId, json, label, localTime, onUnauthorized, request, stamp, upload, type Action, type Campaign, type Document, type Finding, type Highest, type LinkedSession, type NextPreview, type Run, type Snapshot, type UploadProgress} from './api'
 import {ModelsEditor, PreferencesEditor} from './model-form'
 import {CampaignDirectory, Targets, useCampaigns} from './campaigns'
 import {ResearchTrace, SourceLibrary} from './library'
 import {ProcessingView} from './processing'
+import {ProgressView} from './progress'
 import './style.css'
 
 const client = new QueryClient({defaultOptions: {queries: {retry: false, staleTime: 0}}})
@@ -25,7 +26,10 @@ function RunList({runs}: {runs: Run[]}) {
   return <ul className="ledger-list">{runs.map(r => <li key={r.id}>
     <div className="date-stamp"><strong>{r.date || 'Undated'}</strong><span>Session {r.number}</span></div>
     <div className="run-name"><h3>{r.campaign || 'Untitled campaign'}</h3><p>{r.slot && `${r.slot} · `}{r.standalone ? 'Standalone' : r.private ? 'Private import' : 'Managed'} · <Status value={r.status}/></p>{r.reason && <p className="muted">{r.reason}</p>}</div>
-    <a className="button" href={viewHref('workbench', r.id)} aria-label={`Open ${r.campaign} session ${r.number}`}>Open session <span aria-hidden="true">→</span></a>
+    <div className="run-actions">
+      <a className="button" href={viewHref('workbench', r.id)} aria-label={`Open ${r.campaign} session ${r.number}`}>Open session <span aria-hidden="true">→</span></a>
+      <a className="button" href={viewHref('progress', r.id)} title={`View progress for ${r.campaign} session ${r.number}`}>View progress</a>
+    </div>
   </li>)}</ul>
 }
 const reviewLevels: Highest[] = ['major', 'minor', 'suggestion', 'clean']
@@ -67,9 +71,9 @@ function Activity({snapshot}: {snapshot: Snapshot}) {
   })}</ol> : <Empty>No activity has been recorded.</Empty>
 }
 
-type View = 'morning' | 'sessions' | 'attention' | 'activity' | 'campaigns' | 'library' | 'import' | 'models' | 'workflow' | 'settings' | 'workbench'
+type View = 'morning' | 'sessions' | 'attention' | 'activity' | 'campaigns' | 'library' | 'import' | 'models' | 'workflow' | 'settings' | 'workbench' | 'progress'
 const navigation: {id: View; name: string}[] = [{id:'morning',name:'Morning report'},{id:'sessions',name:'Sessions'},{id:'attention',name:'Attention'},{id:'activity',name:'Activity'},{id:'campaigns',name:'Campaigns'},{id:'library',name:'Source library'},{id:'import',name:'Import recording'},{id:'models',name:'Models'},{id:'settings',name:'Settings'}]
-const views: View[] = [...navigation.map(n => n.id), 'workflow', 'workbench']
+const views: View[] = [...navigation.map(n => n.id), 'workflow', 'workbench', 'progress']
 type CampaignType = 'standalone' | 'linked'
 function viewHref(view: View, run = '', campaign = '', type: CampaignType | '' = '') {
   const params = new URLSearchParams()
@@ -126,7 +130,14 @@ function App() {
   const [logoutError, setLogoutError] = useState('')
   const restoring = useRef(false)
   const heading = useRef<HTMLElement>(null)
-  const query = useQuery({queryKey: snapshotKey, queryFn: () => request<Snapshot>('/snapshot'), enabled: !signedOut, refetchInterval: query => view === 'settings' && !!query.state.data?.testModeBlocked ? 1000 : false})
+  const query = useQuery({queryKey: snapshotKey, queryFn: () => request<Snapshot>('/snapshot'), enabled: !signedOut, refetchInterval: query => {
+    if (view === 'settings' && query.state.data?.testModeBlocked) return 1000
+    if (view === 'progress' && connection !== 'live') {
+      const run = query.state.data?.runs?.find(item => item.id === route.runId)
+      if (run && (run.canStop || run.canResume || /^(waiting|running|stopping|releasing|generating|queued)$/i.test(run.status))) return 3000
+    }
+    return false
+  }})
   const authError = query.error instanceof AuthError
   const authenticated = !!query.data && !signedOut && !authError
   const loseAuth = useCallback(() => {
@@ -211,7 +222,7 @@ function App() {
       <div className="sidebar-foot"><span className="eyebrow">Publication policy</span><p>Private imports never publish. Standalone campaigns release manually; managed scans and live linked imports follow Scheduler policy.</p></div>
     </aside>
     <main id="main" ref={heading} tabIndex={-1}>
-      <div className="topline"><span className="eyebrow">Ledger / {view === 'workbench' ? 'Session workbench' : view === 'import' ? 'Manual intake' : view === 'workflow' ? 'Processing workflow' : navigation.find(n => n.id === view)?.name}</span><div className="topline-actions"><span role="status" className="connection">{query.isError || connection === 'stale' ? 'Updates interrupted' : connection === 'live' ? 'Live updates' : 'Connecting…'}</span><button className="signout" disabled={logoutBusy} onClick={() => void signOut()}>{logoutBusy ? 'Signing out…' : 'Sign out'}</button></div></div>
+      <div className="topline"><span className="eyebrow">Ledger / {view === 'workbench' ? 'Session workbench' : view === 'progress' ? 'Processing progress' : view === 'import' ? 'Manual intake' : view === 'workflow' ? 'Processing workflow' : navigation.find(n => n.id === view)?.name}</span><div className="topline-actions"><span role="status" className="connection">{query.isError || connection === 'stale' ? 'Updates interrupted' : connection === 'live' ? 'Live updates' : 'Connecting…'}</span><button className="signout" disabled={logoutBusy} onClick={() => void signOut()}>{logoutBusy ? 'Signing out…' : 'Sign out'}</button></div></div>
       {(query.isError || connection === 'stale') && <div className="notice" role="alert">Live information may be out of date. Your edits are kept. <button onClick={() => void query.refetch()} disabled={query.isFetching}>Refresh ledger</button></div>}
       {logoutError && <div className="notice" role="alert">{logoutError} You are still signed in. Try signing out again when connected.</div>}
         {view === 'morning' && <><Heading eyebrow={new Date().toLocaleDateString(undefined,{weekday:'long',year:'numeric',month:'long',day:'numeric'})} title="Morning report">Review the latest sessions before anything leaves the ledger.</Heading>
@@ -228,6 +239,7 @@ function App() {
         {view === 'workflow' && <ProcessingView key={route.runId || 'workflow'} runs={runs} initialRunId={route.runId} workbenchHref={id => viewHref('workbench', id)} modelsHref={viewHref('models')} onSelect={id => window.location.assign(viewHref('workflow', id))}/>}
         {view === 'settings' && <><Heading eyebrow="Installation" title="Settings">Installation status and runtime safety controls. Model routes are edited in Models.</Heading><section className="panel"><h2>Installed configuration</h2><dl className="settings-grid"><div><dt>Nightly automation</dt><dd>{snapshot.scanConfigured === false ? 'Scan not configured (optional)' : snapshot.automation === undefined ? 'Not reported' : snapshot.automation ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Next scan</dt><dd>{nextScan(snapshot)}</dd></div><div><dt>Config location</dt><dd><code>/config/config.toml</code> <span className="muted">(default; active path not reported)</span></dd></div></dl></section><TestModeSettings snapshot={snapshot} csrf={snapshot.csrf} stale={stale}/><PreferencesEditor csrf={snapshot.csrf} stale={stale} setDirty={setDirty}/></>}
         {view === 'library' && <SourceLibrary csrf={snapshot.csrf} stale={stale} setDirty={setDirty} setNavigationBusy={setLibraryBusy}/>}
+      {view === 'progress' && (() => {const run = runs.find(r => r.id === route.runId); return run ? <ProgressView key={run.id} run={run} events={snapshot.events ?? []} csrf={snapshot.csrf} stale={stale} connection={connection} testMode={!!snapshot.testMode} workbenchHref={id => viewHref('workbench', id)} workflowHref={id => viewHref('workflow', id)} onRefresh={() => void query.refetch()}/> : <><Heading eyebrow="Progress" title="Session not found"/><a className="button" href={viewHref('sessions')}>Return to sessions</a></>})()}
       {view === 'workbench' && (() => {const run = runs.find(r => r.id === route.runId); return run ? <Workbench key={run.id} run={run} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty}/> : <><Heading eyebrow="Workbench" title="Session not found"/><a className="button" href={viewHref('sessions')}>Return to sessions</a></>})()}
     </main></div></>
 }
@@ -268,6 +280,7 @@ function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, 
   const [linkedSlot, setLinkedSlot] = useState('')
   const [privateTest, setPrivateTest] = useState(false)
   const [fileName, setFileName] = useState('')
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null)
   const [detached, setDetached] = useState(campaignId === null)
   const local = query.data?.local ?? []
   const linkedCampaigns = query.data?.scheduler === 'connected' ? query.data.linked ?? [] : []
@@ -296,12 +309,13 @@ function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, 
   const linkedPrivate = !!linked && (privateTest || testMode)
   const fileError = !!linked && !!fileName && !/\.zip$/i.test(fileName)
   const blocked = stale || pinnedPending || pinnedUnavailable || (!!(selected || linked) && (query.isError || query.isFetching)) || (!!selected && (!current || conflict)) || (!!linked && (!linkedCurrent || slots.isFetching || slots.isError || !slot || fileError))
-  const mutation = useMutation({mutationFn: (body:FormData) => request<Run>('/import', {method:'POST', headers:{'X-CSRF-Token': csrf}, body}), onError:()=>{if(selected || linked) void query.refetch(); if(linked) void slots.refetch()}, onSuccess: async imported => {
+  const mutation = useMutation({mutationFn: (body:FormData) => upload<Run>('/import', csrf, body, setUploadProgress), onError:()=>{setUploadProgress(null); if(selected || linked) void query.refetch(); if(linked) void slots.refetch()}, onSuccess: async imported => {
+    setUploadProgress(null)
     form.current?.reset(); setNextAt(''); setLinkedSlot(''); setFileName(''); setPrivateTest(false); setDirty(false)
     await qc.invalidateQueries({queryKey:snapshotKey})
     if (imported?.id) {
       await new Promise(resolve => requestAnimationFrame(resolve))
-      window.location.assign(viewHref('workbench', imported.id))
+      window.location.assign(viewHref('progress', imported.id))
     }
   }})
   const submit = (e:FormEvent<HTMLFormElement>) => {
@@ -319,6 +333,7 @@ function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, 
         body.set('nextAt',date.toISOString())
       }
     }
+    setUploadProgress({loaded:0,total:0,complete:false})
     mutation.mutate(body)
   }
   const importValue = linked ? `linked:${linked.id}` : selected ? `standalone:${selected.id}` : pinnedPending ? '__pending' : pinnedUnavailable ? '__unavailable' : ''
@@ -347,6 +362,7 @@ function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, 
         {linked && !linkedCurrent && !query.isFetching && <p role="alert" className="notice">Linked campaign unavailable. Refresh campaigns or choose another import type.</p>}
         {linked && <p className="muted">This import freezes the campaign roster and history for the selected session. {linkedPrivate ? 'Private test imports never claim the session in Scheduler or publish.' : 'Processing starts after import; publication follows Scheduler policy and your installation settings.'}</p>}
         {linked && <label className="campaign-check"><input type="checkbox" checked={testMode || privateTest} disabled={testMode} onChange={e=>{setPrivateTest(e.target.checked); mutation.reset()}}/> Private test</label>}
+        {linked && <p className="muted">Private test and test mode control publication, not drafting. Drafting and review still run, and model calls may cost.</p>}
         {linked && testMode && <p className="muted">Test mode is enabled on this installation. Linked imports stay private and cannot publish.</p>}
         {selected && <Targets campaign={selected} testMode={testMode}/>}
         {conflict && <div className="notice" role="alert">Campaign settings changed. Your upload details are kept. {current ? 'Review the latest targets before importing.' : 'This campaign is no longer available.'}{current && <button type="button" onClick={()=>setSelected(current)}>Review latest targets</button>}</div>}
@@ -366,7 +382,22 @@ function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, 
         <div className="form-grid" hidden={!!linked}><label hidden={!!selected}>Campaign<input name="campaign" disabled={!!(selected || linked)} required={!selected && !linked}/></label><label hidden={!!selected}>Slot reference (optional)<input name="slot" disabled={!!(selected || linked)}/></label><label>Session date<input type="date" name="date" required={!linked} disabled={!!linked}/></label><label>Session number<input type="number" name="number" min="0" step="1" required={!linked} disabled={!!linked}/></label></div>
         {selected?.foundryPosting && <label>Next session (local time)<input type="datetime-local" required value={nextAt} onChange={e=>setNextAt(e.target.value)}/></label>}
         <button className="primary" disabled={blocked} type="submit">{mutation.isPending ? (linked && !linkedPrivate ? 'Processing…' : 'Importing…') : linked && !linkedPrivate ? 'Process session' : selected ? 'Import standalone session' : 'Import privately'}</button>
+        {mutation.isPending && <UploadStatus file={fileName} progress={uploadProgress}/>}
       </fieldset><ErrorNotice error={mutation.error}/></form></>
+}
+
+function UploadStatus({file, progress}: {file:string; progress:UploadProgress|null}) {
+  const bytes = (value:number) => value < 1024 ? `${Math.max(0, Math.round(value))} B` : value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KB` : `${(value / (1024 * 1024)).toFixed(1)} MB`
+  const complete = !!progress?.complete
+  const measured = !complete && !!progress && progress.total > 0 && progress.loaded > 0
+  const loaded = measured && progress ? progress.loaded : 0
+  const total = measured && progress ? progress.total : 0
+  const text = complete ? `Recording uploaded${file ? ` (${file})` : ''}. Checking source and starting processing…` : measured ? `Uploading ${bytes(loaded)} of ${bytes(total)}` : 'Uploading recording…'
+  return <div className="upload-status" role="status" aria-live="polite">
+    <p>{text}</p>
+    {measured ? <div className="upload-bar" role="progressbar" aria-label="Recording upload" aria-valuemin={0} aria-valuemax={total} aria-valuenow={loaded} aria-valuetext={`${bytes(loaded)} of ${bytes(total)} uploaded`}><span style={{width:`${Math.min(100, loaded / total * 100)}%`}}/></div>
+      : <div className="upload-bar indeterminate" role="progressbar" aria-label="Recording upload" aria-valuetext={complete ? 'Uploaded; checking source' : 'Uploading; exact size unavailable'}><span/></div>}
+  </div>
 }
 
 
@@ -425,7 +456,7 @@ function Workbench({run, csrf, stale, testMode, setDirty}: {run: Run; csrf:strin
   const shared = doc?.kind === 'full' && docs.length > 1
   const docEditLocked = docLocked
   return <><Heading eyebrow={`${run.date} / Session ${run.number}`} title={run.campaign}>{run.slot && `${run.slot} · `}{run.standalone ? 'Standalone session' : run.private ? 'Private import' : 'Managed session'}</Heading>
-    <div className="session-meta"><Status value={run.status}/><span>Run version {run.version}</span>{run.modelRevision && <span>Models <code>{run.modelRevision}</code></span>}<a className="text-button" href={viewHref('workflow', run.id)}>Processing details →</a></div>
+    <div className="session-meta"><Status value={run.status}/><span>Run version {run.version}</span>{run.modelRevision && <span>Models <code>{run.modelRevision}</code></span>}<a className="text-button" href={viewHref('progress', run.id)}>Back to progress</a><a className="text-button" href={viewHref('workflow', run.id)}>Processing details →</a></div>
     {run.reason && <p className="notice">{run.reason}</p>}{conflict && <p className="notice" role="alert">This session changed while you were editing. Your text and mapping are preserved; copy anything you need before discarding to reload the latest version.</p>}
     {dirty && <div className="notice"><span>Unsaved changes</span><button disabled={mutation.isPending} onClick={discard}>Discard changes</button></div>}
     <ErrorNotice error={mutation.error}/>{mutation.isSuccess && <p role="status" className="muted">Action recorded. Check the updated session below.</p>}

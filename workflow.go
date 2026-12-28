@@ -43,7 +43,15 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 		problem(w, 409, "Existing live runs are read-only in test mode")
 		return
 	}
-	if r.Version != in.Version || a.active[id] {
+	if r.Status == "stopped" && in.Action != "resume" {
+		problem(w, 409, "Stopped runs only accept resume")
+		return
+	}
+	if r.Status == "stopping" {
+		problem(w, 409, "Stop is still settling")
+		return
+	}
+	if r.Version != in.Version || a.active[id] && in.Action != "stop" {
 		problem(w, 409, "Checkpoint changed. Refresh before deciding; keep any unsaved text.")
 		return
 	}
@@ -67,6 +75,7 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 	var work string
 	var confirmed map[string]Identity
 	detail := "Operator " + in.Action
+	liveManualMap := in.Action == "map" && isManualUpload(r) && !r.Private && !r.Standalone
 	switch in.Action {
 	case "map":
 		data, err := runData(r)
@@ -219,6 +228,38 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		work = "release"
+	case "stop":
+		if !a.canStop(r) {
+			if r.Status != "running" {
+				e = errors.New("Only active editorial work can be stopped")
+			} else if r.Approved || hasEffects(r) || unknownReceipt(r) {
+				e = errors.New("Release or uncertain work already started; stop is no longer available")
+			} else {
+				e = errors.New("Scheduler claim must settle before stop is available")
+			}
+			break
+		}
+		r.Status = "stopping"
+		r.Reason = stopStoppingReason
+		r.StopUncertain = false
+		detail = "Operator requested stop"
+		if !a.active[id] {
+			r.Status = "stopped"
+			r.Reason = stopStoppedReason
+			r.StopResume = ""
+		}
+	case "resume":
+		if r.Status != "stopped" {
+			e = errors.New("Only a stopped run can be resumed")
+			break
+		}
+		if !a.resumable(r) {
+			e = errors.New("Stopped run cannot resume automatically; reconcile uncertain or released work")
+			break
+		}
+		r.StopUncertain = false
+		work = "resume"
+		detail = "Operator resumed stopped work"
 	default:
 		e = errors.New("Unknown decision")
 	}
@@ -226,14 +267,19 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 		problem(w, 409, e.Error())
 		return
 	}
-	r.OperatorAssisted = true
+	if in.Action != "stop" && in.Action != "resume" && !liveManualMap {
+		r.OperatorAssisted = true
+	}
 	if work != "" {
 		r.Status = "running"
 		if work == "release" {
 			r.Status = "releasing"
 		}
 		r.Reason = "Working on " + work
-	} else if in.Action != "map" && in.Action != "approve" {
+		if in.Action != "resume" {
+			r.StopResume = ""
+		}
+	} else if in.Action != "map" && in.Action != "approve" && in.Action != "stop" && in.Action != "resume" {
 		refreshStatus(&r)
 	}
 	tx, e := a.db.Begin()
@@ -259,6 +305,16 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 	if work != "" {
 		a.markActiveLocked(id, !r.Private)
 		go a.runWork(id, work, in)
+	} else if in.Action == "map" {
+		if liveManualMap {
+			e = a.startAutomaticLocked(&r)
+		} else {
+			e = a.startManualDraftLocked(&r)
+		}
+		if e != nil {
+			problem(w, 500, "Automatic processing could not be started")
+			return
+		}
 	}
 	respond(w, a.publicRun(r))
 }
@@ -331,32 +387,195 @@ func refreshStatus(r *Run) {
 		r.Reason = "Editorial work remains; review or continue generation"
 	}
 }
+var errRunStopped = errors.New("Run stopped by operator")
+
+const (
+	stopStoppingReason  = "Stop requested; finishing current model operation"
+	stopStoppedReason   = "Stopped by operator; resume to continue saved work"
+	stopUncertainReason = "Stopped after an uncertain model operation; reconciliation required before resume"
+)
+
+// Worker checkpoints preserve accepted stop state instead of overwriting it
+// with a stale local snapshot.
 func (a *App) checkpoint(r *Run, stage, detail string) error {
+	return a.checkpointStop(r, stage, detail, false)
+}
+
+// Reservation checkpoints still save in-flight results, but stop before the
+// next model call when a stop was accepted before that call was dispatched.
+func (a *App) reserveCheckpoint(r *Run, stage, detail string) error {
+	return a.checkpointStop(r, stage, detail, true)
+}
+
+func (a *App) checkpointStop(r *Run, stage, detail string, reserve bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.save(r, stage, detail)
+	before, beforeErr := a.load(r.ID)
+	stopped := false
+	if beforeErr == nil && (before.Status == "stopping" || before.Status == "stopped") {
+		r.Status, r.Reason = before.Status, before.Reason
+		r.StopUncertain, r.StopResume = before.StopUncertain, before.StopResume
+		stopped = true
+	}
+	if beforeErr == nil && before.Version > r.Version {
+		r.Version = before.Version
+	}
+	if reserve && stopped {
+		stoppedRun := *r
+		stoppedRun.Status, stoppedRun.Reason = "stopped", stopStoppedReason
+		if stoppedRun.StopUncertain {
+			stoppedRun.Reason = stopUncertainReason
+		}
+		baseline := before
+		baseline.Status, baseline.Reason = "stopped", stopStoppedReason
+		if baseline.StopUncertain {
+			baseline.Reason = stopUncertainReason
+		}
+		// A pre-dispatch reservation must not turn a safely resumable stop
+		// into a spurious blocked one. Keep existing safety guards for
+		// states that were already unsafe to resume.
+		if a.resumable(baseline) && !a.resumable(stoppedRun) {
+			*r = baseline
+		} else {
+			*r = stoppedRun
+		}
+	}
+	if err := a.save(r, stage, detail); err != nil {
+		return err
+	}
+	if reserve && !stopped && beforeErr == nil {
+		if after, err := a.load(r.ID); err == nil && (after.Status == "stopping" || after.Status == "stopped") {
+			stopped = true
+			baseline := before
+			baseline.Status, baseline.Reason = "stopped", stopStoppedReason
+			if baseline.StopUncertain {
+				baseline.Reason = stopUncertainReason
+			}
+			if a.resumable(baseline) && !a.resumable(*r) {
+				*r = baseline
+			}
+			r.Version, r.Updated = after.Version, after.Updated
+			r.Status, r.Reason = "stopped", stopStoppedReason
+			r.StopUncertain, r.StopResume = after.StopUncertain, after.StopResume
+			if r.StopUncertain {
+				r.Reason = stopUncertainReason
+			}
+			persisted := *r
+			persisted.ResumeBlocked = false
+			b, err := json.Marshal(&persisted)
+			if err != nil {
+				return err
+			}
+			if _, err := a.db.Exec(`UPDATE runs SET body=? WHERE id=?`, b, r.ID); err != nil {
+				return err
+			}
+		}
+	}
+	if reserve && stopped {
+		return errRunStopped
+	}
+	return nil
 }
+
+func (a *App) stopRequested(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	current, err := a.load(id)
+	return err == nil && (current.Status == "stopping" || current.Status == "stopped")
+}
+
+// Cooperative boundary checked under a.mu before starting the next model
+// operation. It persists all accumulated checkpoint state, then unwinds work.
+func (a *App) stopBoundary(r *Run) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	current, err := a.load(r.ID)
+	if err != nil || (current.Status != "stopping" && current.Status != "stopped") {
+		return nil
+	}
+	if current.Version > r.Version {
+		r.Version = current.Version
+	}
+	r.Status, r.Reason = "stopped", stopStoppedReason
+	r.StopUncertain, r.StopResume = current.StopUncertain, current.StopResume
+	if r.StopUncertain {
+		r.Reason = stopUncertainReason
+	}
+	if err := a.save(r, "stopped", r.Reason); err != nil {
+		return err
+	}
+	return errRunStopped
+}
+
+func (a *App) beginAutomaticRelease(r *Run) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	current, err := a.load(r.ID)
+	if err != nil {
+		return err
+	}
+	if current.Status == "stopping" || current.Status == "stopped" {
+		return errRunStopped
+	}
+	r.Approved = true
+	r.Status = "releasing"
+	r.Reason = "Automatic release approved: all independent reviews clean"
+	return a.save(r, "automatic approval", r.Reason)
+}
+
 func (a *App) runWork(id, work string, in Action) {
-	defer func() { a.mu.Lock(); a.clearActiveLocked(id); a.mu.Unlock() }()
 	r, e := a.load(id)
 	if e != nil {
+		a.mu.Lock()
+		a.clearActiveLocked(id)
+		a.mu.Unlock()
 		return
 	}
-	switch work {
-	case "retry evidence":
-		e = a.retryEvidence(&r)
-	case "generate":
-		if isManualUpload(r) {
+	if r.Status == "stopping" || r.Status == "stopped" {
+		e = errRunStopped
+	} else {
+		switch work {
+		case "retry evidence":
+			e = a.retryEvidence(&r)
+		case "generate":
+			if isManualUpload(r) {
+				e = a.automaticWork(&r)
+			} else {
+				e = a.generate(&r)
+			}
+		case "automatic":
 			e = a.automaticWork(&r)
-		} else {
-			e = a.generate(&r)
+		case "review", "rewrite":
+			e = a.documentWork(&r, work, in)
+		case "resume":
+			e = a.resumeStopped(&r)
+		case "release":
+			e = a.publish(&r)
 		}
-	case "automatic":
-		e = a.automaticWork(&r)
-	case "review", "rewrite":
-		e = a.documentWork(&r, work, in)
-	case "release":
-		e = a.publish(&r)
+	}
+	a.mu.Lock()
+	defer func() { a.clearActiveLocked(id); a.mu.Unlock() }()
+	current, loadErr := a.load(id)
+	stopAccepted := errors.Is(e, errRunStopped) || loadErr == nil && (current.Status == "stopping" || current.Status == "stopped")
+	if stopAccepted {
+		if loadErr == nil && current.Version > r.Version {
+			r.Version = current.Version
+		}
+		r.Status, r.Reason = "stopped", stopStoppedReason
+		if e != nil && !errors.Is(e, errRunStopped) {
+			r.StopUncertain = true
+			r.Reason = stopUncertainReason
+			r.StopResume = ""
+		} else {
+			r.StopUncertain = false
+			if work != "" && work != "resume" {
+				r.StopResume = work
+			}
+		}
+		// Stop is neither an error nor a hold: preserve checkpoints/usages,
+		// clear the worker, and leave the run resumable.
+		_ = a.save(&r, "stopped", r.Reason)
+		return
 	}
 	if e != nil {
 		if r.Status != "interrupted" {
@@ -366,13 +585,73 @@ func (a *App) runWork(id, work string, in Action) {
 			r.Status = "interrupted"
 		}
 		r.Reason = e.Error()
-		_ = a.checkpoint(&r, "attention", r.Reason)
+		_ = a.save(&r, "attention", r.Reason)
 		return
 	}
-	if work != "release" && work != "automatic" && work != "retry evidence" && !(work == "generate" && isManualUpload(r)) {
+	if work == "resume" {
+		if r.Status == "running" {
+			refreshStatus(&r)
+		}
+	} else if work != "release" && work != "automatic" && work != "retry evidence" && !(work == "generate" && isManualUpload(r)) {
 		refreshStatus(&r)
 	}
-	_ = a.checkpoint(&r, "checkpoint", r.Reason)
+	_ = a.save(&r, "checkpoint", r.Reason)
+}
+
+func pendingDocument(r Run) *Document {
+	for i := range r.Documents {
+		if r.Documents[i].State == "in review" || r.Documents[i].State == "revising" {
+			return &r.Documents[i]
+		}
+	}
+	return nil
+}
+
+func (a *App) resumeStopped(r *Run) error {
+	// ponytail: resume continues saved evidence and pending document work; mid-analysis
+	// checkpoints and drafting reservations still require reconciliation instead of replay.
+	if r.StopUncertain {
+		return errors.New("Stopped run has an uncertain model request; reconcile before resuming")
+	}
+	if r.Approved || hasEffects(*r) || unknownReceipt(*r) {
+		return errors.New("Uncertain or released work requires reconciliation before resuming")
+	}
+	for {
+		if err := a.stopBoundary(r); err != nil {
+			return err
+		}
+		d := pendingDocument(*r)
+		if d == nil {
+			break
+		}
+		work, reason := "review", "Resume saved review"
+		if d.State == "revising" {
+			work, reason = "rewrite", "Resume saved rewrite"
+		}
+		if err := a.documentWork(r, work, Action{Kind: d.Kind, Reason: reason}); err != nil {
+			return err
+		}
+	}
+	if err := a.stopBoundary(r); err != nil {
+		return err
+	}
+	if unknownDocument(*r) {
+		return errors.New("Drafting request needs reconciliation; automatic replay is disabled")
+	}
+	switch r.StopResume {
+	case "review", "rewrite":
+		refreshStatus(r)
+		return nil
+	case "automatic":
+		if !a.automaticWorkEnabled(*r) {
+			return errors.New("Automatic editorial work not authorized")
+		}
+		return a.automaticWork(r)
+	}
+	if isManualUpload(*r) || a.automaticWorkEnabled(*r) {
+		return a.automaticWork(r)
+	}
+	return a.generate(r)
 }
 func (a *App) receipt(r *Run, dest, state, detail string) error {
 	for i := range r.Receipts {

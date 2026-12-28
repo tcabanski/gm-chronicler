@@ -121,8 +121,14 @@ type Run struct {
 	Updated          string            `json:"updated"`
 	OperatorAssisted bool              `json:"operatorAssisted"`
 	CanRetryEvidence bool              `json:"canRetryEvidence"`
+	CanStop          bool              `json:"canStop"`
+	CanResume        bool              `json:"canResume"`
+	ResumeBlocked    bool              `json:"resumeBlocked,omitempty"`
+	StopResume       string            `json:"stopResume,omitempty"`
+	StopUncertain    bool              `json:"stopUncertain,omitempty"`
 	Internal         json.RawMessage   `json:"internal,omitempty"`
 }
+
 type Event struct {
 	Sequence int64        `json:"sequence"`
 	Run      string       `json:"run"`
@@ -405,6 +411,15 @@ func openApp(c Config) (*App, error) {
 	}
 	for i := range runs {
 		r := &runs[i]
+		if r.Status == "stopping" {
+			r.Status, r.Reason = "stopped", stopUncertainReason
+			r.StopUncertain, r.StopResume = true, ""
+			if e = a.save(r, "stopped", r.Reason); e != nil {
+				db.Close()
+				return nil, e
+			}
+			continue
+		}
 		if r.Status == "running" || r.Status == "releasing" {
 			// Research boundaries and the final verified ledger have no in-flight request.
 			if r.Status == "running" && len(r.Documents) == 0 && !unknownReceipt(*r) && !hasEffects(*r) && !r.Approved {
@@ -468,7 +483,9 @@ func (a *App) runs() ([]Run, error) {
 func (a *App) saveTx(tx *sql.Tx, r *Run, stage, detail string) error {
 	r.Version++
 	r.Updated = stamp()
-	b, e := json.Marshal(r)
+	persisted := *r
+	persisted.ResumeBlocked = false
+	b, e := json.Marshal(&persisted)
 	if e != nil {
 		return e
 	}
@@ -597,8 +614,50 @@ func (a *App) currentModels() ([]byte, string, error) {
 	}
 	return b, rev, nil
 }
+func (a *App) resumable(r Run) bool {
+	if r.Status != "stopped" || r.Approved || r.StopUncertain || r.ResumeBlocked || hasEffects(r) || unknownReceipt(r) {
+		return false
+	}
+	if a.testModeEnabled() && !r.Private {
+		return false
+	}
+	data, err := runData(r)
+	if err != nil {
+		return false
+	}
+	if s := data.Analysis; s != nil && !s.Complete {
+		if !s.ResearchResume || len(s.Batches) == 0 || len(s.VerifiedRanges) != 0 || s.ResearchReady != (len(s.ResearchFollowUp) != 0) {
+			return false
+		}
+		cues, err := a.cues(r)
+		if err != nil || !s.canResumeResearch(cues) {
+			return false
+		}
+	}
+	for _, d := range r.Documents {
+		if d.State == "drafting" {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) canStop(r Run) bool {
+	if r.Status != "running" || r.Approved || hasEffects(r) || unknownReceipt(r) {
+		return false
+	}
+	if a.workRequiresClaim(r) && r.Attempt == 0 {
+		return false
+	}
+	return !a.testModeEnabled() || r.Private
+}
+
 func (a *App) publicRun(r Run) Run {
 	r.CanRetryEvidence = false
+	r.CanStop = a.canStop(r)
+	r.CanResume = a.resumable(r)
+	r.ResumeBlocked = r.Status == "stopped" && !r.CanResume
+	r.StopResume, r.StopUncertain = "", false
 	data, err := runData(r)
 	if evidenceRetryCandidate(r) && !a.active[r.ID] && (!a.testModeEnabled() || r.Private) && err == nil && a.localManagedAllowed(r, data) {
 		_, _, _, _, _, _, retryErr := a.evidenceRetryInputs(r)

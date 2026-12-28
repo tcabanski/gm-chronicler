@@ -330,7 +330,7 @@ func (a *App) scanRecordings(ctx context.Context, sc *SchedulerClient, backend s
 			}
 			e = a.save(&r, "admission", r.Reason)
 			if e == nil && len(matches) == 1 {
-				e = a.startAutomaticLocked(&r, matches[0].source)
+				e = a.startAutomaticLocked(&r)
 			}
 			a.mu.Unlock()
 			if e != nil {

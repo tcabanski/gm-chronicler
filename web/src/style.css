@@ -346,6 +346,7 @@ a.text-button { display: inline-flex; align-items: center; min-height: 44px; bor
 
 .run-name h3 { margin-bottom: 4px; }
 .run-name p { font-size: .93rem; }
+.run-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; min-width: 0; }
 
 .activity > li {
   display: grid;
@@ -616,10 +617,11 @@ summary {
     gap: 8px 12px;
   }
 
-  .ledger-list > li > button, .ledger-list > li > a.button {
+  .ledger-list > li > button, .ledger-list > li > a.button, .ledger-list > li > .run-actions {
     grid-column: 2;
     justify-self: start;
   }
+  .run-actions { justify-content: flex-start; }
 
   .form-grid, .mapping {
     grid-template-columns: minmax(0, 1fr);
@@ -646,7 +648,7 @@ summary {
   }
 
   .ledger-list > li { grid-template-columns: minmax(0, 1fr); }
-  .ledger-list > li > button, .ledger-list > li > a.button { grid-column: auto; }
+  .ledger-list > li > button, .ledger-list > li > a.button, .ledger-list > li > .run-actions { grid-column: auto; }
 
   .date-stamp {
     display: flex;
@@ -832,4 +834,36 @@ summary {
 .event-heading { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; }
 @media (max-width: 700px) {
   .processing-card .section-heading > * { flex-basis: 100%; }
+}
+
+/* One-click import and per-run progress */
+.upload-status { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+.upload-status p { margin-bottom: 8px; color: var(--muted); }
+.upload-bar { height: 10px; border: 1px solid var(--edge); border-radius: 999px; background: #151318; overflow: hidden; }
+.upload-bar span { display: block; height: 100%; background: var(--gold); border-radius: inherit; transition: width .2s ease; }
+.upload-bar.indeterminate span { width: 35%; animation: progress-slide 1.2s ease-in-out infinite; }
+@keyframes progress-slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) {
+  .upload-bar span { transition: none; }
+  .upload-bar.indeterminate span { animation: none; width: 100%; opacity: .55; }
+}
+.progress-panel { min-width: 0; overflow-wrap: anywhere; }
+.progress-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px 16px; margin: 16px 0; padding-block: 12px; border-block: 1px solid var(--edge); }
+.progress-facts > div { min-width: 0; }
+.progress-facts strong { display: block; margin-top: 2px; overflow-wrap: anywhere; }
+.progress-facts p { margin-top: 2px; font-size: .92rem; }
+.progress-stages { list-style: none; margin: 16px 0; padding: 0; display: grid; gap: 8px; }
+.progress-stage { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 10px 12px; border: 1px solid var(--edge); border-radius: .45rem; }
+.progress-stage > div { min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.progress-stage strong { display: block; }
+.progress-stage .muted { font-size: .85rem; }
+.progress-stage-index { flex: 0 0 28px; width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--edge); border-radius: 50%; font-size: .8rem; font-weight: 700; color: var(--muted); }
+.progress-stage.current { border-color: var(--gold); }
+.progress-stage.current .progress-stage-index { background: var(--gold); border-color: var(--gold); color: #21191c; }
+.progress-stage.complete .progress-stage-index { border-color: var(--gold); color: var(--gold); }
+.progress-stage.skipped { border-style: dashed; opacity: .85; }
+.progress-outcome p + p { margin-top: 8px; }
+@media (max-width: 700px) {
+  .run-actions > a.button { flex: 1 1 140px; justify-content: center; }
+  .progress-stage { align-items: flex-start; }
 }

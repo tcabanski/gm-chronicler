@@ -28,6 +28,9 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 	writer, reviewer := m.documentRoutes("limerick")
 	in := DocumentInput{Kind: "variant", Style: "limerick", Title: fmt.Sprintf("Session %d", r.Number), Backbone: full.Text}
 	call := func(role, version string, route ModelRoute, system string, input any, structured bool) (string, error) {
+		if err := a.stopBoundary(r); err != nil {
+			return "", err
+		}
 		encoded, err := json.Marshal(input)
 		if err != nil || escapedSecret(string(encoded), a.clientSecret) || escapedSecret(system+"\n"+route.Prompt, a.clientSecret) {
 			return "", errors.New("Unsafe limerick input")
@@ -81,7 +84,10 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 		}
 	}
 	counts := fmt.Sprintf("requested=%d eligible=%d rejected=%d", len(angles), len(payload.Candidates), len(angles)-len(payload.Candidates))
-	if err := a.checkpoint(r, "limerick selection", counts); err != nil {
+	if err := a.reserveCheckpoint(r, "limerick selection", counts); err != nil {
+		if errors.Is(err, errRunStopped) {
+			return err
+		}
 		return errors.New("Limerick selection checkpoint could not be saved")
 	}
 	if len(payload.Candidates) == 0 {
@@ -102,7 +108,10 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 			original := *d
 			newCandidate(d, candidate.Poem)
 			d.State = "in review"
-			if err := a.checkpoint(r, "limerick selection", fmt.Sprintf("%s winner=%d; review reserved", counts, result.Winner)); err != nil {
+			if err := a.reserveCheckpoint(r, "limerick selection", fmt.Sprintf("%s winner=%d; review reserved", counts, result.Winner)); err != nil {
+				if errors.Is(err, errRunStopped) {
+					return err
+				}
 				*d = original
 				return errors.New("Limerick review reservation could not be saved")
 			}
@@ -159,9 +168,15 @@ func (a *App) correctLimerick(r *Run, d *Document, m *Models, cues []SourceCue, 
 
 	var diagnostic rejectedEdit
 	for d.Used < d.Max {
+		if err := a.stopBoundary(r); err != nil {
+			return err
+		}
 		d.Used++
 		d.State = "revising"
-		if err := a.checkpoint(r, "limerick correction", fmt.Sprintf("writer reserved; attempt %d", d.Used)); err != nil {
+		if err := a.reserveCheckpoint(r, "limerick correction", fmt.Sprintf("writer reserved; attempt %d", d.Used)); err != nil {
+			if errors.Is(err, errRunStopped) {
+				return err
+			}
 			return errors.New("Limerick correction reservation could not be saved")
 		}
 		reason, err := a.tryLimerickCorrection(r, d, m, cues, ev, *prior, repairs, diagnostic)
@@ -188,6 +203,9 @@ func (a *App) tryLimerickCorrection(r *Run, d *Document, m *Models, cues []Sourc
 	original := *d
 	in := documentInput(*r, original, cues, ev, m)
 	in.editReason = diagnostic
+	if err := a.stopBoundary(r); err != nil {
+		return "", err
+	}
 	text, u, err := m.Write(context.Background(), in, a.clientSecret)
 	u.DocumentKind = d.Kind
 	u.DocumentRevision = intPointer(d.Revision)
@@ -225,8 +243,14 @@ func (a *App) tryLimerickCorrection(r *Run, d *Document, m *Models, cues []Sourc
 		a.event(r.ID, stage, "unsafe comparison input; original locked")
 		return "", errors.New("Unsafe limerick comparison input")
 	}
-	if err := a.checkpoint(r, stage, "independent comparison reserved"); err != nil {
+	if err := a.reserveCheckpoint(r, stage, "independent comparison reserved"); err != nil {
+		if errors.Is(err, errRunStopped) {
+			return "", err
+		}
 		return "", errors.New("Limerick comparison reservation could not be saved")
+	}
+	if err := a.stopBoundary(r); err != nil {
+		return "", err
 	}
 	response, u, err := m.complete(context.Background(), "reviewer", limerickComparisonVersion, reviewer, prompt, payload, true)
 	u.Operation = "limerick comparison"

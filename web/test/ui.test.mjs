@@ -425,7 +425,7 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByLabel('Recording ZIP or subtitles').setInputFiles({name:'fixture.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:00,000 --> 00:00:01,000\nGM: Hello\n')})
     await page.getByLabel('Campaign').fill('Fixture campaign');await page.getByLabel('Slot reference (optional)').fill('Friday');await page.getByLabel('Session date').fill('2026-12-18');await page.getByLabel('Session number').fill('12')
     await page.getByRole('button',{name:'Import privately'}).click()
-    await page.waitForURL(url=>url.searchParams.get('view')==='workbench'&&url.searchParams.get('run')==='private-run')
+    await page.waitForURL(url=>url.searchParams.get('view')==='progress'&&url.searchParams.get('run')==='private-run')
     await page.getByText('Live updates',{exact:true}).waitFor()
     const privateUpload = writes.find(w=>w.path==='/api/import').body
     assert.ok(privateUpload.includes('fixture.srt'))
@@ -533,6 +533,9 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     assert.equal(await page.getByLabel('Optional dramatic recap').count(),0)
     importUnavailable=false
     await privateImport.click()
+    await page.waitForURL(url=>url.searchParams.get('view')==='progress'&&url.searchParams.get('run')==='linked-run')
+    await page.getByText('Live updates',{exact:true}).waitFor()
+    await page.getByRole('link',{name:/Open session workbench/}).click()
     await page.waitForURL(url=>url.searchParams.get('view')==='workbench'&&url.searchParams.get('run')==='linked-run')
     await page.getByText('Live updates',{exact:true}).waitFor()
     const linkedUpload=writes.filter(w=>w.path==='/api/import').at(-1).body
@@ -658,6 +661,9 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     assert.equal(await page.getByLabel('Next session (local time)').inputValue(),'2026-12-25T19:30')
     await widths()
     await page.getByRole('button',{name:'Import standalone session'}).click()
+    await page.waitForURL(url=>url.searchParams.get('view')==='progress'&&url.searchParams.get('run')==='standalone-run')
+    await page.getByText('Live updates',{exact:true}).waitFor()
+    await page.getByRole('link',{name:/Open session workbench/}).click()
     await page.waitForURL(url=>url.searchParams.get('view')==='workbench'&&url.searchParams.get('run')==='standalone-run')
     await page.getByText('Live updates',{exact:true}).waitFor()
     const localUpload=writes.filter(w=>w.path==='/api/import').at(-1).body

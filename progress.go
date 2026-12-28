@@ -37,7 +37,7 @@ func progressFor(r Run, event string) (SchedulerProgress, bool) {
 		p.State = "interrupted"
 	case "held":
 		p.State = "attention"
-	case "ready", "review", "approved", "waiting":
+	case "ready", "review", "approved", "waiting", "stopping", "stopped":
 		p.State = "waiting"
 	}
 	return p, true
