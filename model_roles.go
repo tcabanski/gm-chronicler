@@ -35,6 +35,7 @@ type RoleModelSet struct {
 
 type RoleConfig struct {
 	NineRouterBypassEndpoints []string                `toml:"nine_router_bypass_endpoints,omitempty"`
+	StreamingModels           []string                `toml:"streaming_models,omitempty"`
 	TimeoutSeconds            int                     `toml:"timeout_seconds"`
 	MaxResponseBytes          int64                   `toml:"max_response_bytes"`
 	MaxRewrites               *int                    `toml:"max_rewrites,omitempty"`
@@ -155,6 +156,7 @@ func resolveRoleConfig(rc *RoleConfig, c Config, install bool) (*Models, []Model
 		ChronicleContextWords:     rc.ChronicleContextWords,
 		InitializeChronicle:       rc.InitializeChronicle,
 		NineRouterBypassEndpoints: append([]string{}, rc.NineRouterBypassEndpoints...),
+		StreamingModels:           append([]string{}, rc.StreamingModels...),
 		TimeoutSeconds:            rc.TimeoutSeconds,
 		MaxResponseBytes:          rc.MaxResponseBytes,
 		MaxRewrites:               rc.MaxRewrites,

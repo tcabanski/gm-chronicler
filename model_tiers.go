@@ -51,6 +51,7 @@ type TierDocument struct {
 type TierConfig struct {
 	Connection                string                  `toml:"connection,omitempty"`
 	NineRouterBypassEndpoints []string                `toml:"nine_router_bypass_endpoints,omitempty"`
+	StreamingModels           []string                `toml:"streaming_models,omitempty"`
 	TimeoutSeconds            int                     `toml:"timeout_seconds"`
 	MaxResponseBytes          int64                   `toml:"max_response_bytes"`
 	MaxRewrites               *int                    `toml:"max_rewrites,omitempty"`
@@ -328,7 +329,8 @@ func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, []Model
 	}
 	bases := []ModelRoute{premium, standard, economy}
 	m := &Models{ChronicleContextWords: tc.ChronicleContextWords, InitializeChronicle: tc.InitializeChronicle,
-		NineRouterBypassEndpoints: tc.NineRouterBypassEndpoints, TimeoutSeconds: tc.TimeoutSeconds,
+		NineRouterBypassEndpoints: tc.NineRouterBypassEndpoints, StreamingModels: append([]string{}, tc.StreamingModels...),
+		TimeoutSeconds:   tc.TimeoutSeconds,
 		MaxResponseBytes: tc.MaxResponseBytes, MaxRewrites: tc.MaxRewrites, WholeInputBytes: tc.WholeInputBytes,
 		LegacyPlanner: tc.LegacyPlanner, Documents: map[string]DocumentModels{}}
 	if m.Evidence, err = applyRouteOverride(premium, tc.Evidence, c, install); err != nil {

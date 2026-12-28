@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -243,6 +245,7 @@ type Models struct {
 	InitializeChronicle       bool                      `toml:"initialize_chronicle,omitempty"`
 	AllowedEndpoints          []string                  `toml:"allowed_endpoints"`
 	NineRouterBypassEndpoints []string                  `toml:"nine_router_bypass_endpoints,omitempty"`
+	StreamingModels           []string                  `toml:"streaming_models,omitempty"`
 	TimeoutSeconds            int                       `toml:"timeout_seconds"`
 	MaxResponseBytes          int64                     `toml:"max_response_bytes"`
 	MaxRewrites               *int                      `toml:"max_rewrites,omitempty"`
@@ -321,6 +324,13 @@ func (m *Models) Validate() error {
 		if !allowed[endpoint] {
 			return errors.New("9Router bypass endpoint not in allowed_endpoints")
 		}
+	}
+	streaming := map[string]bool{}
+	for _, model := range m.StreamingModels {
+		if strings.TrimSpace(model) == "" || model != strings.TrimSpace(model) || streaming[model] {
+			return errors.New("invalid streaming_models")
+		}
+		streaming[model] = true
 	}
 	for kind, overrides := range m.Documents {
 		if !validKind(kind) || (overrides.MaxRewrites != nil && (*overrides.MaxRewrites < 0 || *overrides.MaxRewrites > 5)) {
@@ -578,9 +588,14 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 	if len(data) > 32*1024*1024 || ((m.Verifier != nil || m.WholeInputBytes != 0 || route.ContextTokens != 0) && !m.fits(budgetRoute, version, system, len(data))) {
 		return "", receipt, errors.New("model request exceeds input size limit")
 	}
+	streaming := slices.Contains(m.StreamingModels, route.Model)
 	payload := map[string]any{
 		"model": route.Model, "max_tokens": route.MaxTokens, "stream": false,
 		"messages": []map[string]string{{"role": "system", "content": version + "\n" + system}, {"role": "user", "content": string(data)}},
+	}
+	if streaming {
+		payload["stream"] = true
+		payload["stream_options"] = map[string]bool{"include_usage": true}
 	}
 	if route.ReasoningEffort != "" {
 		payload["reasoning_effort"] = route.ReasoningEffort
@@ -608,8 +623,8 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 	client := &http.Client{Transport: transport, Timeout: time.Duration(m.TimeoutSeconds) * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	started := time.Now()
 	resp, err := client.Do(req)
-	receipt.ElapsedMS = time.Since(started).Milliseconds()
 	if err != nil {
+		receipt.ElapsedMS = time.Since(started).Milliseconds()
 		if errors.Is(err, context.DeadlineExceeded) {
 			return "", receipt, errors.New("timeout: model request failed")
 		}
@@ -618,9 +633,21 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 	defer resp.Body.Close()
 	receipt.HTTPStatus = resp.StatusCode
 	if resp.StatusCode != http.StatusOK {
+		receipt.ElapsedMS = time.Since(started).Milliseconds()
 		return "", receipt, fmt.Errorf("model returned HTTP %d", resp.StatusCode)
 	}
+	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if streaming && mediaErr == nil && mediaType == "text/event-stream" {
+		text, result, err := decodeSSEResponse(resp.Body, receipt, secret, protected, limerickCompetition, m.MaxResponseBytes)
+		result.ElapsedMS = time.Since(started).Milliseconds()
+		return text, result, err
+	}
+	if streaming && (mediaErr != nil || (mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json"))) {
+		receipt.ElapsedMS = time.Since(started).Milliseconds()
+		return "", receipt, errors.New("malformed/schema: unexpected model response content type")
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, m.MaxResponseBytes+1))
+	receipt.ElapsedMS = time.Since(started).Milliseconds()
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return "", receipt, errors.New("timeout: model response unreadable")
@@ -673,31 +700,46 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 	if len(choice.Message.ToolCalls) > 0 || (len(choice.Message.FunctionCall) > 0 && string(choice.Message.FunctionCall) != "null") {
 		return "", receipt, errors.New("incomplete choice: tool/function call")
 	}
-	if choice.FinishReason != "stop" {
-		reason := "unknown"
-		switch choice.FinishReason {
-		case "":
-			reason = "missing"
-		case "length", "content_filter", "tool_calls", "function_call":
-			reason = choice.FinishReason
-		}
-		return "", receipt, fmt.Errorf("incomplete finish reason: %s", reason)
+	if err := finishReasonError(choice.FinishReason); err != nil {
+		return "", receipt, err
 	}
 	if content == "" {
 		return "", receipt, errors.New("missing content")
 	}
-	if escapedSecret(choice.Message.Content, secret) {
+	return finishModelResponse(receipt, choice.Message.Content, response.ID, response.Model, secret, protected, limerickCompetition)
+}
+
+func finishReasonError(reason string) error {
+	if reason == "stop" {
+		return nil
+	}
+	kind := "unknown"
+	switch reason {
+	case "":
+		kind = "missing"
+	case "length", "content_filter", "tool_calls", "function_call":
+		kind = reason
+	}
+	return fmt.Errorf("incomplete finish reason: %s", kind)
+}
+
+func finishModelResponse(receipt UsageReceipt, rawContent, id, model, secret string, protected []string, limerickCompetition bool) (string, UsageReceipt, error) {
+	content := strings.TrimSpace(rawContent)
+	if content == "" {
+		return "", receipt, errors.New("missing content")
+	}
+	if escapedSecret(rawContent, secret) {
 		return "", receipt, errors.New("unsafe model output")
 	}
 	for _, value := range protected {
-		if escapedSecret(choice.Message.Content, value) {
+		if escapedSecret(rawContent, value) {
 			return "", receipt, errors.New("unsafe model output")
 		}
-		if escapedSecret(response.ID, value) {
-			response.ID = ""
+		if escapedSecret(id, value) {
+			id = ""
 		}
-		if escapedSecret(response.Model, value) {
-			response.Model = ""
+		if escapedSecret(model, value) {
+			model = ""
 		}
 	}
 	// Do not let free-form provider labels persist competition content.
@@ -705,13 +747,256 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 		return content, receipt, nil
 	}
 	// Retain only bounded provider identifiers that do not contain the credential.
-	if providerIdentifier.MatchString(response.ID) && !strings.Contains(response.ID, secret) {
-		receipt.RequestID = response.ID
+	if providerIdentifier.MatchString(id) && !strings.Contains(id, secret) {
+		receipt.RequestID = id
 	}
-	if providerIdentifier.MatchString(response.Model) && !strings.Contains(response.Model, secret) {
-		receipt.EffectiveModel = response.Model
+	if providerIdentifier.MatchString(model) && !strings.Contains(model, secret) {
+		receipt.EffectiveModel = model
 	}
 	return content, receipt, nil
+}
+
+var errSSESizeLimit = errors.New("incomplete response: size limit exceeded")
+
+type sseLimitReader struct {
+	r         io.Reader
+	remaining int64
+	overflow  bool
+}
+
+func (l *sseLimitReader) Read(p []byte) (int, error) {
+	if l.overflow {
+		return 0, errSSESizeLimit
+	}
+	if int64(len(p)) > l.remaining+1 {
+		p = p[:l.remaining+1]
+	}
+	n, err := l.r.Read(p)
+	if int64(n) > l.remaining {
+		allowed := int(l.remaining)
+		l.remaining = 0
+		l.overflow = true
+		if allowed == 0 {
+			return 0, errSSESizeLimit
+		}
+		return allowed, nil
+	}
+	l.remaining -= int64(n)
+	return n, err
+}
+
+func mapSSEReadError(err error) error {
+	if errors.Is(err, errSSESizeLimit) || errors.Is(err, bufio.ErrTooLong) {
+		return errSSESizeLimit
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("timeout: model response unreadable")
+	}
+	return errors.New("transport: model response unreadable")
+}
+
+func splitSSELine(data []byte, atEOF bool) (int, []byte, error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	for i, b := range data {
+		switch b {
+		case '\n':
+			return i + 1, data[:i], nil
+		case '\r':
+			if i+1 < len(data) {
+				if data[i+1] == '\n' {
+					return i + 2, data[:i], nil
+				}
+				return i + 1, data[:i], nil
+			}
+			if atEOF {
+				return i + 1, data[:i], nil
+			}
+			return 0, nil, nil
+		}
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
+// decodeSSEResponse parses OpenAI Chat Completions SSE frames incrementally
+// and accepts a terminal choice-less usage trailer after a stop finish_reason.
+func decodeSSEResponse(r io.Reader, receipt UsageReceipt, secret string, protected []string, limerickCompetition bool, maxBytes int64) (string, UsageReceipt, error) {
+	framingLimit := maxBytes * 32
+	if framingLimit > 64<<20 || framingLimit <= 0 {
+		framingLimit = 64 << 20
+	}
+	scanner := bufio.NewScanner(&sseLimitReader{r: r, remaining: framingLimit})
+	lineLimit := int(maxBytes) + 4
+	initial := 64 << 10
+	if lineLimit < initial {
+		initial = lineLimit
+	}
+	scanner.Buffer(make([]byte, 0, initial), lineLimit)
+	scanner.Split(splitSSELine)
+	var content strings.Builder
+	var id, model, finish string
+	var eventData []string
+	var eventBytes int64
+	done := false
+	handle := func(payload string) error {
+		payload = strings.TrimSpace(payload)
+		if payload == "" {
+			return nil
+		}
+		if payload == "[DONE]" {
+			done = true
+			return nil
+		}
+		var chunk struct {
+			ID      string          `json:"id"`
+			Model   string          `json:"model"`
+			Error   json.RawMessage `json:"error"`
+			Choices []struct {
+				Index *int `json:"index"`
+				Delta struct {
+					Content      *string           `json:"content"`
+					Refusal      json.RawMessage   `json:"refusal"`
+					ToolCalls    []json.RawMessage `json:"tool_calls"`
+					FunctionCall json.RawMessage   `json:"function_call"`
+				} `json:"delta"`
+				FinishReason *string `json:"finish_reason"`
+			} `json:"choices"`
+			Usage *struct {
+				Prompt *int `json:"prompt_tokens"`
+				Output *int `json:"completion_tokens"`
+				Total  *int `json:"total_tokens"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal([]byte(payload), &chunk) != nil || scanModelJSON(json.NewDecoder(strings.NewReader(payload)), false) != nil {
+			return errors.New("malformed/schema: invalid model response envelope")
+		}
+		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+			return errors.New("model response contains error")
+		}
+		if chunk.ID != "" {
+			id = chunk.ID
+		}
+		if chunk.Model != "" {
+			model = chunk.Model
+		}
+		if u := chunk.Usage; u != nil {
+			for _, count := range []*int{u.Prompt, u.Output, u.Total} {
+				if count != nil && *count < 0 {
+					return errors.New("malformed/schema: invalid model token usage")
+				}
+			}
+			if u.Prompt != nil {
+				v := *u.Prompt
+				receipt.PromptTokens = &v
+			}
+			if u.Output != nil {
+				v := *u.Output
+				receipt.OutputTokens = &v
+			}
+			if u.Total != nil {
+				v := *u.Total
+				receipt.TotalTokens = &v
+			}
+		}
+		if len(chunk.Choices) > 1 {
+			return fmt.Errorf("incomplete choice: expected 1, actual %d", len(chunk.Choices))
+		}
+		if len(chunk.Choices) == 0 {
+			return nil
+		}
+		choice := chunk.Choices[0]
+		if choice.Index == nil || *choice.Index != 0 {
+			return errors.New("malformed/schema: invalid stream choice index")
+		}
+		if refusal := strings.TrimSpace(string(choice.Delta.Refusal)); refusal != "" && refusal != "null" && refusal != `""` {
+			return errors.New("model refusal")
+		}
+		if len(choice.Delta.ToolCalls) > 0 || (len(choice.Delta.FunctionCall) > 0 && string(choice.Delta.FunctionCall) != "null") {
+			return errors.New("incomplete choice: tool/function call")
+		}
+		if choice.Delta.Content != nil && *choice.Delta.Content != "" {
+			if finish != "" {
+				return errors.New("malformed/schema: streaming content after finish")
+			}
+			delta := *choice.Delta.Content
+			if int64(content.Len())+int64(len(delta)) > maxBytes {
+				return errSSESizeLimit
+			}
+			content.WriteString(delta)
+		}
+		if choice.FinishReason != nil {
+			if err := finishReasonError(*choice.FinishReason); err != nil {
+				return err
+			}
+			if finish != "" {
+				return errors.New("malformed/schema: duplicate finish reason")
+			}
+			finish = *choice.FinishReason
+		}
+		return nil
+	}
+	dispatch := func() error {
+		if len(eventData) == 0 {
+			return nil
+		}
+		payload := strings.Join(eventData, "\n")
+		eventData = eventData[:0]
+		eventBytes = 0
+		return handle(payload)
+	}
+	for scanner.Scan() {
+		if err := scanner.Err(); err != nil {
+			return "", receipt, mapSSEReadError(err)
+		}
+		line := scanner.Bytes()
+		if int64(len(line)) > maxBytes {
+			return "", receipt, errSSESizeLimit
+		}
+		if !utf8.Valid(line) {
+			return "", receipt, errors.New("malformed/schema: invalid model response envelope")
+		}
+		if len(line) == 0 {
+			if err := dispatch(); err != nil {
+				return "", receipt, err
+			}
+			if done {
+				break
+			}
+			continue
+		}
+		if line[0] == ':' {
+			continue
+		}
+		field, value, _ := strings.Cut(string(line), ":")
+		value = strings.TrimPrefix(value, " ")
+		if field == "data" {
+			if len(eventData) > 0 {
+				eventBytes++
+			}
+			eventBytes += int64(len(value))
+			if eventBytes > maxBytes {
+				return "", receipt, errSSESizeLimit
+			}
+			eventData = append(eventData, value)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", receipt, mapSSEReadError(err)
+	}
+	if !done {
+		if len(eventData) > 0 {
+			return "", receipt, errors.New("malformed/schema: incomplete stream event")
+		}
+		return "", receipt, errors.New("incomplete response: missing stream terminator")
+	}
+	if finish == "" {
+		return "", receipt, finishReasonError("")
+	}
+	return finishModelResponse(receipt, content.String(), id, model, secret, protected, limerickCompetition)
 }
 
 // Reject ambiguous keys even in provider envelopes (which may include nulls

@@ -216,6 +216,16 @@ Legacy files use the same bypass list with `allowed_endpoints`. Each bypass endp
 
 For listed endpoints only, Chronicler sends `X-9Router-Token-Saver: off` on every model request (including reviews and rewrites), asking 9Router to disable RTK, Headroom, Ponytail and Caveman. This does not bypass the proxy or endpoint allowlists, guarantee that the proxy obeys the header, establish upstream model identity or billing, or prevent a configured provider/proxy from retaining or processing private inputs.
 
+### Optional OpenAI SSE streaming
+
+Opt in per requested route model ID in `config/models.toml` with the top-level list before any role, stage or document table:
+
+```toml
+streaming_models = ["kimi"]
+```
+
+Each entry must exactly match a requested route model ID in `Models`, a role configuration or a legacy tier configuration; role saves and tier resolution preserve the list. Unlisted models still send explicit `stream: false`. Listed requests send `stream: true` with `stream_options.include_usage: true` plus the same structured response format, effort and token budget. Chronicler accepts either `text/event-stream` SSE or a normal JSON response; SSE requires HTTP 200, ordered choice index 0 content deltas, a terminal `stop` finish reason, `[DONE]`, valid bounded usage and the existing content, refusal, tool-call, credential and identifier checks. Reasoning fields are ignored and not accumulated. SSE framing bytes (including comments, heartbeats and framing) are capped separately at 32× `max_response_bytes`, capped at 64 MiB, while assembled content and individual lines/events remain capped at `max_response_bytes`. The stream is parsed incrementally and returns at `[DONE]` after a `stop` finish reason (and any usage trailer) without waiting for body EOF; bytes after `[DONE]` are outside the protocol and ignored, and elapsed time covers parser completion. Non-SSE JSON responses keep the existing shared `max_response_bytes` wire cap. Errors, incomplete streams and oversized responses fail without partial edits or automatic retry.
+
 ## Upgrading and local API
 
 Back up the existing state, vault and configuration before upgrading. Existing private imports remain private, and existing linked runs remain managed; neither is implicitly converted to a standalone campaign. New local campaigns are explicit, with revisioned settings. Do not duplicate Scheduler campaigns or discard old release/attempt records to get around delivery protections. Existing installations do not need a Discord bot token unless using standalone Discord delivery. Remove `operator` and `password_file` from `config/config.toml`; there is no Basic-auth fallback. Configure `app_origin`, `discord_client_id`, `discord_client_secret_file` and `admins_file` as in setup, restart, and sign in with Discord.
