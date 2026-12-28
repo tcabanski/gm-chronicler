@@ -54,12 +54,18 @@ test('navigation stays in the viewport on Settings, page links and history acros
       assert.ok(box.x >= -1 && box.x + box.width <= viewport.width + 1, `${label}: navigation outside horizontal viewport ${JSON.stringify({box, viewport})}`)
     }
 
+    const assertVersion = async (page, label) => {
+      assert.equal(await page.getByText(/^v\d+\.\d+\.\d+$/).count(), 1, `${label}: build version label rendered once`)
+      assert.equal(await page.getByText(/^v\d+\.\d+\.\d+$/).isVisible(), true, `${label}: build version label visible`)
+    }
+
     const desktop = await browser.newPage({viewport:{width:1280,height:800}})
     desktop.setDefaultTimeout(10000)
     watch(desktop)
     const nav = desktop.getByRole('navigation')
     await desktop.goto(`${base}/`)
     await desktop.getByRole('heading', {name:'Morning report', exact:true}).waitFor()
+    await assertVersion(desktop, 'desktop morning')
     await assertNavInViewport(desktop, 'desktop morning')
     await nav.getByRole('link', {name:'Sessions', exact:true}).click()
     await desktop.getByRole('heading', {name:'Sessions', exact:true}).waitFor()
@@ -73,6 +79,7 @@ test('navigation stays in the viewport on Settings, page links and history acros
     preferenceMode = 'normal'
     releasePreferences()
     await desktop.getByRole('heading', {name:'Full recap', exact:true}).waitFor()
+    await assertVersion(desktop, 'desktop settings')
     await assertNavInViewport(desktop, 'desktop settings loaded')
     await desktop.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
     await assertNavInViewport(desktop, 'desktop settings scrolled')
@@ -119,6 +126,7 @@ test('navigation stays in the viewport on Settings, page links and history acros
     preferenceMode = 'normal'
     releasePreferences()
     await mobile.getByRole('heading', {name:'Full recap', exact:true}).waitFor()
+    await assertVersion(mobile, 'mobile settings')
     await assertNavInViewport(mobile, 'mobile settings loaded')
     assert.equal(await mobile.evaluate(() => window.scrollY), 0)
     await mobileNav.getByRole('link', {name:'Sessions', exact:true}).click()

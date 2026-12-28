@@ -147,6 +147,15 @@ aside {
   letter-spacing: -.035em;
 }
 
+.build-version {
+  margin-top: 2px;
+  font-size: .75rem;
+  line-height: 1.3;
+  letter-spacing: .04em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .masthead .muted, .sidebar-foot {
   font-size: .8rem;
   color: var(--muted);

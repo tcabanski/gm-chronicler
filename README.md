@@ -249,3 +249,9 @@ CGO_ENABLED=0 go build -trimpath -o .cache/gm-chronicler .
 # Optional isolated UI test, with existing Chromium installation:
 (cd web && CHROME_BIN="$(command -v chromium)" npm_config_cache=../.cache/npm npm test)
 ```
+
+### Web build version counter
+
+Web builds stamp the signed-in masthead with `v1.0.N`: `v1.0` comes from `web/package.json` and `N` is the last issued build serial persisted in `web/.build-counter` (ignored by Git and Docker). Each `npm run build` issues and displays the next serial starting at 0, even when source is unchanged. Vite dev displays the last issued serial, or 0 before any build, without creating or changing the counter. A malformed or unsafe counter fails closed instead of resetting.
+
+Set `GM_CHRONICLER_BUILD_COUNTER` to override the counter path for CI, scratch builds, or a persistent counter path on a clean clone; counters are per file and not synchronized across machines. Docker builds persist the counter in a BuildKit cache mount on the same builder, while Docker layer-cache hits reuse the previously built UI artifact and do not issue a new serial.

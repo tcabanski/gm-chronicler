@@ -2,6 +2,9 @@
 .cache
 web/node_modules
 web/dist
+web/.build-counter
+web/.build-counter.tmp
+web/.build-counter.lock
 state
 config
 vault

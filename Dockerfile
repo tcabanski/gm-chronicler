@@ -1,10 +1,12 @@
+# syntax=docker/dockerfile:1
 # SPDX-License-Identifier: GPL-3.0-or-later
 FROM node:24-alpine AS ui
 WORKDIR /build/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
-RUN npm run build
+RUN --mount=type=cache,id=gm-chronicler-build-counter,target=/build/web/.build-counter,sharing=locked \
+    GM_CHRONICLER_BUILD_COUNTER=/build/web/.build-counter/serial npm run build
 
 FROM golang:1.26-bookworm AS build
 WORKDIR /build

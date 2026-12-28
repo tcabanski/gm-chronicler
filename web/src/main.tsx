@@ -206,7 +206,7 @@ function App() {
     ? <PublicShell><section className="auth-panel"><p className="eyebrow">Session ledger</p><h1>Could not read ledger</h1><ErrorNotice error={query.error}/><button onClick={() => void query.refetch()}>Try again</button></section></PublicShell>
     : <PublicShell><section className="auth-panel"><p role="status">Opening ledger…</p></section></PublicShell>
   return <><a className="skip" href="#main">Skip to content</a><div className="shell">
-    <aside><div className="masthead"><p className="eyebrow">Campaign operations</p><div className="brand">GM Chronicler</div><p className="muted">The session ledger</p></div>
+    <aside><div className="masthead"><p className="eyebrow">Campaign operations</p><div className="brand">GM Chronicler</div><p className="build-version">{__BUILD_VERSION__}</p><p className="muted">The session ledger</p></div>
       <nav aria-label="Main navigation">{navigation.map(n => <a key={n.id} href={viewHref(n.id)} className={view === n.id ? 'active' : ''} aria-current={view === n.id ? 'page' : undefined} aria-disabled={libraryBusy || undefined} onClick={libraryBusy ? event => event.preventDefault() : undefined}>{n.name}{n.id === 'attention' && issues.length > 0 && <span className="count">{issues.length}</span>}</a>)}</nav>
       <div className="sidebar-foot"><span className="eyebrow">Publication policy</span><p>Private imports never publish. Standalone campaigns release manually; managed scans and live linked imports follow Scheduler policy.</p></div>
     </aside>
