@@ -268,7 +268,7 @@ func driveCleanupReady(r Run, data RunData) bool {
 
 // Trash only after verified delivery. Retain the frozen private archive either way.
 func (a *App) trashAfterDelivery(r *Run) error {
-	if r.Private || r.Standalone || a.cfg.TestMode {
+	if r.Private || r.Standalone || a.testModeEnabled() {
 		return nil
 	}
 	data, err := runData(*r)

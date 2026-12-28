@@ -145,7 +145,7 @@ func (a *App) nextPreviewHTTP(w http.ResponseWriter, req *http.Request) {
 		problem(w, 404, "Run not found")
 		return
 	}
-	if run.Private || run.Standalone || a.cfg.TestMode || !linkedID(run.CampaignID) {
+	if run.Private || run.Standalone || a.testModeEnabled() || !linkedID(run.CampaignID) {
 		problem(w, 404, "Managed linked run not found")
 		return
 	}

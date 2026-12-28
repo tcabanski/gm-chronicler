@@ -22,7 +22,7 @@ func (a *App) scheduler(writes bool) (*SchedulerClient, error) {
 	if token == "" || a.cfg.SchedulerURL == "" {
 		return nil, errors.New("Scheduler connection not configured")
 	}
-	return NewSchedulerClient(a.cfg.SchedulerURL, token, writes && !a.cfg.TestMode)
+	return NewSchedulerClient(a.cfg.SchedulerURL, token, writes && !a.testModeEnabled())
 }
 func completedSlot(s SchedulerSession, now time.Time) bool {
 	start, e := time.Parse(time.RFC3339, s.StartsAt)
@@ -234,7 +234,7 @@ func (a *App) scanRecordings(ctx context.Context, sc *SchedulerClient, backend s
 		}
 		sort.Slice(slots, func(i, j int) bool { return slots[i].StartsAt < slots[j].StartsAt })
 		campaignKey := c.ID
-		if a.cfg.TestMode {
+		if a.testModeEnabled() {
 			campaignKey = "test-" + hash([]byte(c.ID))
 		}
 		for _, s := range slots {
@@ -281,9 +281,9 @@ func (a *App) scanRecordings(ctx context.Context, sc *SchedulerClient, backend s
 					a.mu.Unlock()
 					return e
 				}
-				r = Run{ID: randomID(), Campaign: c.Name, CampaignID: campaignKey, Slot: s.ID, Date: start.In(a.loc).Format("2006-01-02"), Number: *s.Number, Private: a.cfg.TestMode, Mapping: map[string]string{}, Documents: []Document{}, Receipts: []Receipt{}, ModelRevision: rev}
+				r = Run{ID: randomID(), Campaign: c.Name, CampaignID: campaignKey, Slot: s.ID, Date: start.In(a.loc).Format("2006-01-02"), Number: *s.Number, Private: a.testModeEnabled(), Mapping: map[string]string{}, Documents: []Document{}, Receipts: []Receipt{}, ModelRevision: rev}
 			}
-			r.Private = r.Private || a.cfg.TestMode
+			r.Private = r.Private || a.testModeEnabled()
 			r.Destination = destination(r, settings)
 			r.Status = "waiting"
 			r.Reason = "Waiting for a unique stable recording"

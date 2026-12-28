@@ -18,7 +18,7 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
   const streams = new Set(), writes=[]
   let campaigns = null // Legacy fixture initially has no campaign directory.
   let linkedSessions = [{id:'session-12',number:12,date:'2026-12-18',title:'A long journey through the northern mountains and beyond the forgotten keep'}]
-  let sessionsUnavailable = false, importUnavailable = false
+  let sessionsUnavailable = false, importUnavailable = false, testModeFailure = ''
   let preview = {state:'Ready',number:13,startsAt:'2026-12-25T19:30:00Z',title:{action:'update',current:'Old title',proposed:'New title'},teaser:{action:'keep',current:'Current teaser',proposed:'Current teaser'},token:'preview-token-ready'}
   let previewFailures = 0
   const previewRequests = []
@@ -87,6 +87,13 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
         preferences={...preferences,revision:models.revision,preferences:next}
         return res.end(JSON.stringify(preferences))
       }
+      if (url.pathname === '/api/settings/test-mode') {
+        if (testModeFailure) {const error = testModeFailure; testModeFailure = ''; res.statusCode = 409; return res.end(JSON.stringify({error}))}
+        const enabled = JSON.parse(body)
+        assert.equal(typeof enabled, 'boolean')
+        snapshot.testMode = enabled; snapshot.testModeBlocked = ''
+        return res.end(JSON.stringify({testMode:enabled,testModeBlocked:''}))
+      }
       if (url.pathname.endsWith('/action')) {const target=snapshot.runs.find(r=>r.id===url.pathname.split('/')[3]);const action=JSON.parse(body);assert.equal(action.version,target.version);assert.ok(action.actionId.length>12);if(action.action==='edit'){const doc=target.documents.find(d=>d.kind===action.kind);assert.equal(action.revision,doc.revision);doc.text=action.text;doc.revision++}else if(action.action==='accept'){target.documents[0].state='accepted with warnings'}else if(action.action==='approve'){assert.ok(!target.standalone || (!target.private && !snapshot.testMode));target.approved=true;target.status='approved'}else if(action.action==='map'){target.mapping=action.mapping;target.status='ready'}else if(action.action==='generate'){target.status='running'}else if(action.action==='retry evidence'){assert.equal(target.canRetryEvidence,true);target.status='ready';target.canRetryEvidence=false;target.reason='Evidence checkpoint saved. Drafting paused.'};target.version++}
       return res.end('{}')
     }
@@ -115,7 +122,8 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
     await page.getByRole('heading',{name:'Settings',exact:true}).waitFor()
     await page.getByText('Live updates',{exact:true}).waitFor()
     assert.equal(await settings.getAttribute('aria-current'),'page')
-    await page.getByText('Enabled — no external publication').waitFor()
+    await page.locator('.test-mode-settings').getByText('Test mode is enabled.').waitFor()
+    assert.equal(await page.locator('dl').getByText('Test mode',{exact:true}).count(),0)
     await page.getByText('/config/config.toml',{exact:true}).waitFor()
     assert.ok(!(await page.locator('main').innerText()).includes(snapshot.csrf))
     async function widths() {
@@ -132,9 +140,36 @@ test('ledger flow, responsive sizing, conflict and private release safety', asyn
       }
     }
     await widths()
+    const disableTestMode = page.getByRole('button',{name:'Disable Test mode',exact:true})
+    assert.equal(await disableTestMode.isEnabled(),true)
+    await page.getByText('Existing private imports stay private.',{exact:false}).waitFor()
+    snapshot.testModeBlocked='Wait for in-progress session work or publication to finish before changing Test mode.'
+    for(const stream of streams)stream.write('data: {"sequence":90}\n\n')
+    await page.getByText(snapshot.testModeBlocked).waitFor()
+    assert.equal(await page.getByText('Test mode was not changed.').count(),0)
+    assert.equal(await disableTestMode.isDisabled(),true)
+    await widths()
+    // Clear busy without an SSE event: Settings refetches while snapshot reports blocked.
+    snapshot.testModeBlocked=''
+    await page.waitForFunction(()=>{const b=document.querySelector('.test-mode-settings button');return b && !b.disabled})
+    testModeFailure='fixture save failed'
+    await page.getByRole('button',{name:'Disable Test mode',exact:true}).click()
+    const saveError = page.getByRole('alert').filter({hasText:'Test mode save failed'})
+    await saveError.waitFor()
+    assert.equal(await saveError.innerText(),'Test mode save failed (fixture save failed). Refresh the ledger to confirm the saved state before retrying.')
+    assert.equal(snapshot.testMode,true)
+    assert.equal(await page.getByRole('button',{name:'Disable Test mode',exact:true}).isEnabled(),true)
+    await page.getByRole('button',{name:'Disable Test mode',exact:true}).click()
+    await page.getByRole('button',{name:'Enable Test mode',exact:true}).waitFor()
+    assert.equal(snapshot.testMode,false)
+    await page.locator('.test-mode-settings').getByText(/Test mode is disabled/).waitFor()
+    await page.getByRole('button',{name:'Enable Test mode',exact:true}).click()
+    await page.getByRole('button',{name:'Disable Test mode',exact:true}).waitFor()
+    assert.equal(snapshot.testMode,true)
+    await widths()
     snapshot.automation=true; snapshot.testMode=false; snapshot.scanConfigured=true
     for(const stream of streams)stream.write('data: {"sequence":2}\n\n')
-    await page.getByText('Disabled',{exact:true}).waitFor()
+    await page.locator('.test-mode-settings').getByText('Test mode is disabled.').waitFor()
     await page.getByText('2026-12-22 · 01:00 UTC',{exact:true}).waitFor()
     await page.getByRole('link',{name:'Morning report',exact:true}).click()
     await page.getByText('Live updates',{exact:true}).waitFor()

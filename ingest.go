@@ -98,6 +98,7 @@ func sourceView(s Source) SourceView {
 	return v
 }
 func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
+	testMode := a.testModeEnabled()
 	req.Body = http.MaxBytesReader(w, req.Body, 512<<20)
 	reader, e := req.MultipartReader()
 	if e != nil {
@@ -201,7 +202,7 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	liveLinked := linked && !privateTest && !a.cfg.TestMode
+	liveLinked := linked && !privateTest && !testMode
 	format := ".zip"
 	var s Source
 	s, e = LoadSource(f.Name())
@@ -252,6 +253,10 @@ func (a *App) importRun(w http.ResponseWriter, req *http.Request) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if linked && !privateTest && a.testModeEnabled() != testMode {
+		problem(w, 409, "Test mode changed during import; refresh and retry")
+		return
+	}
 	if liveLinked {
 		runs, err := a.runs()
 		if err != nil {

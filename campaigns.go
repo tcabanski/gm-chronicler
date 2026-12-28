@@ -234,7 +234,7 @@ func (a *App) saveCampaign(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) validateLocal(r Run) error {
-	if !r.Standalone || r.Attempt != 0 || r.Private || a.cfg.TestMode {
+	if !r.Standalone || r.Attempt != 0 || r.Private || a.testModeEnabled() {
 		return errors.New("Not a live standalone run")
 	}
 	c, err := a.localCampaign(r.CampaignID)
@@ -284,7 +284,7 @@ func (a *App) freezeLocal(r *Run, data *RunData, fields map[string]string) error
 	if err = a.validateCampaign(c); err != nil {
 		return err
 	}
-	r.Standalone, r.Private = true, a.cfg.TestMode
+	r.Standalone, r.Private = true, a.testModeEnabled()
 	r.Campaign, r.CampaignID = c.Name, c.ID
 	if r.Private {
 		r.CampaignID = "test-" + c.ID

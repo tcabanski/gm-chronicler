@@ -99,7 +99,7 @@ func (a *App) workRequiresClaim(r Run) bool {
 }
 
 func (a *App) claim(r *Run) error {
-	if r.Private || r.Standalone || a.cfg.TestMode {
+	if r.Private || r.Standalone || a.testModeEnabled() {
 		return nil
 	}
 	data, e := runData(*r)
@@ -157,7 +157,7 @@ func (a *App) prepareReleaseToken(r *Run, token string, requireToken bool) error
 			return e
 		}
 	}
-	if r.Private || a.cfg.TestMode {
+	if r.Private || a.testModeEnabled() {
 		return nil
 	}
 	if !allAccepted(*r) || hasEffects(*r) {
@@ -413,7 +413,7 @@ func (a *App) publish(r *Run) error {
 	if e := editionTeaserError(*r); e != nil {
 		return e
 	}
-	if r.Private || a.cfg.TestMode || !r.Approved || !allAccepted(*r) || !r.Standalone && r.Attempt < 1 {
+	if r.Private || a.testModeEnabled() || !r.Approved || !allAccepted(*r) || !r.Standalone && r.Attempt < 1 {
 		return errors.New("Approved edition and active delivery authorization required")
 	}
 	if r.Standalone {

@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -167,14 +168,97 @@ type App struct {
 	sessions        map[string]authSession
 	authHTTP        *http.Client
 	loc             *time.Location
-	mu              sync.Mutex // serializes state transitions and admission, never remote calls
-	scanning        bool
-	active          map[string]bool
-	lock            *os.File
-	driveMu         sync.Mutex
-	driveAuth       *driveauth.Source
-	progressMu      sync.Mutex
-	progressPending map[string]SchedulerProgress
+	mu               sync.Mutex // serializes state transitions and admission, never remote calls
+	scanning         bool
+	active           map[string]bool
+	liveActive       map[string]bool
+	lock             *os.File
+	driveMu          sync.Mutex
+	driveAuth        *driveauth.Source
+	progressMu       sync.Mutex
+	progressPending  map[string]SchedulerProgress
+	testModeOverride atomic.Pointer[bool]
+}
+
+const (
+	testModeSettingKey    = "test_mode"
+	testModeScanBusy      = "Wait for the current scan to finish before changing Test mode."
+	testModeWorkBusy      = "Wait for in-progress session work or publication to finish before changing Test mode."
+	testModeProgressBusy  = "Wait for in-progress Scheduler progress updates to finish before changing Test mode."
+)
+
+// TOML supplies the bootstrap default. A saved runtime override takes precedence.
+func (a *App) testModeEnabled() bool {
+	if v := a.testModeOverride.Load(); v != nil {
+		return *v
+	}
+	return a.cfg.TestMode
+}
+
+func (a *App) setTestModeOverride(v bool) {
+	a.testModeOverride.Store(&v)
+}
+
+func (a *App) loadTestMode() error {
+	var raw string
+	err := a.db.QueryRow(`SELECT value FROM settings WHERE key=?`, testModeSettingKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch raw {
+	case "true":
+		a.setTestModeOverride(true)
+	case "false":
+		a.setTestModeOverride(false)
+	default:
+		log.Print("invalid stored test mode; failing closed with test mode enabled")
+		a.setTestModeOverride(true)
+	}
+	return nil
+}
+
+func (a *App) markActiveLocked(id string, live bool) {
+	if a.active == nil {
+		a.active = map[string]bool{}
+	}
+	a.active[id] = true
+	if live {
+		if a.liveActive == nil {
+			a.liveActive = map[string]bool{}
+		}
+		a.liveActive[id] = true
+	}
+}
+
+func (a *App) clearActiveLocked(id string) {
+	delete(a.active, id)
+	delete(a.liveActive, id)
+}
+
+// Caller holds a.mu. progressMu may be acquired only after a.mu.
+func (a *App) testModeWorkBlockedLocked() string {
+	if a.scanning {
+		return testModeScanBusy
+	}
+	if len(a.liveActive) > 0 {
+		return testModeWorkBusy
+	}
+	return ""
+}
+
+func (a *App) testModeBlockedLocked() string {
+	if reason := a.testModeWorkBlockedLocked(); reason != "" {
+		return reason
+	}
+	a.progressMu.Lock()
+	defer a.progressMu.Unlock()
+	if len(a.progressPending) > 0 {
+		return testModeProgressBusy
+	}
+	return ""
 }
 
 func randomID() string {
@@ -306,6 +390,10 @@ func openApp(c Config) (*App, error) {
 		return nil, e
 	}
 	a := &App{cfg: c, db: db, clientSecret: clientSecret, adminIDs: adminIDs, authStates: map[string]time.Time{}, sessions: map[string]authSession{}, authHTTP: newAuthHTTPClient(), loc: loc, active: map[string]bool{}, lock: lock}
+	if e = a.loadTestMode(); e != nil {
+		db.Close()
+		return nil, e
+	}
 	if _, _, e = a.currentModels(); e != nil {
 		db.Close()
 		return nil, e
@@ -512,7 +600,7 @@ func (a *App) currentModels() ([]byte, string, error) {
 func (a *App) publicRun(r Run) Run {
 	r.CanRetryEvidence = false
 	data, err := runData(r)
-	if evidenceRetryCandidate(r) && !a.active[r.ID] && (!a.cfg.TestMode || r.Private) && err == nil && a.localManagedAllowed(r, data) {
+	if evidenceRetryCandidate(r) && !a.active[r.ID] && (!a.testModeEnabled() || r.Private) && err == nil && a.localManagedAllowed(r, data) {
 		_, _, _, _, _, _, retryErr := a.evidenceRetryInputs(r)
 		r.CanRetryEvidence = retryErr == nil
 	}
@@ -559,6 +647,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("PUT /api/models", a.putModels)
 	mux.HandleFunc("GET /api/models/preferences", a.getModelPreferences)
 	mux.HandleFunc("PUT /api/models/preferences", a.putModelPreferences)
+	mux.HandleFunc("PUT /api/settings/test-mode", a.putTestMode)
 	mux.HandleFunc("POST /api/import", a.importRun)
 	mux.HandleFunc("GET /api/campaigns", a.getCampaigns)
 	mux.HandleFunc("GET /api/campaigns/{id}/sessions", a.getLinkedSessions)
@@ -687,7 +776,57 @@ func (a *App) snapshot(w http.ResponseWriter, r *http.Request) {
 		problem(w, 500, "Model revision unavailable")
 		return
 	}
-	respond(w, map[string]any{"runs": runs, "events": ev, "sequence": seq, "nextScan": a.nextScan(time.Now()).Format(time.RFC3339), "csrf": session.csrf, "modelsRevision": rev, "testMode": a.cfg.TestMode, "automation": a.cfg.Automation, "scanning": a.scanning, "scanConfigured": a.scanConfigured()})
+	respond(w, map[string]any{"runs": runs, "events": ev, "sequence": seq, "nextScan": a.nextScan(time.Now()).Format(time.RFC3339), "csrf": session.csrf, "modelsRevision": rev, "testMode": a.testModeEnabled(), "testModeBlocked": a.testModeBlockedLocked(), "automation": a.cfg.Automation, "scanning": a.scanning, "scanConfigured": a.scanConfigured()})
+}
+
+func (a *App) putTestMode(w http.ResponseWriter, r *http.Request) {
+	var raw json.RawMessage
+	if decode(w, r, &raw) != nil {
+		problem(w, 400, "Test mode must be true or false")
+		return
+	}
+	value := strings.TrimSpace(string(raw))
+	if value != "true" && value != "false" {
+		problem(w, 400, "Test mode must be true or false")
+		return
+	}
+	enabled := value == "true"
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if reason := a.testModeWorkBlockedLocked(); reason != "" {
+		problem(w, 409, reason)
+		return
+	}
+	a.progressMu.Lock()
+	defer a.progressMu.Unlock()
+	if len(a.progressPending) > 0 {
+		problem(w, 409, testModeProgressBusy)
+		return
+	}
+	detail := "Operator disabled test mode"
+	if enabled {
+		detail = "Operator enabled test mode"
+	}
+	tx, err := a.db.Begin()
+	if err != nil {
+		problem(w, 500, "Test mode not saved")
+		return
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, testModeSettingKey, value); err != nil {
+		problem(w, 500, "Test mode not saved")
+		return
+	}
+	if _, err = tx.Exec(`INSERT INTO events(run,at,stage,detail) VALUES(?,?,?,?)`, "", stamp(), "test mode", detail); err != nil {
+		problem(w, 500, "Test mode not saved")
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		problem(w, 500, "Test mode not saved")
+		return
+	}
+	a.setTestModeOverride(enabled)
+	respond(w, map[string]any{"testMode": enabled, "testModeBlocked": ""})
 }
 func (a *App) stream(w http.ResponseWriter, r *http.Request) {
 	session, ok := requestSession(r)

@@ -47,13 +47,17 @@ func progressFor(r Run, event string) (SchedulerProgress, bool) {
 // state lock; persisted run versions provide sequences even across restarts.
 func (a *App) queueProgress(r Run, event string) {
 	p, ok := progressFor(r, event)
-	if a.cfg.TestMode || !ok {
+	if !ok {
 		return
 	}
 	if data, err := runData(r); err != nil || !a.localManagedAllowed(r, data) {
 		return
 	}
 	a.progressMu.Lock()
+	if a.testModeEnabled() {
+		a.progressMu.Unlock()
+		return
+	}
 	if a.progressPending == nil {
 		a.progressPending = make(map[string]SchedulerProgress)
 	}
@@ -80,7 +84,7 @@ func (a *App) sendProgress(id string) {
 				allowed = a.localManagedAllowed(r, data)
 			}
 		}
-		if err == nil && allowed && r.Attempt == p.Attempt && !r.Private && !r.Standalone && receiptState(r, "Scheduler claim") == "claimed" {
+		if err == nil && allowed && !a.testModeEnabled() && r.Attempt == p.Attempt && !r.Private && !r.Standalone && receiptState(r, "Scheduler claim") == "claimed" {
 			if receiptState(r, "Scheduler result") != "verified" {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				if sc, err := a.scheduler(true); err == nil {

@@ -42,7 +42,7 @@ func isManualUpload(r Run) bool {
 }
 
 func (a *App) automaticEnabled(r Run) bool {
-	if r.Private || r.Standalone || a.cfg.TestMode || !a.cfg.Automation || r.OperatorAssisted || !slices.Contains(a.cfg.AutoCampaigns, r.CampaignID) {
+	if r.Private || r.Standalone || a.testModeEnabled() || !a.cfg.Automation || r.OperatorAssisted || !slices.Contains(a.cfg.AutoCampaigns, r.CampaignID) {
 		return false
 	}
 	data, err := runData(r)
@@ -51,7 +51,7 @@ func (a *App) automaticEnabled(r Run) bool {
 
 func (a *App) manualAutomaticEnabled(r Run) bool {
 	data, err := runData(r)
-	if err != nil || !data.ManualUpload || r.Private || r.Standalone || a.cfg.TestMode {
+	if err != nil || !data.ManualUpload || r.Private || r.Standalone || a.testModeEnabled() {
 		return false
 	}
 	return a.managedRecording(r, data) && automaticPolicy(data)
@@ -196,7 +196,7 @@ func (a *App) startAutomaticLocked(r *Run, s Source) error {
 	if err = a.save(r, "automatic generation", r.Reason); err != nil {
 		return err
 	}
-	a.active[r.ID] = true
+	a.markActiveLocked(r.ID, !r.Private)
 	go a.runWork(r.ID, "automatic", Action{})
 	return nil
 }

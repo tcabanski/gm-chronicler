@@ -19,7 +19,7 @@ const localDiscordAPI = "https://discord.com/api/v10"
 var errLocalDiscordUncertain = errors.New("Standalone Discord delivery uncertain; reconcile manually before continuing, do not resend")
 
 func (a *App) deliverLocalNotes(ctx context.Context, r *Run, files []SchedulerAttachment) error {
-	if !r.Standalone || r.Private || a.cfg.TestMode || r.Attempt != 0 || receiptState(*r, "Scheduler claim") != "" || !r.Approved || !allAccepted(*r) {
+	if !r.Standalone || r.Private || a.testModeEnabled() || r.Attempt != 0 || receiptState(*r, "Scheduler claim") != "" || !r.Approved || !allAccepted(*r) {
 		return errors.New("Approved standalone edition required for Discord delivery")
 	}
 	switch receiptState(*r, localDiscordReceiptName) {

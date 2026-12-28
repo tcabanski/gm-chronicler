@@ -39,7 +39,7 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 		problem(w, 404, "Run not found")
 		return
 	}
-	if a.cfg.TestMode && !r.Private {
+	if a.testModeEnabled() && !r.Private {
 		problem(w, 409, "Existing live runs are read-only in test mode")
 		return
 	}
@@ -189,11 +189,11 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 		// Linked approval may reserve and checkpoint a Scheduler claim. Keep
 		// this run reserved while allowing checkpoints and unrelated requests.
 		r.OperatorAssisted = true
-		a.active[id] = true
+		a.markActiveLocked(id, !r.Private)
 		a.mu.Unlock()
 		e = a.prepareReleaseWithToken(&r, in.NextToken)
 		a.mu.Lock()
-		delete(a.active, id)
+		a.clearActiveLocked(id)
 		if e != nil {
 			break
 		}
@@ -208,7 +208,7 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 			e = errors.New("Approve the exact reviewed edition first")
 			break
 		}
-		if r.Private || a.cfg.TestMode {
+		if r.Private || a.testModeEnabled() {
 			e = errors.New("Private imports and test mode cannot publish")
 			break
 		}
@@ -245,7 +245,7 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 	if _, e = tx.Exec(`INSERT INTO actions VALUES(?,?,?)`, in.ActionID, id, digest); e == nil {
 		e = a.saveTx(tx, &r, in.Action, detail)
 	}
-	if e == nil && in.Action == "map" && !r.Private && !r.Standalone && !a.cfg.TestMode {
+	if e == nil && in.Action == "map" && !r.Private && !r.Standalone && !a.testModeEnabled() {
 		e = rememberMapping(tx, r.CampaignID, confirmed)
 	}
 	if e == nil {
@@ -257,7 +257,7 @@ func (a *App) actionHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	a.queueProgress(r, in.Action)
 	if work != "" {
-		a.active[id] = true
+		a.markActiveLocked(id, !r.Private)
 		go a.runWork(id, work, in)
 	}
 	respond(w, a.publicRun(r))
@@ -337,7 +337,7 @@ func (a *App) checkpoint(r *Run, stage, detail string) error {
 	return a.save(r, stage, detail)
 }
 func (a *App) runWork(id, work string, in Action) {
-	defer func() { a.mu.Lock(); delete(a.active, id); a.mu.Unlock() }()
+	defer func() { a.mu.Lock(); a.clearActiveLocked(id); a.mu.Unlock() }()
 	r, e := a.load(id)
 	if e != nil {
 		return

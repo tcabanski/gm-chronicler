@@ -23,6 +23,8 @@ automation = false
 auto_campaigns = []
 auto_publish = false
 first_managed_date = ""
+# Bootstrap default. A runtime override saved in Settings is stored in SQLite
+# state, takes precedence across restarts and never rewrites this file.
 test_mode = true
 scheduler_url = ""
 scheduler_token_file = ""

@@ -126,7 +126,7 @@ function App() {
   const [logoutError, setLogoutError] = useState('')
   const restoring = useRef(false)
   const heading = useRef<HTMLElement>(null)
-  const query = useQuery({queryKey: snapshotKey, queryFn: () => request<Snapshot>('/snapshot'), enabled: !signedOut})
+  const query = useQuery({queryKey: snapshotKey, queryFn: () => request<Snapshot>('/snapshot'), enabled: !signedOut, refetchInterval: query => view === 'settings' && !!query.state.data?.testModeBlocked ? 1000 : false})
   const authError = query.error instanceof AuthError
   const authenticated = !!query.data && !signedOut && !authError
   const loseAuth = useCallback(() => {
@@ -226,10 +226,37 @@ function App() {
         {view === 'import' && <ImportForm key={route.campaignId ?? 'private'} campaignId={route.campaignId} campaignType={route.campaignType} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty} campaignsHref={viewHref('campaigns')}/>}
         {view === 'models' && <ModelsEditor csrf={snapshot.csrf} stale={stale} currentRevision={snapshot.modelsRevision} setDirty={setDirty} workflowHref={viewHref('workflow')}/>}
         {view === 'workflow' && <ProcessingView key={route.runId || 'workflow'} runs={runs} initialRunId={route.runId} workbenchHref={id => viewHref('workbench', id)} modelsHref={viewHref('models')} onSelect={id => window.location.assign(viewHref('workflow', id))}/>}
-        {view === 'settings' && <><Heading eyebrow="Installation" title="Settings">Read-only installation status. Change installation settings on the server; model routes are edited in Models.</Heading><section className="panel"><h2>Installed configuration</h2><dl className="settings-grid"><div><dt>Nightly automation</dt><dd>{snapshot.scanConfigured === false ? 'Scan not configured (optional)' : snapshot.automation === undefined ? 'Not reported' : snapshot.automation ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Test mode</dt><dd>{snapshot.testMode === undefined ? 'Not reported' : snapshot.testMode ? 'Enabled — no external publication' : 'Disabled'}</dd></div><div><dt>Next scan</dt><dd>{nextScan(snapshot)}</dd></div><div><dt>Config location</dt><dd><code>/config/config.toml</code> <span className="muted">(default; active path not reported)</span></dd></div></dl></section><PreferencesEditor csrf={snapshot.csrf} stale={stale} setDirty={setDirty}/></>}
+        {view === 'settings' && <><Heading eyebrow="Installation" title="Settings">Installation status and runtime safety controls. Model routes are edited in Models.</Heading><section className="panel"><h2>Installed configuration</h2><dl className="settings-grid"><div><dt>Nightly automation</dt><dd>{snapshot.scanConfigured === false ? 'Scan not configured (optional)' : snapshot.automation === undefined ? 'Not reported' : snapshot.automation ? 'Enabled' : 'Disabled'}</dd></div><div><dt>Next scan</dt><dd>{nextScan(snapshot)}</dd></div><div><dt>Config location</dt><dd><code>/config/config.toml</code> <span className="muted">(default; active path not reported)</span></dd></div></dl></section><TestModeSettings snapshot={snapshot} csrf={snapshot.csrf} stale={stale}/><PreferencesEditor csrf={snapshot.csrf} stale={stale} setDirty={setDirty}/></>}
         {view === 'library' && <SourceLibrary csrf={snapshot.csrf} stale={stale} setDirty={setDirty} setNavigationBusy={setLibraryBusy}/>}
       {view === 'workbench' && (() => {const run = runs.find(r => r.id === route.runId); return run ? <Workbench key={run.id} run={run} csrf={snapshot.csrf} stale={stale} testMode={!!snapshot.testMode} setDirty={setDirty}/> : <><Heading eyebrow="Workbench" title="Session not found"/><a className="button" href={viewHref('sessions')}>Return to sessions</a></>})()}
     </main></div></>
+}
+
+function TestModeSettings({snapshot, csrf, stale}: {snapshot: Snapshot; csrf: string; stale: boolean}) {
+  const qc = useQueryClient()
+  const mutation = useMutation({
+    mutationFn: (enabled: boolean) => request<{testMode: boolean; testModeBlocked?: string}>('/settings/test-mode', json('PUT', csrf, enabled)),
+    onSuccess: data => {
+      qc.setQueryData<Snapshot>(snapshotKey, old => old ? {...old, testMode: data.testMode, testModeBlocked: data.testModeBlocked ?? ''} : old)
+      void qc.invalidateQueries({queryKey: snapshotKey})
+    },
+    onError: () => { void qc.invalidateQueries({queryKey: snapshotKey}) },
+  })
+  const known = snapshot.testMode !== undefined
+  const blocked = snapshot.testModeBlocked ?? ''
+  const locked = !known || stale || !!blocked || mutation.isPending
+  const action = !known ? 'Test mode state unavailable' : mutation.isPending ? 'Saving Test mode…' : snapshot.testMode ? 'Disable Test mode' : 'Enable Test mode'
+  return <section className="panel test-mode-settings" aria-labelledby="test-mode-heading">
+    <div className="section-heading"><div><p className="eyebrow">Runtime safety</p><h2 id="test-mode-heading">Test mode</h2></div></div>
+    <p>Test mode is <strong>{!known ? 'not reported' : snapshot.testMode ? 'enabled' : 'disabled'}</strong>. {!known && 'Refresh the ledger to load its saved state.'}</p>
+    <p className="muted">Existing private imports stay private. Turning Test mode on or off does not change automation or publishing settings.</p>
+    {blocked && <p className="notice" role="status">{blocked}</p>}
+    {stale && <p className="muted" role="status">Updates are interrupted. Refresh the ledger before changing Test mode.</p>}
+    {mutation.isPending && <p role="status">Saving Test mode setting…</p>}
+    {mutation.isError && <p role="alert" className="notice">Test mode save failed ({mutation.error.message}). Refresh the ledger to confirm the saved state before retrying.</p>}
+    {mutation.isSuccess && <p role="status" className="muted">Test mode saved.</p>}
+    <button type="button" className="primary" disabled={locked} aria-busy={mutation.isPending} onClick={() => mutation.mutate(!snapshot.testMode)}>{action}</button>
+  </section>
 }
 
 function ImportForm({campaignId, campaignType, csrf, stale, testMode, setDirty, campaignsHref}: {campaignId:string|null; campaignType:CampaignType|null; csrf:string; stale:boolean; testMode:boolean; setDirty:(dirty:boolean)=>void; campaignsHref:string}) {
