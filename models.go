@@ -1557,11 +1557,11 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 	switch {
 	case kind == "limerick":
 		prompt = reviewPromptStart + "Major: material factual error or omission, uncertainty about accuracy or safety, or required-form failure. Minor: actionable nonmaterial factual error. Verse craft preferences and counts alone are not defects.\n" + reviewPromptEnd
-		version += "-limerick-v1"
+		version += "-limerick-v2"
 	case bootstrap:
 		version += "-bootstrap-v1"
 	case isProseOpener(kind):
-		version += "-prose-v1"
+		version += "-prose-v2"
 	}
 	prompt += "\n" + formatPrompt(kind, input.ChronicleMode)
 	if usesRecapNarration(kind) {
@@ -1605,14 +1605,14 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 	if narrativeRestraint(kind) {
 		prompt += "\n" + narrativeReviewPrompt
 	}
-	if isProseOpener(kind) {
-		prompt += "\n" + proseReviewPrompt
-	} else if kind == "limerick" {
-		prompt += "\n" + limerickReviewPrompt
-	}
 	if outlined {
 		prompt += "\n" + outlinedFinalReviewPrompt
 		version += "-outlined-v1"
+	}
+	if kind == "limerick" {
+		prompt += "\n" + limerickReviewPrompt
+	} else if isProseOpener(kind) {
+		prompt += "\n" + proseReviewPrompt
 	}
 	if correction != "" {
 		prompt += "\nPrevious review failed local validation: " + reviewCorrection(correction) + ". Return a fresh independent review of the same candidate and sources, with explicit findings, verification, and exact non-recap citations. Do not relax the review rules."

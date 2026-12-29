@@ -734,6 +734,9 @@ func (a *App) projectEvent(event Event, secrets []string) processingEvent {
 		case exactSafeStageDetail(detail):
 			out.Outcome = detail
 			recognized = true
+		case safeOutlineRejectedDetail(detail):
+			out.Outcome = detail
+			recognized = true
 		case evidenceCuesPattern.MatchString(detail), analysisCuesPattern.MatchString(detail), evidenceExcludedPattern.MatchString(detail), evidenceRequestPattern.MatchString(detail):
 			out.Outcome = detail
 			recognized = true

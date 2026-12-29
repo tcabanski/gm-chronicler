@@ -421,7 +421,7 @@ func TestWholeGenerate(t *testing.T) {
 				t.Error("bad writer request")
 			}
 			if in.Kind == "full" {
-				if len(in.Dialogue) != 8 || !in.Dialogue[0].Recap || len(in.SourceCues) != 0 || len(in.Evidence) != 1 || len(in.Evidence[0].Facts) != 7 || in.Outline == nil || in.Outline.Version != outlineVersion || strings.Contains(body, "scene_plan") {
+				if len(in.Dialogue) != 8 || !in.Dialogue[0].Recap || len(in.SourceCues) != 0 || len(in.Evidence) != 1 || len(in.Evidence[0].Facts) != 7 || in.Outline == nil || in.Outline.Version != outlineCanonicalVersion || strings.Contains(body, "scene_plan") {
 					t.Error("full writer missing compact marked dialogue or outline backbone")
 				}
 				if strings.HasPrefix(request.Messages[0].Content, compressorVersion+"\n") {
@@ -442,7 +442,7 @@ func TestWholeGenerate(t *testing.T) {
 			if in.Backbone != "The party left." || len(in.Dialogue) != 0 || len(in.Evidence) != 0 || strings.Contains(body, adjacent) || strings.Contains(body, chatter) {
 				t.Error("derived writer received unaccepted sources")
 			}
-			if in.Kind == "teaser" && in.Outline != nil || in.Kind != "teaser" && (in.Outline == nil || in.Outline.Version != outlineVersion) {
+			if in.Kind == "teaser" && in.Outline != nil || in.Kind != "teaser" && (in.Outline == nil || in.Outline.Version != outlineCanonicalVersion) {
 				t.Error("derived writer outline disclosure wrong", in.Kind)
 			}
 			switch {

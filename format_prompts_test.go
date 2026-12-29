@@ -41,9 +41,9 @@ func TestFormatPromptRequests(t *testing.T) {
 			case tc.kind == "teaser":
 				version += "-teaser-v1"
 			case tc.style == "limerick":
-				version += "-limerick-v1"
+				version += "-limerick-v2"
 			case short:
-				version += "-prose-v1"
+				version += "-prose-v2"
 			}
 			calls := 0
 			var firstReviewData string
@@ -78,7 +78,7 @@ func TestFormatPromptRequests(t *testing.T) {
 					{fullDraftPrompt, tc.kind == "full" && calls == 1},
 					{fullReviewDetailPrompt, tc.kind == "full" && calls > 2},
 					{narrativeReviewPrompt, restrained && calls > 2},
-					{proseReviewPrompt, prose && calls > 2},
+					{proseReviewPrompt, (prose || tc.style == "limerick") && calls > 2},
 					{narrativeEditPrompt, restrained && calls == 2},
 					{limerickExamples, tc.style == "limerick" && calls <= 2},
 					{limerickReviewPrompt, tc.style == "limerick" && calls > 2},
@@ -299,6 +299,76 @@ func TestRecapNarrationPromptPolicy(t *testing.T) {
 				t.Errorf("%s lacks %q", name, phrase)
 			}
 		}
+	}
+}
+
+func TestOmissionCalibrationPrompts(t *testing.T) {
+	phrases := []string{
+		"who acted", "what happened", "a pivotal choice", "what changed", "where play resumes",
+		"checklist", "incidental logistics", "research details", "routine mechanics", "stylistic preferences",
+		"consequence", "compact local fix", "overrides broader omission rules", "narrows omission findings only",
+	}
+	for _, phrase := range phrases {
+		for name, prompt := range map[string]string{"short opener": proseReviewPrompt, "outline": outlineReviewPrompt, "limerick verse": limerickReviewPrompt} {
+			if !strings.Contains(prompt, phrase) {
+				t.Errorf("%s review calibration lacks %q", name, phrase)
+			}
+		}
+	}
+	for _, phrase := range []string{"accepted full recap controls derived formats", "correct inaccurate claims even in a selective telling", "uncertainty or attribution", "boundaries", "spoilers", "required form", "safety"} {
+		if !strings.Contains(proseReviewPrompt, phrase) {
+			t.Errorf("short opener review calibration lacks preserved check %q", phrase)
+		}
+		if !strings.Contains(limerickReviewPrompt, phrase) {
+			t.Errorf("limerick verse review calibration lacks preserved check %q", phrase)
+		}
+	}
+	if !strings.Contains(limerickReviewPrompt, "five-line stanza form") {
+		t.Error("limerick verse review calibration lost five-line form guard")
+	}
+	for _, phrase := range []string{"inaccurate claims", "uncertainty or attribution", "chronology", "boundaries", "spoilers", "required form", "safety"} {
+		if !strings.Contains(outlineReviewPrompt, phrase) {
+			t.Errorf("outline review calibration lacks preserved check %q", phrase)
+		}
+	}
+	if strings.Index(outlineReviewPrompt, outlineOmissionReviewPrompt) < strings.Index(outlineReviewPrompt, reviewPromptEnd) {
+		t.Fatal("outline omission calibration is not after broad rubrics")
+	}
+	var system string
+	m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Content string }
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 {
+			t.Error("invalid review request")
+			return
+		}
+		system = req.Messages[0].Content
+		modelResponse(w, `{"verdict":"clean","findings":[]}`)
+	})
+	input := reviewModelInput()
+	input.Kind, input.Style, input.Backbone = "variant", "snarky", "Accepted full record."
+	input.Outline = &storyOutline{Version: outlineCanonicalVersion, Beats: []outlineBeat{{Beat: "Door opened.", Citations: []Citation{{2, "We opened first door"}}}}, Uncertainty: []string{}, StoppingPoint: "At the door."}
+	_, receipt, err := m.Review(context.Background(), input, "They opened the first door.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(system, proseReviewPrompt) || strings.Index(system, proseReviewPrompt) < strings.Index(system, outlinedFinalReviewPrompt) || strings.Index(system, proseReviewPrompt) < strings.Index(system, reviewPromptEnd) {
+		t.Fatal("short opener omission calibration not appended after all broad rubrics")
+	}
+	if !strings.Contains(receipt.PromptVersion, "-prose-v2") {
+		t.Fatalf("short opener prompt version not updated: %s", receipt.PromptVersion)
+	}
+	input.Style = "limerick"
+	_, receipt, err = m.Review(context.Background(), input, "They opened the first door.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(system, limerickReviewPrompt) || strings.Index(system, limerickReviewPrompt) < strings.Index(system, outlinedFinalReviewPrompt) || strings.Index(system, limerickReviewPrompt) < strings.Index(system, reviewPromptEnd) {
+		t.Fatal("limerick omission calibration not appended after all broad rubrics")
+	}
+	if !strings.Contains(receipt.PromptVersion, "-limerick-v2") {
+		t.Fatalf("limerick verse prompt version not updated: %s", receipt.PromptVersion)
 	}
 }
 

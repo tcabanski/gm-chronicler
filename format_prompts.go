@@ -46,7 +46,7 @@ const shortVariantPrompt = `Read-aloud backbone: The accepted full recap is the 
 
 const proseOpenerPrompt = `Spoken arc: Aim for 190–210 body words in 2–4 short paragraphs. Give the turning choice and its outcome room within one selective arc.`
 
-const proseReviewPrompt = `Opener review: An omission warrants correction only if it changes how listeners understand the central action, its stakes or where play resumes. Correct inaccurate claims even in a selective telling.`
+const proseReviewPrompt = `Short opener omission calibration: Flag an omission only when listeners would materially misunderstand who acted, what happened, a pivotal choice, what changed, or where play resumes. The accepted full recap controls derived formats; do not treat it as a checklist or require incidental logistics, research details, routine mechanics, or stylistic preferences in a brief opener. For an omission finding, state the consequence and a compact local fix in description. This omission calibration overrides broader omission rules above and narrows omission findings only; correct inaccurate claims even in a selective telling, and keep checking uncertainty or attribution, boundaries, spoilers, required form, and safety at their actual severity.`
 
 const narrativeReviewPrompt = `Prose review: Evaluate factual corrections independently against the permitted sources. Distinguish actual defects in clarity, pacing or required voice from optional polish. Locate the affected passage; for an essential addition, propose a safe offsetting cut or economical substitution when possible.`
 
@@ -60,7 +60,7 @@ const limerickEditPrompt = `Return ONLY JSON {"edits":[{"before":"exact unique w
 
 const limerickAccuracyPrompt = `Verse accuracy: Check against the accepted full recap only for story content. Other evidence can verify accuracy and safety, not add beats. Preserve material agency, consequences and where play resumes without requiring secondary details. Keep player visibility and the required five-line form.`
 
-const limerickReviewPrompt = `Verse review: Check the poem as a performance. Correct actual factual, material omission, required-form or safety defects; optional refinements in rhyme, rhythm or humor aren't required fixes.`
+const limerickReviewPrompt = `Verse review: Check the poem as a performance. Correct actual factual, material omission, required-form or safety defects; optional refinements in rhyme, rhythm or humor aren't required fixes. Preserve the required five-line stanza form and player visibility. ` + proseReviewPrompt
 
 func isProseOpener(kind string) bool {
 	return kind == "snarky" || kind == "dramatic" || kind == "variant"

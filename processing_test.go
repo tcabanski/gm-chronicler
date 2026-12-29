@@ -442,6 +442,24 @@ func TestProcessingTimelineRunScopedPaginationAndSafeUnknowns(t *testing.T) {
 	}
 }
 
+func TestProcessingOutlineValidationDiagnosticsSafe(t *testing.T) {
+	endpoint := tierTestEndpoint
+	t.Setenv("CHRONICLER_TEST_KEY", "synthetic-secret")
+	a, _ := modelSettingsApp(t, tierFixture, []string{endpoint}, map[string]string{"CHRONICLER_TEST_KEY": endpoint})
+	runID := "synthetic-run-outline-diagnostics"
+	insertProcessingRun(t, a, Run{ID: runID, Campaign: "Synthetic Campaign", Date: "2026-12-18", Number: 1, Status: "held", Reason: "Outline held", ModelRevision: "a"})
+	safe := outlineRejectedDetail(2, "citation: unknown citation ID at beat 1")
+	a.event(runID, "outline draft", safe)
+	a.event(runID, "outline draft", outlineRejectedPrefix+" at attempt 1: PROVIDER_RAW_OUTPUT")
+	processing, raw := getProcessing(t, a, "/api/runs/"+runID+"/processing")
+	if len(processing.Timeline.Events) != 2 || processing.Timeline.Events[0].Outcome != safe {
+		t.Fatalf("safe outline diagnostic not projected: %+v", processing.Timeline.Events)
+	}
+	if strings.Contains(raw, "PROVIDER_RAW_OUTPUT") || processing.Timeline.Events[1].Outcome == outlineRejectedPrefix+" at attempt 1: PROVIDER_RAW_OUTPUT" {
+		t.Fatalf("unsafe outline diagnostic leaked: %s", raw)
+	}
+}
+
 func correlatedAttempt(event processingEvent) int {
 	if event.RewriteAttempt == nil {
 		return -1
