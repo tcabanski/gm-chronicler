@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -54,6 +55,7 @@ func TestEditorialReviewRecovery(t *testing.T) {
 	const clean = `{"verdict":"clean","findings":[]}`
 	writers, reviews := map[string]int{}, map[string]int{}
 	versions := map[string]int{}
+	var mu sync.Mutex
 	var a *App
 	var r Run
 	a, r = evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
@@ -99,16 +101,19 @@ func TestEditorialReviewRecovery(t *testing.T) {
 			kind = "campaign so far"
 		}
 		if payload.Model == "writer" {
+			mu.Lock()
 			writers[kind]++
-			text := fmt.Sprintf("Candidate %s %d", kind, writers[kind])
+			candidate := writers[kind]
+			mu.Unlock()
+			text := fmt.Sprintf("Candidate %s %d", kind, candidate)
 			if len(input.Stanzas) > 0 && kind == "limerick" {
 				lines := append([]string(nil), input.Stanzas[0].Lines...)
-				lines[0] = fmt.Sprintf("Candidate %s %d", kind, writers[kind])
+				lines[0] = fmt.Sprintf("Candidate %s %d", kind, candidate)
 				modelResponse(w, stanzaPatch(1, strings.Join(lines, "\n")))
 				return
 			}
 			if input.Previous != "" && kind != "teaser" {
-				modelResponse(w, fmt.Sprintf(`{"edits":[{"before":"%d","after":"%d"}]}`, writers[kind]-1, writers[kind]))
+				modelResponse(w, fmt.Sprintf(`{"edits":[{"before":"%d","after":"%d"}]}`, candidate-1, candidate))
 				return
 			}
 			switch kind {
@@ -120,20 +125,40 @@ func TestEditorialReviewRecovery(t *testing.T) {
 			modelResponse(w, text)
 			return
 		}
+		mu.Lock()
 		reviews[kind]++
+		review := reviews[kind]
+		mu.Unlock()
 		stored, err := a.load(r.ID)
-		if err != nil || stored.Version <= versions[kind] {
+		mu.Lock()
+		stale := err != nil || stored.Version <= versions[kind]
+		versions[kind] = stored.Version
+		mu.Unlock()
+		if stale {
 			t.Error("review not durably reserved", kind, err)
 		} else if d := findDoc(&stored, kind); d == nil || d.State != "in review" {
 			t.Error("review not reserved on candidate", kind)
 		}
-		versions[kind] = stored.Version
-		if kind == "full" && reviews[kind] == 1 || kind == "snarky" && reviews[kind] <= 9 {
+		if kind == "full" && review == 1 || kind == "snarky" && review <= 9 {
 			modelResponse(w, rejected)
 		} else {
 			modelResponse(w, clean)
 		}
 	}, 2)
+	count := func(m map[string]int, kind string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return m[kind]
+	}
+	snapshotCounts := func(m map[string]int) map[string]int {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make(map[string]int, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	}
 	r.Status = "ready"
 	if err := a.generate(&r); err != nil {
 		t.Fatal(err)
@@ -142,8 +167,8 @@ func TestEditorialReviewRecovery(t *testing.T) {
 		t.Fatal("held optional sibling prevented independent work or allowed publication")
 	}
 	snarky := findDoc(&r, "snarky")
-	if snarky.State != "held" || len(snarky.Review) != 0 || len(snarky.Findings) != 1 || !strings.Contains(snarky.Findings[0], "review") || eligibleException(*snarky) || snarky.Used != 0 || snarky.Revision != 1 || writers["snarky"] != 1 || reviews["snarky"] != 3 || writers["full"] != 1 || reviews["full"] != 2 {
-		t.Fatal("wrong first recovery", snarky, writers, reviews)
+	if snarky.State != "held" || len(snarky.Review) != 0 || len(snarky.Findings) != 1 || !strings.Contains(snarky.Findings[0], "review") || eligibleException(*snarky) || snarky.Used != 0 || snarky.Revision != 1 || count(writers, "snarky") != 1 || count(reviews, "snarky") != 3 || count(writers, "full") != 1 || count(reviews, "full") != 2 {
+		t.Fatal("wrong first recovery", snarky, snapshotCounts(writers), snapshotCounts(reviews))
 	}
 	// Generating again leaves accepted, omitted and held candidates untouched.
 	findDoc(&r, "limerick").State = "omitted"
@@ -155,7 +180,7 @@ func TestEditorialReviewRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := json.Marshal(r.Documents)
-	if string(before) != string(after) || reviews["snarky"] != 3 || writers["limerick"] != 3 {
+	if string(before) != string(after) || count(reviews, "snarky") != 3 || count(writers, "limerick") != 3 {
 		t.Fatal("generate changed locked candidates")
 	}
 	// Simulate interrupted explicit review with stale accepted review data. The
@@ -188,16 +213,16 @@ func TestEditorialReviewRecovery(t *testing.T) {
 	}
 	act("review", "")
 	snarky = findDoc(&r, "snarky")
-	if snarky.State != "held" || len(snarky.Review) != 0 || eligibleException(*snarky) || snarky.Revision != 1 || snarky.Used != 0 || reviews["snarky"] != 6 || writers["snarky"] != 1 {
+	if snarky.State != "held" || len(snarky.Review) != 0 || eligibleException(*snarky) || snarky.Revision != 1 || snarky.Used != 0 || count(reviews, "snarky") != 6 || count(writers, "snarky") != 1 {
 		t.Fatal("stale review or candidate changed", snarky)
 	}
 	act("rewrite", "Try another draft")
 	snarky = findDoc(&r, "snarky")
-	if snarky.State != "held" || snarky.Used != 1 || snarky.Revision != 2 || len(snarky.History) != 1 || snarky.History[0].Text != "Candidate snarky 1" || reviews["snarky"] != 9 || writers["snarky"] != 2 {
+	if snarky.State != "held" || snarky.Used != 1 || snarky.Revision != 2 || len(snarky.History) != 1 || snarky.History[0].Text != "Candidate snarky 1" || count(reviews, "snarky") != 9 || count(writers, "snarky") != 2 {
 		t.Fatal("review recovery consumed a rewrite or changed history", snarky)
 	}
 	act("review", "")
-	if !allAccepted(r) || findDoc(&r, "snarky").State != "accepted" || reviews["snarky"] != 10 || writers["snarky"] != 2 || r.Approved || len(r.Receipts) != 0 {
+	if !allAccepted(r) || findDoc(&r, "snarky").State != "accepted" || count(reviews, "snarky") != 10 || count(writers, "snarky") != 2 || r.Approved || len(r.Receipts) != 0 {
 		t.Fatal("explicit review did not recover the candidate without delivery")
 	}
 	files, err := filepath.Glob(filepath.Join(a.cfg.State, "review-rejected-*.txt"))

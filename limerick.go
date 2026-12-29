@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -32,14 +33,13 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 		in.outlined = true
 		in.Outline = writerOutline(data.Outline.Accepted, false)
 	}
-	var lastReceipt UsageReceipt
-	call := func(role, version string, route ModelRoute, system string, input any, structured bool) (string, error) {
+	call := func(role, version string, route ModelRoute, system string, input any, structured bool) (string, UsageReceipt, error) {
 		if err := a.stopBoundary(r); err != nil {
-			return "", err
+			return "", UsageReceipt{}, err
 		}
 		encoded, err := json.Marshal(input)
 		if err != nil || escapedSecret(string(encoded), a.clientSecret) || escapedSecret(system+"\n"+route.Prompt, a.clientSecret) {
-			return "", errors.New("Unsafe limerick input")
+			return "", UsageReceipt{}, errors.New("Unsafe limerick input")
 		}
 		text, u, err := m.complete(context.Background(), role, version, route, system, input, structured)
 		u.DocumentKind = "limerick"
@@ -52,7 +52,6 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 		} else {
 			u.Operation = role
 		}
-		lastReceipt = u
 		a.usage(*r, u)
 		if err == nil && !a.analysisSafe(m, text) {
 			err = errors.New("unsafe model output")
@@ -62,9 +61,9 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 			if structured {
 				label = "Limerick selection"
 			}
-			return "", editorialFailure(label, u, err)
+			return "", u, editorialFailure(label, u, err)
 		}
-		return text, nil
+		return text, u, nil
 	}
 	prompt := writerPrompt + "\n" + formatPrompt("limerick", "") + "\n" + limerickExamples
 	if in.Outline != nil {
@@ -83,15 +82,66 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 		Full       string              `json:"full"`
 	}
 	payload.Full = full.Text
-	// The drafting checkpoint locks the entire competition. No unselected poem is saved.
+	if encoded, err := json.Marshal(in); err != nil || escapedSecret(string(encoded), a.clientSecret) {
+		return errors.New("Unsafe limerick input")
+	}
+	systems := make([]string, len(angles))
 	for i, angle := range angles {
-		text, err := call("writer", limerickCandidateVersion, candidateWriter, prompt+"\nCreative angle: "+angle, in, false)
+		systems[i] = prompt + "\nCreative angle: " + angle
+		if escapedSecret(systems[i]+"\n"+candidateWriter.Prompt, a.clientSecret) {
+			return errors.New("Unsafe limerick input")
+		}
+	}
+	type draftResult struct {
+		text  string
+		usage UsageReceipt
+		err   error
+	}
+	results := make([]draftResult, len(angles))
+	revision, used := d.Revision, d.Used
+	// One coordinator boundary admits the whole three-angle competition; every
+	// started call drains before selection. No unselected poem is saved.
+	if err := a.stopBoundary(r); err != nil {
+		return err
+	}
+	run := *r
+	var wg sync.WaitGroup
+	for i := range angles {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			text, u, err := m.complete(context.Background(), "writer", limerickCandidateVersion, candidateWriter, systems[i], in, false)
+			u.Operation = "limerick candidate"
+			u.DocumentKind = "limerick"
+			u.DocumentRevision = intPointer(revision)
+			u.RewriteAttempt = intPointer(used)
+			a.usage(run, u)
+			results[i] = draftResult{text: text, usage: u, err: err}
+		}(i)
+	}
+	wg.Wait()
+	var firstErr error
+	for i, result := range results {
+		u := result.usage
+		err := result.err
+		if err == nil && !a.analysisSafe(m, result.text) {
+			err = errors.New("unsafe model output")
+		}
 		if err != nil {
+			if firstErr == nil {
+				firstErr = editorialFailure("Limerick writer", u, err)
+			}
+			continue
+		}
+		if plainLimerick(result.text) {
+			payload.Candidates = append(payload.Candidates, limerickCandidate{i + 1, result.text})
+		}
+	}
+	if firstErr != nil {
+		if err := a.stopBoundary(r); err != nil {
 			return err
 		}
-		if plainLimerick(text) {
-			payload.Candidates = append(payload.Candidates, limerickCandidate{i + 1, text})
-		}
+		return firstErr
 	}
 	counts := fmt.Sprintf("requested=%d eligible=%d rejected=%d", len(angles), len(payload.Candidates), len(angles)-len(payload.Candidates))
 	if err := a.reserveCheckpoint(r, "limerick selection", counts); err != nil {
@@ -103,14 +153,13 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 	if len(payload.Candidates) == 0 {
 		return errors.New("No eligible limerick drafts")
 	}
-	text, err := call("reviewer", limerickSelectionVersion, reviewer, limerickSelectionPrompt, payload, true)
+	text, u, err := call("reviewer", limerickSelectionVersion, reviewer, limerickSelectionPrompt, payload, true)
 	if err != nil {
 		return err
 	}
 	var result struct {
 		Winner int `json:"winner"`
 	}
-	u := lastReceipt
 	if strictJSON(text, &result) == nil {
 		for _, candidate := range payload.Candidates {
 			if result.Winner != candidate.Slot {

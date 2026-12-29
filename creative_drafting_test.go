@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -321,6 +322,7 @@ func TestCreativeDraftingCapturedRequests(t *testing.T) {
 
 	// Limerick candidates use the creative route; selector does not.
 	var limerickRequests []captured
+	var limerickMu sync.Mutex
 	a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
 		data, _ := io.ReadAll(req.Body)
 		var body captured
@@ -328,7 +330,9 @@ func TestCreativeDraftingCapturedRequests(t *testing.T) {
 		_ = json.Unmarshal(body.raw["model"], &body.model)
 		_ = json.Unmarshal(body.raw["reasoning_effort"], &body.effort)
 		_ = json.Unmarshal(body.raw["messages"], &body.messages)
+		limerickMu.Lock()
 		limerickRequests = append(limerickRequests, body)
+		limerickMu.Unlock()
 		if len(body.messages) != 2 || strings.HasPrefix(body.messages[0].Content, limerickSelectionVersion+"\n") {
 			modelResponse(w, `{"winner":99}`)
 			return
@@ -348,11 +352,14 @@ func TestCreativeDraftingCapturedRequests(t *testing.T) {
 	r.Documents = []Document{{Kind: "full", State: "accepted", Text: "The party left with the blue lantern.", Revision: 1}, {Kind: "limerick", State: "drafting", Max: 1}}
 	d := findDoc(&r, "limerick")
 	_ = a.selectLimerick(&r, d, lim, nil, nil)
-	if len(limerickRequests) != 4 {
-		t.Fatalf("unexpected limerick request count: %d", len(limerickRequests))
+	limerickMu.Lock()
+	limerickGot := append([]captured(nil), limerickRequests...)
+	limerickMu.Unlock()
+	if len(limerickGot) != 4 {
+		t.Fatalf("unexpected limerick request count: %d", len(limerickGot))
 	}
 	for i := 0; i < 3; i++ {
-		r := limerickRequests[i]
+		r := limerickGot[i]
 		if r.model != "writer" || r.effort != "low" {
 			t.Fatalf("limerick candidate %d route wrong: %+v", i, r)
 		}
@@ -361,7 +368,7 @@ func TestCreativeDraftingCapturedRequests(t *testing.T) {
 			t.Fatalf("limerick candidate %d temperature wrong: %s", i, raw)
 		}
 	}
-	selector := limerickRequests[3]
+	selector := limerickGot[3]
 	if selector.model != "reviewer" || selector.effort != "high" || selector.raw["temperature"] != nil {
 		t.Fatalf("limerick selector inherited creative route: %+v", selector)
 	}

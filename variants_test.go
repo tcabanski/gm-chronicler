@@ -179,12 +179,26 @@ func TestVariantParallelOrderOverlapAndOutOfOrderCommit(t *testing.T) {
 	writersReady := make(chan struct{})
 	var writersOnce sync.Once
 	releaseWriters := make(chan struct{})
+	var releaseWritersOnce sync.Once
+	closeWriters := func() { releaseWritersOnce.Do(func() { close(releaseWriters) }) }
 	reviewStarted := map[string]chan struct{}{
 		"snarky": make(chan struct{}, 1), "limerick": make(chan struct{}, 1), "dramatic": make(chan struct{}, 1),
 	}
 	reviewRelease := map[string]chan struct{}{
 		"snarky": make(chan struct{}), "limerick": make(chan struct{}), "dramatic": make(chan struct{}),
 	}
+	reviewReleaseOnce := map[string]*sync.Once{
+		"snarky": {}, "limerick": {}, "dramatic": {},
+	}
+	releaseReview := func(style string) {
+		reviewReleaseOnce[style].Do(func() { close(reviewRelease[style]) })
+	}
+	defer func() {
+		closeWriters()
+		for _, style := range []string{"snarky", "limerick", "dramatic"} {
+			releaseReview(style)
+		}
+	}()
 	enterVariant := func(style, stage string) func() {
 		counts.mu.Lock()
 		counts.active++
@@ -196,11 +210,15 @@ func TestVariantParallelOrderOverlapAndOutOfOrderCommit(t *testing.T) {
 			if n := counts.variantActive[style]; n > counts.variantMax[style] {
 				counts.variantMax[style] = n
 			}
-			if counts.variantActive[style] > 1 {
+			if style == "limerick" {
+				if counts.variantActive[style] > 3 {
+					counts.violations = append(counts.violations, "limerick exceeded bounded candidate overlap")
+				}
+			} else if counts.variantActive[style] > 1 {
 				counts.violations = append(counts.violations, style+" had overlapping calls")
 			}
 		}
-		all := counts.variantActive["snarky"] > 0 && counts.variantActive["limerick"] > 0 && counts.variantActive["dramatic"] > 0
+		all := counts.variantActive["snarky"] > 0 && counts.variantActive["limerick"] >= 3 && counts.variantActive["dramatic"] > 0
 		counts.mu.Unlock()
 		if stage == "writer" && all {
 			writersOnce.Do(func() { close(writersReady) })
@@ -307,8 +325,8 @@ func TestVariantParallelOrderOverlapAndOutOfOrderCommit(t *testing.T) {
 	a, r := variantTestRun(t, handler, false, true)
 	errs := make(chan error, 1)
 	go func() { errs <- a.generate(&r) }()
-	waitVariantSignal(t, writersReady, "three variant writers did not overlap")
-	close(releaseWriters)
+	waitVariantSignal(t, writersReady, "bounded variant writers did not overlap")
+	closeWriters()
 	for _, style := range []string{"snarky", "limerick", "dramatic"} {
 		waitVariantSignal(t, reviewStarted[style], style+" review did not start")
 	}
@@ -317,7 +335,7 @@ func TestVariantParallelOrderOverlapAndOutOfOrderCommit(t *testing.T) {
 		t.Errorf("limerick candidates/selection = %d/%d, want 3/1", counts.limerickCandidates, counts.limerickSelection)
 	}
 	counts.mu.Unlock()
-	close(reviewRelease["dramatic"])
+	releaseReview("dramatic")
 	committed := waitVariantDoc(t, a, r.ID, "dramatic", "accepted")
 	if full := findDoc(&committed, "full"); full == nil || full.Text != fullText || full.State != "accepted" {
 		t.Fatal("full backbone was not frozen accepted", full)
@@ -331,12 +349,12 @@ func TestVariantParallelOrderOverlapAndOutOfOrderCommit(t *testing.T) {
 	if p := variantProgressState(committed, "snarky"); p.State != "reviewing" {
 		t.Fatal("snarky progress should be reviewing while blocked", p)
 	}
-	close(reviewRelease["limerick"])
+	releaseReview("limerick")
 	committed = waitVariantDoc(t, a, r.ID, "limerick", "accepted")
 	if findDoc(&committed, "dramatic") == nil || findDoc(&committed, "snarky") == nil || findDoc(&committed, "snarky").State != "in review" {
 		t.Fatal("out-of-order limerick commit dropped sibling work", committed.Documents)
 	}
-	close(reviewRelease["snarky"])
+	releaseReview("snarky")
 	select {
 	case err := <-errs:
 		if err != nil {
@@ -348,9 +366,13 @@ func TestVariantParallelOrderOverlapAndOutOfOrderCommit(t *testing.T) {
 	counts.checkViolations(t)
 	counts.mu.Lock()
 	maxActive, limCands, limSel, campaign, teaser := counts.maxActive, counts.limerickCandidates, counts.limerickSelection, counts.campaign, counts.teaser
+	limVariantMax := counts.variantMax["limerick"]
 	counts.mu.Unlock()
-	if maxActive != 3 {
-		t.Fatalf("max concurrent model calls = %d, want 3", maxActive)
+	if maxActive != 5 {
+		t.Fatalf("max concurrent model calls = %d, want 5", maxActive)
+	}
+	if limVariantMax != 3 {
+		t.Fatalf("max concurrent limerick candidate calls = %d, want 3", limVariantMax)
 	}
 	if limCands != 3 || limSel != 1 || campaign != 1 || teaser != 1 {
 		t.Fatalf("counts candidates=%d selection=%d campaign=%d teaser=%d", limCands, limSel, campaign, teaser)
@@ -598,9 +620,8 @@ func TestVariantStopMidFlightResume(t *testing.T) {
 func TestVariantLimerickStopDuringCandidatesAndCorrection(t *testing.T) {
 	t.Run("candidates", func(t *testing.T) {
 		var candidateCalls, selectionCalls, reviewCalls, snarkyWriterCalls, campaignCalls, teaserCalls atomic.Int32
-		candidate2Started := make(chan struct{})
-		candidate2Release := make(chan struct{})
-		var once sync.Once
+		candidatesStarted := make(chan struct{})
+		candidatesRelease := make(chan struct{})
 		handler := func(w http.ResponseWriter, req *http.Request) {
 			model, prompt, body := variantRequest(t, req)
 			switch model {
@@ -615,11 +636,10 @@ func TestVariantLimerickStopDuringCandidatesAndCorrection(t *testing.T) {
 					snarkyWriterCalls.Add(1)
 					modelResponse(w, "SNARKY_ACCEPTED")
 				case in.Kind == "variant" && in.Style == "limerick":
-					n := candidateCalls.Add(1)
-					if n == 2 {
-						once.Do(func() { close(candidate2Started) })
-						<-candidate2Release
+					if candidateCalls.Add(1) == 3 {
+						close(candidatesStarted)
 					}
+					<-candidatesRelease
 					modelResponse(w, variantLimerick)
 				case in.Kind == "cumulative":
 					campaignCalls.Add(1)
@@ -653,7 +673,10 @@ func TestVariantLimerickStopDuringCandidatesAndCorrection(t *testing.T) {
 		}
 		a, r := variantTestRun(t, handler, true, false)
 		variantAction(t, a, r.ID, "generate", r.Version)
-		waitVariantSignal(t, candidate2Started, "limerick candidate did not start")
+		waitVariantSignal(t, candidatesStarted, "limerick candidates did not all start")
+		if candidateCalls.Load() != 3 {
+			t.Fatalf("limerick candidates started = %d, want 3", candidateCalls.Load())
+		}
 		waitVariantDoc(t, a, r.ID, "snarky", "accepted")
 		current, err := a.load(r.ID)
 		if err != nil {
@@ -668,10 +691,10 @@ func TestVariantLimerickStopDuringCandidatesAndCorrection(t *testing.T) {
 			t.Fatal(err)
 		}
 		midLimerick := findDoc(&mid, "limerick")
-		if mid.Status != "stopping" || midLimerick == nil || midLimerick.State != "drafting" || midLimerick.Text != "" || midLimerick.Used != 0 {
-			t.Fatal("stop settled or lost limerick reservation while candidate in flight", mid.Status, mid.Documents)
+		if mid.Status != "stopping" || midLimerick == nil || midLimerick.State != "drafting" || midLimerick.Text != "" || midLimerick.Used != 0 || candidateCalls.Load() != 3 {
+			t.Fatal("stop settled or lost limerick reservation while candidates in flight", mid.Status, mid.Documents, candidateCalls.Load())
 		}
-		close(candidate2Release)
+		close(candidatesRelease)
 		stopped := waitEvidenceWork(t, a, r.ID)
 		public := a.publicRun(stopped)
 		if stopped.Status != "stopped" || stopped.StopUncertain || public.CanResume || !public.ResumeBlocked {
@@ -687,14 +710,14 @@ func TestVariantLimerickStopDuringCandidatesAndCorrection(t *testing.T) {
 		if p := variantProgressState(stopped, "snarky"); p.State != "accepted" {
 			t.Fatal("snarky sibling lost", p)
 		}
-		if candidateCalls.Load() != 2 || selectionCalls.Load() != 0 || reviewCalls.Load() != 0 || campaignCalls.Load() != 0 || teaserCalls.Load() != 0 {
-			t.Fatal("calls continued after stop", candidateCalls.Load(), selectionCalls.Load(), reviewCalls.Load(), campaignCalls.Load(), teaserCalls.Load())
+		if candidateCalls.Load() != 3 || selectionCalls.Load() != 0 || reviewCalls.Load() != 0 || campaignCalls.Load() != 0 || teaserCalls.Load() != 0 {
+			t.Fatal("calls continued after stop or did not drain", candidateCalls.Load(), selectionCalls.Load(), reviewCalls.Load(), campaignCalls.Load(), teaserCalls.Load())
 		}
 		w := localJSON(a, "/api/runs/"+r.ID+"/action", Action{Action: "resume", ActionID: randomID(), Version: stopped.Version})
 		if w.Code != 409 {
 			t.Fatal("partial limerick competition allowed resume replay", w.Code, w.Body.String())
 		}
-		if candidateCalls.Load() != 2 || snarkyWriterCalls.Load() != 1 || campaignCalls.Load() != 0 || teaserCalls.Load() != 0 {
+		if candidateCalls.Load() != 3 || snarkyWriterCalls.Load() != 1 || campaignCalls.Load() != 0 || teaserCalls.Load() != 0 {
 			t.Fatal("blocked resume dispatched limerick or sibling work", candidateCalls.Load(), snarkyWriterCalls.Load(), campaignCalls.Load(), teaserCalls.Load())
 		}
 	})

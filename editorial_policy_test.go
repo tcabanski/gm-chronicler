@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
@@ -181,6 +182,7 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 func TestSuggestionEdition(t *testing.T) {
 	const suggestion = `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"Optional wording","verified":true,"citations":[]}]}`
 	writers, reviews := 0, 0
+	var mu sync.Mutex
 	a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
 		var in struct {
 			Model    string
@@ -199,7 +201,9 @@ func TestSuggestionEdition(t *testing.T) {
 			_ = json.Unmarshal([]byte(in.Messages[1].Content), &cues)
 			modelResponse(w, validEvidenceJSON(cues))
 		case "writer":
+			mu.Lock()
 			writers++
+			mu.Unlock()
 			var d DocumentInput
 			_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
 			switch {
@@ -211,7 +215,9 @@ func TestSuggestionEdition(t *testing.T) {
 				modelResponse(w, "Candidate")
 			}
 		case "reviewer":
+			mu.Lock()
 			reviews++
+			mu.Unlock()
 			modelResponse(w, suggestion)
 		}
 	}, 1)
@@ -232,8 +238,11 @@ func TestSuggestionEdition(t *testing.T) {
 	if err := a.generate(&r); err != nil {
 		t.Fatal(err)
 	}
-	if !allAccepted(r) || !cleanEdition(r) || writers != 7 || reviews != 5 || r.Approved || len(r.Receipts) != 0 {
-		t.Fatal("suggestions blocked or changed edition workflow", writers, reviews, r.Documents)
+	mu.Lock()
+	writerCount, reviewCount := writers, reviews
+	mu.Unlock()
+	if !allAccepted(r) || !cleanEdition(r) || writerCount != 7 || reviewCount != 5 || r.Approved || len(r.Receipts) != 0 {
+		t.Fatal("suggestions blocked or changed edition workflow", writerCount, reviewCount, r.Documents)
 	}
 	for _, d := range r.Documents {
 		if d.State != "accepted" || d.Used != 0 || d.Revision != 1 || string(d.Review) != suggestion || len(d.Findings) != 1 || d.Findings[0] != "suggestion / style: Optional wording" {

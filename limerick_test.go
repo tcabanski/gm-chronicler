@@ -7,10 +7,26 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 )
+
+func limerickTestAngleSlot(t *testing.T, angle string) int {
+	t.Helper()
+	switch {
+	case strings.Contains(angle, "reversal"):
+		return 0
+	case strings.Contains(angle, "escalation"):
+		return 1
+	case strings.Contains(angle, "callback"):
+		return 2
+	}
+	t.Errorf("unexpected limerick angle: %q", angle)
+	return -1
+}
 
 const protectedRegression = `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"Keep the blue lantern with the party.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"privacy","difference":"PROTECTED_REGRESSION_DETAIL","citations":[]}]}`
 
@@ -147,6 +163,12 @@ func TestGenerateLimerickSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var angles []string
 			var firstInput string
+			var fixtureMu sync.Mutex
+			angleCount := func() int {
+				fixtureMu.Lock()
+				defer fixtureMu.Unlock()
+				return len(angles)
+			}
 			choices, reviews, fixes, comparisons, manual := 0, 0, 0, 0, false
 			var prior Document
 			cap := 1
@@ -184,30 +206,46 @@ func TestGenerateLimerickSelection(t *testing.T) {
 				}
 				switch {
 				case strings.HasPrefix(prompt, limerickCandidateVersion+"\n"):
-					_, angle, ok := strings.Cut(prompt, "\nCreative angle: ")
-					if !ok || strings.Contains(strings.Join(angles, "\n"), angle) || !strings.Contains(prompt, limerickExamples) || !strings.Contains(prompt, "AABBA") || !strings.Contains(prompt, recapNarrationPrompt) || strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, shortMeasurePrompt("limerick", full, false)) {
+					_, rawAngle, ok := strings.Cut(prompt, "\nCreative angle: ")
+					slot := -1
+					if ok {
+						slot = limerickTestAngleSlot(t, rawAngle)
+					}
+					fixtureMu.Lock()
+					duplicate := slices.Contains(angles, rawAngle)
+					if ok && slot >= 0 && !duplicate {
+						angles = append(angles, rawAngle)
+					}
+					wantInput := firstInput
+					if firstInput == "" {
+						firstInput = body
+						wantInput = body
+					}
+					fixtureMu.Unlock()
+					if !ok || slot < 0 || duplicate {
+						t.Error("unexpected or duplicate limerick angle", rawAngle)
+					}
+					if !strings.Contains(prompt, limerickExamples) || !strings.Contains(prompt, "AABBA") || !strings.Contains(prompt, recapNarrationPrompt) || strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, shortMeasurePrompt("limerick", full, false)) {
 						t.Error("missing distinct angle or verse craft guidance")
 					}
-					angles = append(angles, angle)
-					if len(angles) == 1 {
-						firstInput = body
-					}
 					var in DocumentInput
-					if call.Model != "verse-writer" || call.Format != nil || body != firstInput || json.Unmarshal([]byte(body), &in) != nil || in.Backbone != full || in.Previous != "" || in.Feedback != nil || len(in.Dialogue)+len(in.SourceCues)+len(in.Context)+len(in.Evidence) != 0 {
+					if call.Model != "verse-writer" || call.Format != nil || body != wantInput || json.Unmarshal([]byte(body), &in) != nil || in.Backbone != full || in.Previous != "" || in.Feedback != nil || len(in.Dialogue)+len(in.SourceCues)+len(in.Context)+len(in.Evidence) != 0 {
 						t.Error("initial writers did not receive isolated, identical grounding on the pinned route")
 					}
 					stored, err := a.load(r.ID)
 					if d := findDoc(&stored, "limerick"); err != nil || d == nil || d.State != "drafting" || d.Text != "" || d.Used != 0 || d.Max != cap {
 						t.Error("competition not reserved without using rewrite slots")
 					}
-					if len(angles) == 2 && tc.name == "unsafe candidate" {
+					responses := []string{malformed, winner, loser}
+					switch {
+					case slot == 1 && tc.name == "unsafe candidate":
 						modelResponse(w, strings.Replace(winner, "stole", `stole synthetic\u002dpassword-only`, 1))
-					} else if len(angles) == 2 && tc.name == "transport failure" {
+					case slot == 1 && tc.name == "transport failure":
 						w.WriteHeader(http.StatusBadGateway)
-					} else if tc.name == "all ineligible" {
+					case tc.name == "all ineligible":
 						modelResponse(w, malformed)
-					} else if len(angles) <= 3 {
-						modelResponse(w, []string{malformed, winner, loser}[len(angles)-1])
+					case slot >= 0 && slot < len(responses):
+						modelResponse(w, responses[slot])
 					}
 				case strings.HasPrefix(prompt, limerickSelectionVersion+"\n"):
 					choices++
@@ -408,12 +446,9 @@ func TestGenerateLimerickSelection(t *testing.T) {
 			wantWriters, wantChoices := 3, 1
 			if tc.decision == "" {
 				wantChoices = 0
-				if tc.name != "all ineligible" {
-					wantWriters = 2
-				}
 			}
-			if (err == nil) != (success && !tc.locked) || len(angles) != wantWriters || choices != wantChoices {
-				t.Fatalf("unexpected outcome: %v, writers=%d, selectors=%d", err, len(angles), choices)
+			if writers := angleCount(); (err == nil) != (success && !tc.locked) || writers != wantWriters || choices != wantChoices {
+				t.Fatalf("unexpected outcome: %v, writers=%d, selectors=%d", err, writers, choices)
 			}
 			if err != nil && (strings.Contains(err.Error(), "UNSAVED_FINDING") || strings.Contains(err.Error(), "UNSAVED_EDIT") || strings.Contains(err.Error(), "synthetic-password-only")) {
 				t.Fatal("unsafe error")
@@ -471,13 +506,13 @@ func TestGenerateLimerickSelection(t *testing.T) {
 				}
 			}
 			priorCalls := [3]int{reviews, fixes, comparisons}
-			if err := a.generate(&stored); (err == nil) != (success && !tc.locked) || len(angles) != wantWriters || choices != wantChoices || [3]int{reviews, fixes, comparisons} != priorCalls {
+			if err := a.generate(&stored); (err == nil) != (success && !tc.locked) || angleCount() != wantWriters || choices != wantChoices || [3]int{reviews, fixes, comparisons} != priorCalls {
 				t.Fatal("generate replayed competition, review or correction", err)
 			}
 			if success && !tc.locked {
 				manual = true
 				d.State = "in review"
-				if err := a.documentWork(&stored, "review", Action{Kind: "limerick"}); err != nil || len(angles) != wantWriters || choices != wantChoices {
+				if err := a.documentWork(&stored, "review", Action{Kind: "limerick"}); err != nil || angleCount() != wantWriters || choices != wantChoices {
 					t.Fatal("manual review replayed competition", err)
 				}
 			}
@@ -552,6 +587,174 @@ func TestGenerateLimerickSelection(t *testing.T) {
 				t.Fatal("missing selection, per-request usage or retry audit records")
 			}
 		})
+	}
+}
+
+func TestLimerickCandidatesBoundedOverlapOutOfOrderResults(t *testing.T) {
+	const p1 = "First line\nSecond line\nThird line\nFourth line\nFifth line"
+	const p2 = "Alpha line\nBeta line\nGamma line\nDelta line\nEpsilon line"
+	const p3 = "Red line\nGreen line\nBlue line\nGold line\nWhite line"
+	poems := []string{p1, p2, p3}
+	release := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	var releaseOnce [3]sync.Once
+	releaseSlot := func(slot int) {
+		releaseOnce[slot].Do(func() { close(release[slot]) })
+	}
+	defer func() {
+		for slot := range release {
+			releaseSlot(slot)
+		}
+	}()
+	finished := []chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)}
+	allEntered := make(chan struct{})
+	var mu sync.Mutex
+	active, maxActive, entered := 0, 0, 0
+	var candidateAngles [3]string
+	var order []int
+	var selectorCandidates []limerickCandidate
+	selectorCalls, reviewCalls := 0, 0
+	reviewed := ""
+	handler := func(w http.ResponseWriter, req *http.Request) {
+		model, prompt, body := variantRequest(t, req)
+		switch {
+		case model == "writer" && strings.HasPrefix(prompt, limerickCandidateVersion+"\n"):
+			_, angle, ok := strings.Cut(prompt, "\nCreative angle: ")
+			if !ok {
+				t.Error("missing limerick angle")
+				return
+			}
+			slot := limerickTestAngleSlot(t, angle)
+			if slot < 0 {
+				return
+			}
+			mu.Lock()
+			active++
+			if active > maxActive {
+				maxActive = active
+			}
+			entered++
+			candidateAngles[slot] = angle
+			if entered == 3 {
+				close(allEntered)
+			}
+			mu.Unlock()
+			<-release[slot]
+			modelResponse(w, poems[slot])
+			mu.Lock()
+			active--
+			order = append(order, slot)
+			mu.Unlock()
+			select {
+			case finished[slot] <- struct{}{}:
+			default:
+			}
+		case model == "reviewer" && strings.HasPrefix(prompt, limerickSelectionVersion+"\n"):
+			var payload struct {
+				Candidates []limerickCandidate `json:"candidates"`
+			}
+			if json.Unmarshal([]byte(body), &payload) != nil {
+				t.Error("bad limerick selection payload")
+			}
+			mu.Lock()
+			selectorCalls++
+			selectorCandidates = slices.Clone(payload.Candidates)
+			mu.Unlock()
+			modelResponse(w, `{"winner":2}`)
+		case model == "reviewer":
+			var in struct {
+				Input     DocumentInput `json:"input"`
+				Candidate string        `json:"candidate"`
+			}
+			if json.Unmarshal([]byte(body), &in) != nil {
+				t.Error("bad limerick review payload")
+			}
+			mu.Lock()
+			reviewCalls++
+			reviewed = in.Candidate
+			mu.Unlock()
+			modelResponse(w, `{"verdict":"clean","findings":[]}`)
+		default:
+			t.Error("unexpected model request", model)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}
+	a, r := variantTestRun(t, handler, true, false)
+	r.Documents = append(r.Documents, Document{Kind: "limerick", State: "drafting", Max: 1})
+	if err := a.save(&r, "test", "limerick candidate fixture"); err != nil {
+		t.Fatal(err)
+	}
+	m, err := a.pinnedModels(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cues, err := a.cues(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := runData(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence []Evidence
+	if json.Unmarshal(data.Evidence, &evidence) != nil {
+		t.Fatal("bad saved evidence")
+	}
+	d := findDoc(&r, "limerick")
+	done := make(chan error, 1)
+	go func() { done <- a.selectLimerick(&r, d, m, cues, evidence) }()
+	waitVariantSignal(t, allEntered, "three limerick candidates did not overlap at barrier")
+	mu.Lock()
+	if active != 3 || maxActive != 3 {
+		mu.Unlock()
+		t.Fatalf("candidate overlap = %d/%d, want 3/3", active, maxActive)
+	}
+	mu.Unlock()
+	for _, slot := range []int{2, 0, 1} {
+		releaseSlot(slot)
+		waitVariantSignal(t, finished[slot], "limerick candidate did not finish")
+	}
+	var selErr error
+	select {
+	case selErr = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("limerick selection did not finish")
+	}
+	if selErr != nil {
+		t.Fatal(selErr)
+	}
+	mu.Lock()
+	gotOrder := slices.Clone(order)
+	gotCandidates := slices.Clone(selectorCandidates)
+	gotAngles := candidateAngles
+	gotSel, gotRev, gotReviewed := selectorCalls, reviewCalls, reviewed
+	gotActive, gotMax := active, maxActive
+	mu.Unlock()
+	if !slices.Equal(gotOrder, []int{2, 0, 1}) {
+		t.Fatalf("candidate completion order = %v, want [2 0 1]", gotOrder)
+	}
+	if gotActive != 0 || gotMax != 3 {
+		t.Fatalf("bounded overlap ended active=%d max=%d", gotActive, gotMax)
+	}
+	for slot, want := range []string{"reversal", "escalation", "callback"} {
+		if !strings.Contains(gotAngles[slot], want) {
+			t.Fatalf("angle slot %d = %q, want %s", slot, gotAngles[slot], want)
+		}
+	}
+	if gotSel != 1 || gotRev != 1 || gotReviewed != p2 {
+		t.Fatalf("selector/review calls = %d/%d reviewed=%q", gotSel, gotRev, gotReviewed)
+	}
+	wantCandidates := []limerickCandidate{{1, p1}, {2, p2}, {3, p3}}
+	if !slices.Equal(gotCandidates, wantCandidates) {
+		t.Fatalf("selector candidates = %+v, want %+v", gotCandidates, wantCandidates)
+	}
+	if d.State != "accepted" || d.Text != p2 || d.Revision != 1 || d.Used != 0 || len(d.History) != 0 {
+		t.Fatalf("winner-only state wrong: %+v", d)
+	}
+	encoded, _ := json.Marshal(r)
+	for _, losing := range []string{p1, p3} {
+		if strings.Contains(string(encoded), losing) {
+			t.Fatal("losing poem persisted")
+		}
 	}
 }
 

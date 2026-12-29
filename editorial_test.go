@@ -8,12 +8,28 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
 func TestDurableEditorialWorkflow(t *testing.T) {
 	writerCalls := map[string]int{}
 	reviewCalls := map[string]int{}
+	var mu sync.Mutex
+	count := func(m map[string]int, kind string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return m[kind]
+	}
+	snapshot := func(m map[string]int) map[string]int {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make(map[string]int, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	}
 	m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Model    string
@@ -36,8 +52,11 @@ func TestDurableEditorialWorkflow(t *testing.T) {
 			if d.Style != "" && kind == "variant" {
 				kind = d.Style
 			}
+			mu.Lock()
 			writerCalls[kind]++
-			if (in.Model == "stronger-writer") != (kind == "full" && writerCalls[kind] == 2) {
+			writerCall := writerCalls[kind]
+			mu.Unlock()
+			if (in.Model == "stronger-writer") != (kind == "full" && writerCall == 2) {
 				t.Error("wrong writer escalation", kind, in.Model)
 			}
 			if kind == "teaser" || kind == "cumulative" {
@@ -74,8 +93,11 @@ func TestDurableEditorialWorkflow(t *testing.T) {
 			}
 			_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
 			kind := d.Input.Kind
+			mu.Lock()
 			reviewCalls[kind]++
-			if kind == "full" && reviewCalls[kind] == 1 {
+			reviewCall := reviewCalls[kind]
+			mu.Unlock()
+			if kind == "full" && reviewCall == 1 {
 				modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"omission","description":"Check ending","verified":true,"citations":[{"cue":1}]}]}`)
 			} else if kind == "full" {
 				modelResponse(w, `{"verdict":"minor","findings":[{"severity":"minor","code":"grammar","description":"Harmless grammar issue","verified":true,"citations":[]}]}`)
@@ -122,13 +144,13 @@ func TestDurableEditorialWorkflow(t *testing.T) {
 		t.Fatalf("not accepted: %+v", r.Documents)
 	}
 	full := findDoc(&r, "full")
-	if full.Used != 1 || full.Revision != 2 || writerCalls["full"] != 2 || full.State != "accepted with warnings" || len(full.Findings) != 1 {
-		t.Fatalf("rewrite accounting: %+v, %v", full, writerCalls)
+	if full.Used != 1 || full.Revision != 2 || count(writerCalls, "full") != 2 || full.State != "accepted with warnings" || len(full.Findings) != 1 {
+		t.Fatalf("rewrite accounting: %+v, %v", full, snapshot(writerCalls))
 	}
 	if e = a.generate(&r); e != nil {
 		t.Fatal(e)
 	}
-	if writerCalls["full"] != 2 || writerCalls["snarky"] != 1 {
+	if count(writerCalls, "full") != 2 || count(writerCalls, "snarky") != 1 {
 		t.Fatal("accepted artifacts rewritten")
 	}
 	stored, e := a.load(r.ID)
