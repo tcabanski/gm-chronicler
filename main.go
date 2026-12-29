@@ -429,17 +429,27 @@ func openApp(c Config) (*App, error) {
 			if r.Status == "running" && len(r.Documents) == 0 && !unknownReceipt(*r) && !hasEffects(*r) && !r.Approved {
 				data, err := runData(*r)
 				if err == nil && data.Analysis != nil && (data.Analysis.Complete || data.Analysis.ResearchResume) {
-					models, modelErr := a.pinnedModelSettings(*r)
-					if cues, err := a.cues(*r); err == nil && modelErr == nil && models.Verifier != nil && (finishedAnalysis(data, cues) || data.Analysis.canResumeResearch(cues)) {
-						r.Status, r.Reason = "ready", "Verified analysis saved; explicitly generate to continue with drafting"
-						if data.Analysis.ResearchResume {
-							r.Reason = "Private research checkpoint saved; explicitly generate to continue"
-						}
-						if e = a.save(r, "checkpoint", r.Reason); e != nil {
+					if data.Outline != nil && data.Outline.Status == "held" && data.Outline.Accepted == nil {
+						r.Status, r.Reason = "held", "Outline held"
+						if e = a.save(r, "outline held", r.Reason); e != nil {
 							db.Close()
 							return nil, e
 						}
 						continue
+					}
+					if outlineReady(data) {
+						models, modelErr := a.pinnedModelSettings(*r)
+						if cues, err := a.cues(*r); err == nil && modelErr == nil && models.Verifier != nil && (finishedAnalysis(data, cues) || data.Analysis.canResumeResearch(cues)) {
+							r.Status, r.Reason = "ready", "Verified analysis saved; explicitly generate to continue with drafting"
+							if data.Analysis.ResearchResume {
+								r.Reason = "Private research checkpoint saved; explicitly generate to continue"
+							}
+							if e = a.save(r, "checkpoint", r.Reason); e != nil {
+								db.Close()
+								return nil, e
+							}
+							continue
+						}
 					}
 				}
 			}
@@ -627,6 +637,9 @@ func (a *App) resumable(r Run) bool {
 	}
 	data, err := runData(r)
 	if err != nil {
+		return false
+	}
+	if data.Outline != nil && data.Outline.InFlight {
 		return false
 	}
 	if s := data.Analysis; s != nil && !s.Complete {

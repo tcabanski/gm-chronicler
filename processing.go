@@ -22,12 +22,13 @@ type workflowLimits struct {
 }
 
 type workflowRoute struct {
-	Endpoint         string `json:"endpoint,omitempty"`
-	Model            string `json:"model"`
-	ReasoningEffort  string `json:"reasoningEffort,omitempty"`
-	MaxTokens        int    `json:"maxTokens"`
-	ContextTokens    *int   `json:"contextTokens"`
-	PromptCustomized bool   `json:"promptCustomized,omitempty"`
+	Endpoint         string   `json:"endpoint,omitempty"`
+	Model            string   `json:"model"`
+	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`
+	Temperature      *float64 `json:"temperature,omitempty"`
+	MaxTokens        int      `json:"maxTokens"`
+	ContextTokens    *int     `json:"contextTokens"`
+	PromptCustomized bool     `json:"promptCustomized,omitempty"`
 }
 
 type workflowStep struct {
@@ -126,8 +127,9 @@ type processingUsage struct {
 	Operation             string `json:"operation,omitempty"`
 	ConfiguredModel       string `json:"configuredModel,omitempty"`
 	ProviderReportedModel string `json:"providerReportedModel,omitempty"`
-	ReasoningEffort       string `json:"reasoningEffort,omitempty"`
-	PromptVersion         string `json:"promptVersion,omitempty"`
+	ReasoningEffort       string   `json:"reasoningEffort,omitempty"`
+	Temperature           *float64 `json:"temperature,omitempty"`
+	PromptVersion         string   `json:"promptVersion,omitempty"`
 	PromptTokens          *int   `json:"promptTokens"`
 	OutputTokens          *int   `json:"outputTokens"`
 	TotalTokens           *int   `json:"totalTokens"`
@@ -195,6 +197,9 @@ func (a *App) workflowEndpoint(endpoint string, secrets []string) string {
 
 func (a *App) workflowRouteFor(route ModelRoute, secrets []string) workflowRoute {
 	out := workflowRoute{Endpoint: a.workflowEndpoint(route.Endpoint, secrets), Model: route.Model, ReasoningEffort: route.ReasoningEffort, MaxTokens: route.MaxTokens, PromptCustomized: route.Prompt != ""}
+	if route.temperature != nil && validCreativeTemperature(route.temperature) {
+		out.Temperature = cloneTemperature(route.temperature)
+	}
 	if route.ContextTokens > 0 {
 		out.ContextTokens = intPointer(route.ContextTokens)
 	}
@@ -202,7 +207,7 @@ func (a *App) workflowRouteFor(route ModelRoute, secrets []string) workflowRoute
 }
 
 func (a *App) workflowDocumentFor(m *Models, kind string, required, conditional bool, condition string, secrets []string) workflowDocument {
-	writer := m.writerRoute(kind, 0)
+	writer := m.creativeDraftRoute(kind)
 	_, reviewer := m.documentRoutes(kind)
 	doc := workflowDocument{
 		Kind:                  kind,
@@ -337,18 +342,34 @@ func (a *App) workflowResponse(doc *modelDocument, revision, scope, notice strin
 		verify.Steps = []workflowStep{{ID: "verify-unconfigured", Name: "Whole-session verification", Role: "verifier", Enabled: false, Conditional: true, Condition: "Configured verifier route required", Description: "Not configured; no verifier requests are made."}}
 	}
 	fullWriter := m.writerRoute("full", 0)
+	fullDraftWriter := m.creativeDraftRoute("full")
 	_, fullReviewer := m.documentRoutes("full")
+	outlineEnabled := m.Verifier != nil
+	outline := workflowStage{
+		ID: "outline", Label: "Outline", Order: 4, Enabled: outlineEnabled, Conditional: true,
+		Condition: "Whole-session verifier route configured; applies to new whole-session runs only",
+		Description: "Builds a citation-backed factual outline from verified evidence, independently reviews it and applies targeted fixes before full recap writing. Configured conditional steps are not retrospective execution evidence for older pinned runs.",
+		Steps: []workflowStep{
+			routeStep("outline-draft", "Outline draft", "analyst", m.Evidence, routePromptVersion(outlineVersion, m.Evidence), outlineEnabled, true, "Whole-session verifier route configured and no accepted outline exists", "Drafts the factual outline from verified facts and exact citations."),
+			routeStep("outline-review", "Outline review", "reviewer", fullReviewer, routePromptVersion(outlineReviewVersion, fullReviewer), outlineEnabled, true, "Outline candidate saved", "Independently checks the outline against verified evidence, dialogue and exact source citations."),
+			routeStep("outline-rewrite", "Outline targeted fix", "analyst", m.Evidence, routePromptVersion(outlineVersion, m.Evidence), outlineEnabled, true, "Outline review finds nonmaterial findings and full rewrite budget remains", "Applies targeted outline fixes against review findings, then re-reviews the candidate."),
+		},
+	}
+	if !outlineEnabled {
+		outline.Condition = "Whole-session verifier not configured; full writing begins without an outline"
+	}
 	writing := workflowStage{
-		ID: "full-writing", Label: "Full writing, review & rewrites", Order: 4, Enabled: true,
+		ID: "full-writing", Label: "Full writing, review & rewrites", Order: 5, Enabled: true,
 		Description: "Writes the full recap, runs independent review and uses configured rewrite caps and escalations before derivatives.",
 		Steps: []workflowStep{
-			routeStep("full-writer", "Full recap writer", "writer", fullWriter, routePromptVersion(WriterPromptVersion, fullWriter), true, false, "", "Writes or revises the full recap; runtime prompt hash is recorded per receipt."),
+			routeStep("full-writer", "Initial full recap writer", "writer", fullDraftWriter, routePromptVersion(WriterPromptVersion, fullDraftWriter), true, false, "", "Writes the initial full recap using the effective creative drafting route; standard edits and rewrites use the separate standard edit route."),
+			routeStep("full-edit-writer", "Standard edit and rewrite writer", "writer", fullWriter, routePromptVersion(WriterPromptVersion, fullWriter), true, true, "Targeted edits, automatic rewrites or retry corrections are requested", "Applies standard targeted edits and rewrites without creative drafting overrides."),
 			routeStep("full-reviewer", "Independent full review", "reviewer", fullReviewer, routePromptVersion(ReviewPromptVersion, fullReviewer), true, false, "", "Reviews each candidate against verified evidence and boundaries."),
 		},
 		Documents: []workflowDocument{a.workflowDocumentFor(m, "full", true, false, "", secrets)},
 	}
 	compression := workflowStage{
-		ID: "compression-comparison", Label: "Compression & comparison", Order: 5, Enabled: true, Conditional: true,
+		ID: "compression-comparison", Label: "Compression & comparison", Order: 6, Enabled: true, Conditional: true,
 		Condition:   "After an accepted full review when safe shortening is available",
 		Description: "Attempts bounded tightening of the reviewed full recap, then independently compares the original and compressed copy.",
 		Steps: []workflowStep{
@@ -357,11 +378,12 @@ func (a *App) workflowResponse(doc *modelDocument, revision, scope, notice strin
 		},
 	}
 	limWriter, limReviewer := m.documentRoutes("limerick")
+	limCandidateWriter := m.creativeDraftRoute("limerick")
 	derivatives := workflowStage{
-		ID: "derivatives", Label: "Derivatives", Order: 6, Enabled: true,
+		ID: "derivatives", Label: "Derivatives", Order: 7, Enabled: true,
 		Description: "Derivatives write from the accepted full backbone. Limerick candidates and limerick selection are separate calls.",
 		Steps: []workflowStep{
-			routeStep("limerick-candidates", "Limerick candidates", "writer", limWriter, routePromptVersion(limerickCandidateVersion, limWriter), true, false, "", "Three separate writer calls with distinct creative angles."),
+			routeStep("limerick-candidates", "Limerick candidates", "writer", limCandidateWriter, routePromptVersion(limerickCandidateVersion, limCandidateWriter), true, false, "", "Three separate writer calls with distinct creative angles."),
 			routeStep("limerick-selection", "Limerick selection", "reviewer", limReviewer, routePromptVersion(limerickSelectionVersion, limReviewer), true, false, "", "Independently selects one intact eligible candidate; no rewriting."),
 			routeStep("limerick-correction-writer", "Limerick correction writer", "writer", limWriter, routePromptVersion(WriterPromptVersion, limWriter), true, true, "Held limerick has repairable findings and rewrites remain", "Attempts targeted limerick edits."),
 			routeStep("limerick-comparison", "Limerick correction comparison", "reviewer", limReviewer, routePromptVersion(limerickComparisonVersion, limReviewer), true, true, "Limerick correction changed the candidate", "Independently accepts or declines the correction."),
@@ -375,7 +397,7 @@ func (a *App) workflowResponse(doc *modelDocument, revision, scope, notice strin
 		},
 	}
 	correction := workflowStage{
-		ID: "operator-correction", Label: "Operator correction", Order: 7, Enabled: true, Conditional: true,
+		ID: "operator-correction", Label: "Operator correction", Order: 8, Enabled: true, Conditional: true,
 		Condition:   "Operator correction directions are supplied",
 		Description: "GM-directed rewrites use a dedicated correction route when the pinned configuration provides one; otherwise they use the Writing model and each document's writer route.",
 	}
@@ -387,14 +409,14 @@ func (a *App) workflowResponse(doc *modelDocument, revision, scope, notice strin
 		correction.Steps = []workflowStep{routeStep("correction-writing-route", "GM-directed rewrite writer", "writer", m.Writer, routePromptVersion(WriterPromptVersion, m.Writer), true, true, "Operator correction directions supplied with a rewrite", "Uses the Writing model and each document's writer route because no dedicated correction route is configured.")}
 	}
 	pdfs := workflowStage{
-		ID: "pdfs", Label: "PDFs", Order: 8, Enabled: true,
+		ID: "pdfs", Label: "PDFs", Order: 9, Enabled: true,
 		Description: "On-demand PDF rendering and optional release after explicit approval. No model request is made for PDFs.",
 		Steps: []workflowStep{
 			{ID: "pdf-render", Name: "Document PDF rendering", Enabled: true, Description: "Renders accepted or reviewable document text locally on request."},
 			{ID: "approval-release", Name: "Approval and release", Enabled: true, Conditional: true, Condition: "Explicit operator approval and release where publication is allowed", Description: "Private imports never publish; release receipts show destination outcomes."},
 		},
 	}
-	resp.Stages = []workflowStage{input, evidence, verify, writing, compression, derivatives, correction, pdfs}
+	resp.Stages = []workflowStage{input, evidence, verify, outline, writing, compression, derivatives, correction, pdfs}
 	return resp
 }
 
@@ -546,7 +568,7 @@ var (
 	analysisCuesPattern       = regexp.MustCompile(`^(Analysis cues|Verified cues) ([0-9]{1,9})–([0-9]{1,9}) saved$`)
 	evidenceFailurePattern    = regexp.MustCompile(`^Evidence cues ([0-9]{1,9})–([0-9]{1,9}) attempt ([0-9]{1,9}): (.+)$`)
 	analysisFailurePattern    = regexp.MustCompile(`^(analyst|verifier): response rejected by local validation: (.+)$`)
-	verdictDetailPattern      = regexp.MustCompile(`^([A-Za-z ]{1,32}): (accepted with warnings|accepted|held|revising|in review|drafting|omitted|reopened|draft)(?: \((accept_with_warnings|warn|advisory)\)| without stylistic rewrite \((accept_with_warnings|warn|advisory)\)| at rewrite cap \((accept_with_warnings|warn|advisory)\)| \(review validation failed twice\))?(?: after compression comparison)?$`)
+	verdictDetailPattern      = regexp.MustCompile(`^([A-Za-z ]{1,32}): (accepted with warnings|accepted|held|revising|in review|drafting|omitted|reopened|draft)(?: \((accept_with_warnings|warn|advisory)\)| without stylistic rewrite \((accept_with_warnings|warn|advisory)\)| at rewrite cap \((accept_with_warnings|warn|advisory)\)| \(review validation failed (?:twice|three times)\))?(?: after compression comparison)?$`)
 	compressionOutcomeSafe    = regexp.MustCompile(`^(writer reserved|unsafe input; prior copy locked|writer interrupted; prior copy locked|edits rejected; prior verdict retained|unsafe result; prior copy locked|no-op; prior verdict retained|independent comparison reserved|unsafe comparison input; prior copy locked|comparison interrupted; prior copy locked|verdict save failed; prior copy locked|original retained: (invalid comparison|prior hold or invalid acceptance|protected or format finding|mechanical check|[a-z_]+)|compressed adopted: (clean|suggestion|minor|major))$`)
 	limerickCorrectionSafe    = regexp.MustCompile(`^(writer interrupted; original locked|unsafe comparison input; original locked|independent comparison reserved|comparison interrupted; original locked|correction adopted after independent comparison)$`)
 	draftReservedPattern      = regexp.MustCompile(`^([A-Za-z ]{1,32}): (initial writer reserved|candidate saved, review reserved|corrective review reserved)$`)
@@ -574,6 +596,10 @@ func (a *App) projectUsageEvent(event Event, secrets []string) processingEvent {
 	configured := safeModel(receipt.Model)
 	provider := safeModel(receipt.EffectiveModel)
 	effort := safeVersion(receipt.ReasoningEffort)
+	var temperature *float64
+	if validCreativeTemperature(receipt.Temperature) && receipt.Temperature != nil {
+		temperature = cloneTemperature(receipt.Temperature)
+	}
 	promptTokens := safeTokenPtr(receipt.PromptTokens)
 	outputTokens := safeTokenPtr(receipt.OutputTokens)
 	totalTokens := safeTokenPtr(receipt.TotalTokens)
@@ -591,6 +617,7 @@ func (a *App) projectUsageEvent(event Event, secrets []string) processingEvent {
 		ConfiguredModel:       configured,
 		ProviderReportedModel: provider,
 		ReasoningEffort:       effort,
+		Temperature:           temperature,
 		PromptVersion:         out.PromptVersion,
 		PromptTokens:          promptTokens,
 		OutputTokens:          outputTokens,
@@ -700,7 +727,7 @@ func (a *App) projectEvent(event Event, secrets []string) processingEvent {
 			out.Outcome = "Verdict checkpoint recorded"
 			out.Unavailable = append(out.Unavailable, "Verdict detail unavailable or not recognized safely")
 		}
-	case "evidence", "draft", "review", "checkpoint":
+	case "evidence", "draft", "review", "checkpoint", "outline draft", "outline review", "outline rewrite", "outline ready", "outline held":
 		out.Category = "stage"
 		recognized := false
 		switch {
@@ -961,6 +988,10 @@ func safeVerdictDetail(detail string, secrets []string) (string, bool) {
 }
 
 func exactSafeStageDetail(detail string) bool {
+	switch detail {
+	case "Outline draft reserved", "Outline corrective draft reserved", "Outline candidate saved", "Outline review reserved", "Outline corrective review reserved", "Outline review saved", "Outline rewrite reserved", "Outline corrective rewrite reserved", "Outline response rejected by local validation", "Outline accepted", "Outline accepted with warnings", "Outline held", "Outline request stopped before dispatch":
+		return true
+	}
 	switch detail {
 	case "Evidence window saved", "All cues covered and evidence frozen", "All cues covered; verified analysis frozen", "Evidence checkpoint saved", "Evidence reservation could not be saved",
 		"Research pinned; whole analysis prepared", "Private research selection saved", "Private research fixed for independent verification",

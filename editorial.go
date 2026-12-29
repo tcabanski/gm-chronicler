@@ -205,6 +205,20 @@ func (a *App) generate(r *Run) error {
 		if evidence, covered, e = evidencePrefix(data, cues); e != nil || covered != len(cues) {
 			return errors.New("Frozen verified evidence does not cover all source cues")
 		}
+		if len(r.Documents) == 0 {
+			if e = a.ensureOutline(r, m, &data, cues, evidence); e != nil {
+				return e
+			}
+			if data.Outline == nil || data.Outline.Accepted == nil {
+				if data.Outline != nil && data.Outline.Status == "held" && (r.Status != "held" || r.Reason != "Outline held") {
+					r.Status, r.Reason = "held", "Outline held"
+					if e = a.save(r, "outline held", r.Reason); e != nil {
+						return e
+					}
+				}
+				return nil
+			}
+		}
 	} else {
 		for start := covered; start < len(cues); {
 			end := evidenceWindowEnd(cues, start)
@@ -336,6 +350,10 @@ func documentInput(r Run, d Document, cues []SourceCue, evidence []Evidence, mod
 		if !in.whole {
 			in.Prior = data.Aggregate
 		}
+	}
+	if data.Outline != nil && data.Outline.Accepted != nil {
+		in.outlined = true
+		in.Outline = writerOutline(data.Outline.Accepted, d.Kind == "full")
 	}
 	if f := findDoc(&r, "full"); f != nil && d.Kind != "full" && accepted(*f) {
 		in.Backbone = f.Text
@@ -794,6 +812,8 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 	u.DocumentRevision = intPointer(d.Revision)
 	u.RewriteAttempt = intPointer(d.Used)
 	a.usage(*r, u)
+	// Initial attempt plus at most two corrective calls; only completed local
+	// validation rejections retry, never transport, HTTP, timeout or unsafe work.
 	for attempt := 1; e != nil; attempt++ {
 		rejected, ok := e.(*rejectedReview)
 		if !ok {
@@ -807,10 +827,10 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 			a.retainRejected(*r, m, "review", name, rejected.content)
 		}
 		a.event(r.ID, "review failure", fmt.Sprintf("%s revision %d attempt %d: %s", d.Kind, d.Revision, attempt, reviewCorrection(rejected.detail)))
-		if attempt == 2 {
+		if attempt == 3 {
 			d.State = "held"
-			d.Findings = []string{"Independent review rejected twice by local validation; explicitly review this saved candidate again. Last diagnostic: " + reviewCorrection(rejected.detail)}
-			return a.reviewVerdict(r, d, d.Kind+": held (review validation failed twice)", nil)
+			d.Findings = []string{"Independent review rejected three times by local validation; explicitly review this saved candidate again. Last diagnostic: " + reviewCorrection(rejected.detail)}
+			return a.reviewVerdict(r, d, d.Kind+": held (review validation failed three times)", nil)
 		}
 		if err := a.stopBoundary(r); err != nil {
 			return err

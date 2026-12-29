@@ -40,7 +40,7 @@ func TestWholeSessionTargetedRetry(t *testing.T) {
 		{"operator rejection does not retry", "snarky", "The towline snapped.", "The towline held.", "held", "snapped", `{"edits":[{"before":"UNMATCHED_PRIVATE_TEXT","after":"discard"}]}`, "accept_with_warnings", "fact", "held", 2, 2, 1},
 		{"operator no-op does not accept at cap", "dramatic", "The generator stalled.", "The generator started.", "started", "stalled", `{"edits":[]}`, "accept_with_warnings", "fact", "held", 1, 2, 1},
 		{"unknown transport locks candidate", "full", "The valve leaked.", "The valve sealed.", "sealed", "leaked", "", "accept_with_warnings", "fact", "revising", 2, 2, 1},
-		{"invalid review cannot authorize a rewrite", "full", "The meter stopped.", "The meter ran.", "", "", "", "accept_with_warnings", "invalid", "held", 2, 1, 2},
+		{"invalid review cannot authorize a rewrite", "full", "The meter stopped.", "The meter ran.", "", "", "", "accept_with_warnings", "invalid", "held", 2, 1, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const direction = "Fix the outcome explicitly."
@@ -81,6 +81,14 @@ func TestWholeSessionTargetedRetry(t *testing.T) {
 					return
 				}
 				if fixtureSelectLimerick(w, prompt) {
+					return
+				}
+				if strings.HasPrefix(prompt, outlineVersion+"\n") {
+					modelResponse(w, fixtureOutlineResponse(t, payload))
+					return
+				}
+				if strings.HasPrefix(prompt, outlineReviewVersion) {
+					modelResponse(w, clean)
 					return
 				}
 				if call.Model == "reviewer" {

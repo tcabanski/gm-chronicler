@@ -38,6 +38,20 @@ func TestOwnedClaimProgress(t *testing.T) {
 	}
 }
 
+func TestOutlineProgressUsesWritingAndReviewStages(t *testing.T) {
+	r := Run{Attempt: 1, Version: 1, Status: "running", Receipts: []Receipt{{Destination: "Scheduler claim", State: "claimed"}}}
+	for _, stage := range []string{"outline draft", "outline rewrite"} {
+		if p, ok := progressFor(r, stage); !ok || p.Stage != "writing" {
+			t.Fatalf("%s progress: %+v %v", stage, p, ok)
+		}
+	}
+	for _, stage := range []string{"outline review", "outline ready", "outline held"} {
+		if p, ok := progressFor(r, stage); !ok || p.Stage != "review" {
+			t.Fatalf("%s progress: %+v %v", stage, p, ok)
+		}
+	}
+}
+
 func TestProgressDoesNotWaitForScheduler(t *testing.T) {
 	a := publicationTestApp(t)
 	a.cfg.TestMode = false

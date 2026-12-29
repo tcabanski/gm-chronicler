@@ -12,6 +12,7 @@ function RouteFacts({route}: {route: WorkflowRoute}) {
     {route.endpoint && <Fact name="Connection">{route.endpoint}</Fact>}
     <Fact name="Model">{route.model || 'Unknown'}</Fact>
     <Fact name="Reasoning effort">{route.reasoningEffort || 'Not set'}</Fact>
+    {route.temperature != null && <Fact name="Temperature">{route.temperature}</Fact>}
     <Fact name="Max output tokens">{route.maxTokens}</Fact>
     <Fact name="Context tokens">{route.contextTokens == null ? 'Route default' : route.contextTokens}</Fact>
     {route.promptCustomized && <Fact name="Prompt">Operator prompt customization configured; text not shown</Fact>}
@@ -57,7 +58,7 @@ function DocumentCard({doc}: {doc: WorkflowDocument}) {
     </dl>
     <details>
       <summary>Routes, prompt versions and escalations</summary>
-      <h5>Writer route</h5>
+      <h5>Initial writer route</h5>
       <RouteFacts route={doc.writer}/>
       <h5>Reviewer route</h5>
       <RouteFacts route={doc.reviewer}/>
@@ -177,6 +178,7 @@ function EventCard({event}: {event: ProcessingEventType}) {
             <Fact name="Configured model">{usage.configuredModel || 'Unavailable'}</Fact>
             <Fact name="Provider-reported model">{usage.providerReportedModel || 'Unavailable'}</Fact>
             <Fact name="Reasoning effort">{usage.reasoningEffort || 'Not recorded'}</Fact>
+            {usage.temperature != null && <Fact name="Temperature">{usage.temperature}</Fact>}
             <Fact name="Prompt version">{usage.promptVersion || 'Unavailable'}</Fact>
             <Fact name="Prompt tokens">{token(usage.promptTokens)}</Fact>
             <Fact name="Output tokens">{token(usage.outputTokens)}</Fact>
@@ -220,6 +222,8 @@ function ProcessingDetails({selected, missingSelection, rows, workbenchHref, onS
   const config = first?.configuration
   const runDocuments = run?.documents ?? []
   const configWorkflow = config?.workflow
+  const outlineRecorded = events.some(event => /^outline (draft|review|rewrite|ready|held)$/i.test(event.stage || ''))
+  const outlineConfigured = configWorkflow?.stages?.some(stage => stage.id === 'outline' && stage.enabled)
   const limited = pages.some(page => page.timeline.hasMore)
   return <section className="panel" aria-labelledby="processing-details-title">
     <div className="section-heading">
@@ -261,6 +265,8 @@ function ProcessingDetails({selected, missingSelection, rows, workbenchHref, onS
           <h3 id="pinned-configuration-title">Run-pinned configuration</h3>
           {config.status === 'available' && configWorkflow ? <>
             <p className="muted">This is the model configuration pinned when the session ran, not the effective configuration for new work today.</p>
+            {outlineConfigured && !outlineRecorded && <p className="muted">This pinned configuration includes conditional outline steps, but no outline events are recorded for this session. Configured steps are not execution evidence and are not applied retrospectively.</p>}
+            {outlineRecorded && <p className="muted">Outline events recorded in this session's timeline below show whether outline work actually executed.</p>}
             <dl className="processing-facts">
               <Fact name="Pinned revision"><code>{config.revision}</code></Fact>
               <Fact name="Effective revision today">{config.currentUnavailable ? 'Unavailable' : config.currentRevision ? <code>{config.currentRevision}</code> : 'Unavailable'}</Fact>

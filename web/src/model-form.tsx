@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {json, request, type ModelSaveResponse, type Models, type ReasoningEffort, type RoleName, type RoleSetting, type Snapshot, type WritingPreferences} from './api'
+import {json, request, type CreativeDrafting, type ModelSaveResponse, type Models, type ReasoningEffort, type RoleName, type RoleSetting, type Snapshot, type WritingPreferences} from './api'
 
 const roleNames: RoleName[] = ['writing', 'analysisReview']
 const roleMeta: Record<RoleName, {label: string; stages: string}> = {
@@ -13,22 +13,90 @@ const reasoningOptions: {value: ReasoningEffort; label: string}[] = [
   {value: 'medium', label: 'Medium'},
   {value: 'high', label: 'High'},
 ]
+const creativeReasoningOptions = reasoningOptions.map(option => option.value === '' ? {...option, label: 'Use writing default'} : option)
 
-type RoleDraft = {revision: string; models: Record<RoleName, RoleSetting>}
+type CreativeDraftingDraft = {reasoningEffort: ReasoningEffort; temperature: string}
+type ModelSelection = {models: Record<RoleName, RoleSetting>; creativeDrafting: CreativeDraftingDraft}
+type RoleDraft = ModelSelection & {revision: string; base: ModelSelection}
 
-function draftFromModels(data: Models): RoleDraft {
+function parseTemperature(value: string) {
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed)) return undefined
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 2) return undefined
+  return parsed === 0 ? 0 : parsed
+}
+
+function sameTemperature(a: string, b: string) {
+  const left = parseTemperature(a)
+  const right = parseTemperature(b)
+  return left !== undefined && right !== undefined ? left === right : a.trim() === b.trim()
+}
+
+function temperatureText(value?: number | null) {
+  return value == null ? '' : String(value)
+}
+
+function normalizedCreativeDrafting(value: CreativeDraftingDraft): CreativeDrafting {
+  const temperature = parseTemperature(value.temperature)
+  return {reasoningEffort: value.reasoningEffort, temperature: temperature === undefined ? null : temperature}
+}
+
+function selectionFromModels(data: Models): ModelSelection {
   const models = {} as Record<RoleName, RoleSetting>
   for (const name of roleNames) {
     const setting = data.models?.[name]
     models[name] = {connection: setting?.connection ?? '', model: setting?.model ?? '', reasoningEffort: setting?.reasoningEffort ?? ''}
   }
-  return {revision: data.revision, models}
+  const creative = data.creativeDrafting
+  return {
+    models,
+    creativeDrafting: {
+      reasoningEffort: creative?.reasoningEffort ?? '',
+      temperature: temperatureText(creative?.temperature),
+    },
+  }
 }
 
-function sameSelection(a: RoleDraft, b: RoleDraft) {
+function draftFromModels(data: Models): RoleDraft {
+  const selection = selectionFromModels(data)
+  return {revision: data.revision, ...selection, base: selection}
+}
+
+function sameSelection(a: ModelSelection, b: ModelSelection) {
   return roleNames.every(name =>
     a.models[name].connection === b.models[name].connection &&
-    a.models[name].model === b.models[name].model && a.models[name].reasoningEffort === b.models[name].reasoningEffort)
+    a.models[name].model === b.models[name].model && a.models[name].reasoningEffort === b.models[name].reasoningEffort) &&
+    a.creativeDrafting.reasoningEffort === b.creativeDrafting.reasoningEffort &&
+    sameTemperature(a.creativeDrafting.temperature, b.creativeDrafting.temperature)
+}
+
+function mergeLatestDraft(draft: RoleDraft, latest: RoleDraft) {
+  const models = {} as Record<RoleName, RoleSetting>
+  for (const name of roleNames) {
+    const local = draft.models[name]
+    const base = draft.base.models[name]
+    const fresh = latest.models[name]
+    models[name] = {
+      connection: local.connection !== base.connection ? local.connection : fresh.connection,
+      model: local.model !== base.model ? local.model : fresh.model,
+      reasoningEffort: local.reasoningEffort !== base.reasoningEffort ? local.reasoningEffort : fresh.reasoningEffort,
+    }
+  }
+  const localCreative = draft.creativeDrafting
+  const baseCreative = draft.base.creativeDrafting
+  const freshCreative = latest.creativeDrafting
+  const merged: RoleDraft = {
+    revision: latest.revision,
+    models,
+    creativeDrafting: {
+      reasoningEffort: localCreative.reasoningEffort !== baseCreative.reasoningEffort ? localCreative.reasoningEffort : freshCreative.reasoningEffort,
+      temperature: sameTemperature(localCreative.temperature, baseCreative.temperature) ? freshCreative.temperature : localCreative.temperature,
+    },
+    base: {models: latest.models, creativeDrafting: latest.creativeDrafting},
+  }
+  return sameSelection(merged, latest) ? null : merged
 }
 
 function validateRoleDraft(value: RoleDraft, connections: string[]) {
@@ -42,6 +110,8 @@ function validateRoleDraft(value: RoleDraft, connections: string[]) {
     else if (setting.model !== setting.model.trim()) errors[`${name}Model`] = `Remove leading or trailing spaces from the ${title} name.`
     if (!reasoningOptions.some(option => option.value === setting.reasoningEffort)) errors[`${name}Reasoning`] = `Choose a supported reasoning effort for ${title}.`
   }
+  if (!reasoningOptions.some(option => option.value === value.creativeDrafting.reasoningEffort)) errors.creativeThinking = 'Choose a supported draft thinking option.'
+  if (parseTemperature(value.creativeDrafting.temperature) === undefined) errors.creativeTemperature = 'Draft temperature must be a number from 0 to 2, or blank for the provider default.'
   return errors
 }
 
@@ -51,6 +121,18 @@ function ErrorNotice({error}: {error: Error | null}) {
 
 function displayReasoning(value?: string) {
   return value ? value : 'Provider default'
+}
+
+function displayCreativeReasoning(value?: string) {
+  return value ? value : 'Use writing default'
+}
+
+function displayTemperature(value?: number | null) {
+  return value == null ? 'Provider default' : String(value)
+}
+
+function hasCreativeDrafting(value?: CreativeDrafting) {
+  return !!value && (!!value.reasoningEffort || value.temperature != null)
 }
 
 export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHref}: {csrf: string; stale: boolean; currentRevision: string; setDirty: (dirty: boolean) => void; workflowHref: string}) {
@@ -75,11 +157,16 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHr
     void Promise.all([qc.invalidateQueries({queryKey: ['models']}), qc.invalidateQueries({queryKey: ['snapshot']})])
   }
   const saveMutation = useMutation({
-    mutationFn: (input: {draft: RoleDraft}) => request<ModelSaveResponse>('/models', json('PUT', csrf, {revision: input.draft.revision, models: input.draft.models})),
+    mutationFn: (input: {draft: RoleDraft}) => request<ModelSaveResponse>('/models', json('PUT', csrf, {
+      revision: input.draft.revision,
+      models: input.draft.models,
+      creativeDrafting: normalizedCreativeDrafting(input.draft.creativeDrafting),
+    })),
     onSuccess: (result, input) => {
       setSaved('Model settings saved. Changes apply to new sessions only.')
       setDraft(null)
-      qc.setQueryData<Models>(['models'], old => old ? {...old, revision: result.revision, format: 'models', models: input.draft.models} : old)
+      const creativeDrafting = result.creativeDrafting ?? normalizedCreativeDrafting(input.draft.creativeDrafting)
+      qc.setQueryData<Models>(['models'], old => old ? {...old, revision: result.revision, format: 'models', models: input.draft.models, creativeDrafting} : old)
       qc.setQueryData<Snapshot>(['snapshot'], old => old ? {...old, modelsRevision: result.revision} : old)
       refresh()
     },
@@ -89,7 +176,7 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHr
   const change = (mutate: (current: RoleDraft) => RoleDraft) => {
     if (!server) return
     const current = draft ?? server
-    const next = mutate({...current, models: {...current.models}})
+    const next = mutate({...current, models: {...current.models}, creativeDrafting: {...current.creativeDrafting}})
     setSaved('')
     saveMutation.reset()
     if (sameSelection(next, server) && next.revision === server.revision) setDraft(null)
@@ -101,7 +188,10 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHr
   const reloadLatest = async () => {
     const result = await query.refetch()
     const latest = result.data
-    if (latest) setDraft(previous => previous ? {...previous, revision: latest.revision} : previous)
+    if (latest) setDraft(previous => {
+      if (!previous) return previous
+      return latest.format === 'models' ? mergeLatestDraft(previous, draftFromModels(latest)) : null
+    })
     saveMutation.reset()
   }
   const save = () => {
@@ -120,6 +210,8 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHr
             const connectionError = errors[`${name}Connection`]
             const modelError = errors[`${name}Model`]
             const reasoningError = errors[`${name}Reasoning`]
+            const creativeThinkingError = errors.creativeThinking
+            const creativeTemperatureError = errors.creativeTemperature
             return <fieldset key={name} className="tier-row">
               <legend>{meta.label}</legend>
               <div className="tier-fields">
@@ -140,6 +232,24 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHr
                   </select>
                 </label>
               </div>
+              {name === 'writing' && <div className="tier-row" role="group" aria-labelledby="creative-drafts-title" aria-describedby="creative-drafts-help">
+                <p id="creative-drafts-title"><strong>Creative drafts</strong></p>
+                <div className="tier-fields">
+                  <p className="muted" id="creative-drafts-help">Applies to first drafts in new sessions. Targeted edits and reviews keep their existing settings.</p>
+                  <span id="creative-temperature-hint" hidden>Optional. Leave blank for the provider default.</span>
+                  <label>Draft thinking
+                    <select value={value.creativeDrafting.reasoningEffort} disabled={saveMutation.isPending || busy} aria-invalid={creativeThinkingError ? true : undefined} aria-describedby={`creative-drafts-help${creativeThinkingError ? ' creative-thinking-error' : ''}`} onChange={e => change(current => ({...current, creativeDrafting: {...current.creativeDrafting, reasoningEffort: e.target.value as ReasoningEffort}}))}>
+                      {creativeReasoningOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                      {!reasoningOptions.some(option => option.value === value.creativeDrafting.reasoningEffort) && <option value={value.creativeDrafting.reasoningEffort}>{value.creativeDrafting.reasoningEffort} (unsupported)</option>}
+                    </select>
+                  </label>
+                  <label>Draft temperature
+                    <input type="number" min={0} max={2} step="any" inputMode="decimal" placeholder="Provider default" value={value.creativeDrafting.temperature} disabled={saveMutation.isPending || busy} aria-invalid={creativeTemperatureError ? true : undefined} aria-describedby={`creative-drafts-help creative-temperature-hint${creativeTemperatureError ? ' creative-temperature-error' : ''}`} onChange={e => change(current => ({...current, creativeDrafting: {...current.creativeDrafting, temperature: e.target.value}}))}/>
+                  </label>
+                </div>
+                {creativeThinkingError && <p role="alert" className="field-error" id="creative-thinking-error">{creativeThinkingError}</p>}
+                {creativeTemperatureError && <p role="alert" className="field-error" id="creative-temperature-error">{creativeTemperatureError}</p>}
+              </div>}
               {connectionError && <p role="alert" className="field-error" id={`${name}-connection-error`}>{connectionError}</p>}
               {modelError && <p role="alert" className="field-error" id={`${name}-model-error`}>{modelError}</p>}
               {reasoningError && <p role="alert" className="field-error" id={`${name}-reasoning-error`}>{reasoningError}</p>}
@@ -168,6 +278,10 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHr
                   <div><dt>Connection</dt><dd>{setting?.connection || 'Not set'}</dd></div>
                   <div><dt>Model</dt><dd>{setting?.model || 'Not set'}</dd></div>
                   <div><dt>Reasoning effort</dt><dd>{displayReasoning(setting?.reasoningEffort)}</dd></div>
+                  {name === 'writing' && hasCreativeDrafting(data.creativeDrafting) && <>
+                    <div><dt>Draft thinking</dt><dd>{displayCreativeReasoning(data.creativeDrafting?.reasoningEffort)}</dd></div>
+                    <div><dt>Draft temperature</dt><dd>{displayTemperature(data.creativeDrafting?.temperature)}</dd></div>
+                  </>}
                 </dl>
               </dd>
             </div>

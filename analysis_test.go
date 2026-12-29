@@ -372,12 +372,21 @@ func TestWholeGenerate(t *testing.T) {
 			return
 		}
 		body := request.Messages[1].Content
+		prompt := request.Messages[0].Content
 		calls = append(calls, request.Model)
 		if strings.Contains(body, privateLead) || strings.Contains(body, privateReview) || strings.Contains(body, invalid) {
 			t.Error("private analysis or rejected response forwarded", request.Model)
 		}
 		switch request.Model {
 		case "evidence":
+			if strings.HasPrefix(prompt, outlineVersion+"\n") {
+				var in outlineInput
+				if json.Unmarshal([]byte(body), &in) != nil || len(in.VerifiedFacts) != 7 {
+					t.Error("outline analyst missing verified facts")
+				}
+				modelResponse(w, fixtureOutlineResponse(t, body))
+				return
+			}
 			analyses++
 			var input analysisInput
 			if json.Unmarshal([]byte(body), &input) != nil || len(input.Dialogue) != 8 || input.Dialogue[7].Text != "Beat 8." || input.Dialogue[0].Speaker != "Speaker" {
@@ -412,8 +421,8 @@ func TestWholeGenerate(t *testing.T) {
 				t.Error("bad writer request")
 			}
 			if in.Kind == "full" {
-				if len(in.Dialogue) != 8 || !in.Dialogue[0].Recap || len(in.SourceCues) != 0 || len(in.Evidence) != 1 || len(in.Evidence[0].Facts) != 7 || strings.Contains(body, "scene_plan") {
-					t.Error("full writer missing compact marked dialogue")
+				if len(in.Dialogue) != 8 || !in.Dialogue[0].Recap || len(in.SourceCues) != 0 || len(in.Evidence) != 1 || len(in.Evidence[0].Facts) != 7 || in.Outline == nil || in.Outline.Version != outlineVersion || strings.Contains(body, "scene_plan") {
+					t.Error("full writer missing compact marked dialogue or outline backbone")
 				}
 				if strings.HasPrefix(request.Messages[0].Content, compressorVersion+"\n") {
 					calls[len(calls)-1] = "compressor"
@@ -433,6 +442,9 @@ func TestWholeGenerate(t *testing.T) {
 			if in.Backbone != "The party left." || len(in.Dialogue) != 0 || len(in.Evidence) != 0 || strings.Contains(body, adjacent) || strings.Contains(body, chatter) {
 				t.Error("derived writer received unaccepted sources")
 			}
+			if in.Kind == "teaser" && in.Outline != nil || in.Kind != "teaser" && (in.Outline == nil || in.Outline.Version != outlineVersion) {
+				t.Error("derived writer outline disclosure wrong", in.Kind)
+			}
 			switch {
 			case in.Style == "limerick":
 				modelResponse(w, "One\nTwo\nThree\nFour\nFive")
@@ -442,6 +454,18 @@ func TestWholeGenerate(t *testing.T) {
 				modelResponse(w, "The party left.")
 			}
 		case "reviewer":
+			if strings.HasPrefix(prompt, outlineReviewVersion) {
+				var in struct {
+					Input     outlineInput   `json:"input"`
+					Candidate string         `json:"candidate"`
+					Dialogue  []dialogueTurn `json:"dialogue"`
+				}
+				if json.Unmarshal([]byte(body), &in) != nil || in.Candidate == "" || len(in.Input.VerifiedFacts) != 7 || len(in.Dialogue) != 8 {
+					t.Error("outline review missing candidate, verified facts or dialogue")
+				}
+				modelResponse(w, `{"verdict":"clean","findings":[]}`)
+				return
+			}
 			if fixtureSelectLimerick(w, request.Messages[0].Content) {
 				return
 			}
@@ -529,7 +553,7 @@ func TestWholeGenerate(t *testing.T) {
 	if err = a.generate(&r); err != nil {
 		t.Fatal(err)
 	}
-	wantCalls := []string{"evidence", "evidence", "verifier", "writer", "reviewer", "writer", "reviewer", "compressor", "compare"}
+	wantCalls := []string{"evidence", "evidence", "verifier", "evidence", "reviewer", "writer", "reviewer", "writer", "reviewer", "compressor", "compare"}
 	if !allAccepted(r) || analyses != 2 || fullReviews != 2 || findDoc(&r, "full").Used != 1 || len(calls) < len(wantCalls) || !reflect.DeepEqual(calls[:len(wantCalls)], wantCalls) {
 		t.Fatalf("unexpected generation: %v", calls)
 	}
@@ -540,6 +564,9 @@ func TestWholeGenerate(t *testing.T) {
 	data, err = runData(stored)
 	if err != nil || data.Analysis == nil || !data.Analysis.Complete || len(data.Analysis.Batches) != 1 || !strings.Contains(string(data.Memory), privateLead) {
 		t.Fatal("private verification audit not durable", err)
+	}
+	if data.Outline == nil || data.Outline.Accepted == nil || data.Outline.Attempt != 0 || data.Outline.Candidate == "" || data.Outline.Verdict == "" {
+		t.Fatal("accepted outline not durable", data.Outline)
 	}
 	if data.Analysis.ExcludedLeads != 9 || len(data.Analysis.Batches[0].Initial.Memory) != 1 || len(data.Analysis.VerifiedRanges[0].Correction.Memory) != 1 {
 		t.Fatal("optional leads were not excluded and counted", data.Analysis.ExcludedLeads)

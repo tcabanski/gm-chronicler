@@ -243,6 +243,10 @@ func TestGenerateLimerickSelection(t *testing.T) {
 					} else {
 						modelResponse(w, tc.edit)
 					}
+				case call.Model == "evidence" && tc.whole && strings.HasPrefix(prompt, outlineVersion+"\n"):
+					modelResponse(w, fixtureOutlineResponse(t, body))
+				case call.Model == "reviewer" && strings.HasPrefix(prompt, outlineReviewVersion):
+					modelResponse(w, `{"verdict":"clean","findings":[]}`)
 				case call.Model == "evidence" && tc.whole:
 					modelResponse(w, `{"facts":[{"fact":"The party left with a lantern.","citations":[{"cue":1}]}],"recap":[],"queries":[],"memory":[]}`)
 				case call.Model == "evidence":
@@ -321,8 +325,8 @@ func TestGenerateLimerickSelection(t *testing.T) {
 			} else {
 				wantFixes, wantComparisons, wantReviews := 0, 0, 1
 				if tc.name == "unknown minor" {
-					wantReviews = 2
-					if len(d.Review) != 0 || len(d.Findings) != 1 || !strings.Contains(d.Findings[0], "review rejected twice") {
+					wantReviews = 3
+					if len(d.Review) != 0 || len(d.Findings) != 1 || !strings.Contains(d.Findings[0], "review rejected three times") {
 						t.Fatalf("invalid review was saved or mistaken for repair feedback: %+v", d)
 					}
 				}

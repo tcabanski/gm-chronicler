@@ -12,9 +12,9 @@ func progressFor(r Run, event string) (SchedulerProgress, bool) {
 		return p, false
 	}
 	switch event {
-	case "evidence", "draft", "rewrite", "generate", "automatic generation", "scene compression":
+	case "evidence", "draft", "rewrite", "generate", "automatic generation", "scene compression", "outline draft", "outline rewrite":
 		p.Stage = "writing"
-	case "review", "verdict", "edit", "restore", "correct shared fact", "accept", "omit", "checkpoint", "attention", "interrupted", "unapprove":
+	case "review", "verdict", "edit", "restore", "correct shared fact", "accept", "omit", "checkpoint", "attention", "interrupted", "unapprove", "outline review", "outline ready", "outline held":
 		p.Stage = "review"
 	case "approve", "release", "publication", "automatic approval":
 		p.Stage = "publication"

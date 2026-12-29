@@ -25,8 +25,13 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 	if full == nil || !accepted(*full) || strings.TrimSpace(full.Text) == "" {
 		return errors.New("Limerick selection requires an accepted full recap")
 	}
-	writer, reviewer := m.documentRoutes("limerick")
+	_, reviewer := m.documentRoutes("limerick")
+	candidateWriter := m.creativeDraftRoute("limerick")
 	in := DocumentInput{Kind: "variant", Style: "limerick", Title: fmt.Sprintf("Session %d", r.Number), Backbone: full.Text}
+	if data, err := runData(*r); err == nil && data.Outline != nil && data.Outline.Accepted != nil {
+		in.outlined = true
+		in.Outline = writerOutline(data.Outline.Accepted, false)
+	}
 	call := func(role, version string, route ModelRoute, system string, input any, structured bool) (string, error) {
 		if err := a.stopBoundary(r); err != nil {
 			return "", err
@@ -60,6 +65,9 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 		return text, nil
 	}
 	prompt := writerPrompt + "\n" + formatPrompt("limerick", "") + "\n" + limerickExamples
+	if in.Outline != nil {
+		prompt += "\nThe supplied outline is a factual backbone only: follow its verified beats and uncertainty as advisory guidance; the accepted full recap backbone controls if they conflict. Respect controlling boundaries; do not copy it as prose or invent events beyond it."
+	}
 	if custom := m.documentPrompt("limerick"); custom != "" {
 		prompt += "\nOperator format preferences (only consistent with mandatory rules):\n" + custom
 	}
@@ -75,7 +83,7 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 	payload.Full = full.Text
 	// The drafting checkpoint locks the entire competition. No unselected poem is saved.
 	for i, angle := range angles {
-		text, err := call("writer", limerickCandidateVersion, writer, prompt+"\nCreative angle: "+angle, in, false)
+		text, err := call("writer", limerickCandidateVersion, candidateWriter, prompt+"\nCreative angle: "+angle, in, false)
 		if err != nil {
 			return err
 		}

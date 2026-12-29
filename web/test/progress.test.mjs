@@ -17,7 +17,11 @@ test('progress route derives persisted stage, survives reload, and stops/resumes
   const heldRun = {...baseRun,id:'held-run',private:true,status:'held',reason:'Editorial work remains; review or continue generation',version:2,documents:[{kind:'full',text:'Held draft.',revision:1,state:'held',used:1,max:3,findings:[]}],canStop:false,canResume:false}
   const stalledRun = {...baseRun,id:'stalled-run',status:'held',reason:'Analysis held; review the session workbench',version:2,canStop:false,canResume:false}
   const blockedRun = {...baseRun,id:'blocked-run',private:true,status:'stopped',reason:'Stopped after an uncertain model operation; reconciliation required before resume',version:3,canStop:false,canResume:false,resumeBlocked:true}
-  const snapshot = {runs:[active,privateRun,published,mappingRun,heldRun,stalledRun,blockedRun],events:[
+  const outlineDraftRun = {...baseRun,id:'outline-draft-run',status:'running',reason:'Working on outline draft',version:2,canStop:true,canResume:false}
+  const outlineReviewRun = {...baseRun,id:'outline-review-run',status:'running',reason:'Working on outline review',version:2,canStop:true,canResume:false}
+  const outlineRewriteRun = {...baseRun,id:'outline-rewrite-run',status:'running',reason:'Working on outline rewrite',version:2,canStop:true,canResume:false}
+  const outlineHeldRun = {...baseRun,id:'outline-held-run',status:'held',reason:'Outline held',version:2,canStop:false,canResume:false}
+  const snapshot = {runs:[active,privateRun,published,mappingRun,heldRun,stalledRun,blockedRun,outlineDraftRun,outlineReviewRun,outlineRewriteRun,outlineHeldRun],events:[
     {sequence:1,run:'active-run',at:new Date(now - 5000).toISOString(),stage:'import',detail:'Source stored'},
     {sequence:2,run:'active-run',at:new Date(now - 1000).toISOString(),stage:'evidence',detail:'Evidence window saved'},
     {sequence:3,run:'private-run',at:new Date(now - 9000).toISOString(),stage:'import',detail:'Private source stored'},
@@ -30,11 +34,19 @@ test('progress route derives persisted stage, survives reload, and stops/resumes
     {sequence:10,run:'stalled-run',at:new Date(now - 6000).toISOString(),stage:'evidence',detail:'Evidence window saved'},
     {sequence:11,run:'stalled-run',at:new Date(now - 5500).toISOString(),stage:'attention',detail:'Analysis stopped before drafting'},
     {sequence:12,run:'blocked-run',at:new Date(now - 5000).toISOString(),stage:'stopped',detail:'Stopped after an uncertain model operation; reconciliation required before resume'},
-  ],sequence:12,nextScan:'',csrf:'progress-token',modelsRevision:'a'.repeat(64),testMode:false,automation:false,scanConfigured:true}
+    {sequence:13,run:'outline-draft-run',at:new Date(now - 4000).toISOString(),stage:'import',detail:'Source stored'},
+    {sequence:14,run:'outline-draft-run',at:new Date(now - 3000).toISOString(),stage:'outline draft',detail:'Outline draft reserved'},
+    {sequence:15,run:'outline-review-run',at:new Date(now - 4000).toISOString(),stage:'import',detail:'Source stored'},
+    {sequence:16,run:'outline-review-run',at:new Date(now - 3000).toISOString(),stage:'outline review',detail:'Outline review reserved'},
+    {sequence:17,run:'outline-rewrite-run',at:new Date(now - 4000).toISOString(),stage:'import',detail:'Source stored'},
+    {sequence:18,run:'outline-rewrite-run',at:new Date(now - 3000).toISOString(),stage:'outline rewrite',detail:'Outline rewrite reserved'},
+    {sequence:19,run:'outline-held-run',at:new Date(now - 4000).toISOString(),stage:'import',detail:'Source stored'},
+    {sequence:20,run:'outline-held-run',at:new Date(now - 3000).toISOString(),stage:'outline held',detail:'Outline held'},
+  ],sequence:20,nextScan:'',csrf:'progress-token',modelsRevision:'a'.repeat(64),testMode:false,automation:false,scanConfigured:true}
   const streams = new Set(), actions = [], errors = []
   let failStop = false, blockEvents = false
   const send = (res, data, status = 200) => {if (res.writableEnded) return;res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data))}
-  const broadcast = () => {for (const stream of streams) stream.write('data: {"sequence":12}\n\n')}
+  const broadcast = () => {for (const stream of streams) stream.write(`data: {"sequence":${snapshot.sequence}}\n\n`)}
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost')
     if (url.pathname === '/api/events') {
@@ -141,6 +153,18 @@ test('progress route derives persisted stage, survives reload, and stops/resumes
     await page.getByText('Stopped. This run cannot resume automatically; review and reconcile saved work before continuing.', {exact:true}).waitFor()
     await page.getByText('Inspect saved documents, analysis and receipts in the session workbench before continuing.', {exact:true}).waitFor()
     assert.equal(await page.getByRole('button', {name:/Stop processing|Resume/}).count(), 0)
+
+    for (const [id, substep] of [['outline-draft-run','Building outline'],['outline-review-run','Reviewing outline'],['outline-rewrite-run','Revising outline']]) {
+      await page.goto(`${base}/?view=progress&run=${id}`)
+      await page.getByText('Live updates', {exact:true}).waitFor()
+      await page.getByRole('heading', {name:'Current stage: Write & review', exact:true}).waitFor()
+      assert.equal(await page.locator('.progress-outline-substep').innerText(), `Outline: ${substep}`)
+    }
+    await page.goto(`${base}/?view=progress&run=outline-held-run`)
+    await page.getByText('Live updates', {exact:true}).waitFor()
+    await page.getByText('Outline held.', {exact:true}).waitFor()
+    const outlineLink = page.getByRole('link', {name:/Open session workbench to review outline/})
+    assert.equal(await outlineLink.getAttribute('href'), '/?view=workbench&run=outline-held-run')
 
     await page.goto(`${base}/?view=progress&run=mapping-run`)
     await page.getByText('Speaker matching needs attention.', {exact:true}).waitFor()

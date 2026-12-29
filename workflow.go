@@ -336,6 +336,9 @@ func allAccepted(r Run) bool {
 	if len(r.Documents) == 0 || findDoc(&r, "full") == nil || findDoc(&r, "teaser") == nil || editionTeaserError(r) != nil {
 		return false
 	}
+	if data, err := runData(r); err == nil && !outlineReady(data) {
+		return false
+	}
 	for _, d := range r.Documents {
 		if !accepted(d) {
 			return false
@@ -349,7 +352,8 @@ func unknownDocument(r Run) bool {
 			return true
 		}
 	}
-	return false
+	data, err := runData(r)
+	return err == nil && data.Outline != nil && (data.Outline.Pending != "" || data.Outline.InFlight)
 }
 func hasDerivatives(r Run) bool { return len(r.Documents) > 1 }
 func hasEffects(r Run) bool {
@@ -385,6 +389,9 @@ func refreshStatus(r *Run) {
 	} else {
 		r.Status = "held"
 		r.Reason = "Editorial work remains; review or continue generation"
+		if data, err := runData(*r); err == nil && data.Outline != nil && data.Outline.Status == "held" {
+			r.Reason = "Outline held"
+		}
 	}
 }
 var errRunStopped = errors.New("Run stopped by operator")
@@ -615,6 +622,16 @@ func (a *App) resumeStopped(r *Run) error {
 	}
 	if r.Approved || hasEffects(*r) || unknownReceipt(*r) {
 		return errors.New("Uncertain or released work requires reconciliation before resuming")
+	}
+	if data, err := runData(*r); err == nil && data.Outline != nil {
+		if data.Outline.InFlight {
+			return errors.New("In-flight outline operation requires reconciliation")
+		}
+		if data.Outline.Pending != "" {
+			if err := a.resumeOutline(r); err != nil {
+				return err
+			}
+		}
 	}
 	for {
 		if err := a.stopBoundary(r); err != nil {

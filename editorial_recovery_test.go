@@ -122,7 +122,7 @@ func TestEditorialReviewRecovery(t *testing.T) {
 			t.Error("review not reserved on candidate", kind)
 		}
 		versions[kind] = stored.Version
-		if kind == "full" && reviews[kind] == 1 || kind == "snarky" && reviews[kind] <= 6 {
+		if kind == "full" && reviews[kind] == 1 || kind == "snarky" && reviews[kind] <= 9 {
 			modelResponse(w, rejected)
 		} else {
 			modelResponse(w, clean)
@@ -136,7 +136,7 @@ func TestEditorialReviewRecovery(t *testing.T) {
 		t.Fatal("held optional sibling prevented independent work or allowed publication")
 	}
 	snarky := findDoc(&r, "snarky")
-	if snarky.State != "held" || len(snarky.Review) != 0 || len(snarky.Findings) != 1 || !strings.Contains(snarky.Findings[0], "review") || eligibleException(*snarky) || snarky.Used != 0 || snarky.Revision != 1 || writers["snarky"] != 1 || reviews["snarky"] != 2 || writers["full"] != 1 || reviews["full"] != 2 {
+	if snarky.State != "held" || len(snarky.Review) != 0 || len(snarky.Findings) != 1 || !strings.Contains(snarky.Findings[0], "review") || eligibleException(*snarky) || snarky.Used != 0 || snarky.Revision != 1 || writers["snarky"] != 1 || reviews["snarky"] != 3 || writers["full"] != 1 || reviews["full"] != 2 {
 		t.Fatal("wrong first recovery", snarky, writers, reviews)
 	}
 	// Generating again leaves accepted, omitted and held candidates untouched.
@@ -149,7 +149,7 @@ func TestEditorialReviewRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := json.Marshal(r.Documents)
-	if string(before) != string(after) || reviews["snarky"] != 2 || writers["limerick"] != 3 {
+	if string(before) != string(after) || reviews["snarky"] != 3 || writers["limerick"] != 3 {
 		t.Fatal("generate changed locked candidates")
 	}
 	// Simulate interrupted explicit review with stale accepted review data. The
@@ -182,20 +182,20 @@ func TestEditorialReviewRecovery(t *testing.T) {
 	}
 	act("review", "")
 	snarky = findDoc(&r, "snarky")
-	if snarky.State != "held" || len(snarky.Review) != 0 || eligibleException(*snarky) || snarky.Revision != 1 || snarky.Used != 0 || reviews["snarky"] != 4 || writers["snarky"] != 1 {
+	if snarky.State != "held" || len(snarky.Review) != 0 || eligibleException(*snarky) || snarky.Revision != 1 || snarky.Used != 0 || reviews["snarky"] != 6 || writers["snarky"] != 1 {
 		t.Fatal("stale review or candidate changed", snarky)
 	}
 	act("rewrite", "Try another draft")
 	snarky = findDoc(&r, "snarky")
-	if snarky.State != "held" || snarky.Used != 1 || snarky.Revision != 2 || len(snarky.History) != 1 || snarky.History[0].Text != "Candidate snarky 1" || reviews["snarky"] != 6 || writers["snarky"] != 2 {
+	if snarky.State != "held" || snarky.Used != 1 || snarky.Revision != 2 || len(snarky.History) != 1 || snarky.History[0].Text != "Candidate snarky 1" || reviews["snarky"] != 9 || writers["snarky"] != 2 {
 		t.Fatal("review recovery consumed a rewrite or changed history", snarky)
 	}
 	act("review", "")
-	if !allAccepted(r) || findDoc(&r, "snarky").State != "accepted" || reviews["snarky"] != 7 || writers["snarky"] != 2 || r.Approved || len(r.Receipts) != 0 {
+	if !allAccepted(r) || findDoc(&r, "snarky").State != "accepted" || reviews["snarky"] != 10 || writers["snarky"] != 2 || r.Approved || len(r.Receipts) != 0 {
 		t.Fatal("explicit review did not recover the candidate without delivery")
 	}
 	files, err := filepath.Glob(filepath.Join(a.cfg.State, "review-rejected-*.txt"))
-	if err != nil || len(files) != 7 {
+	if err != nil || len(files) != 10 {
 		t.Fatal("incorrect artifact count", files, err)
 	}
 	for _, file := range files {
@@ -206,10 +206,10 @@ func TestEditorialReviewRecovery(t *testing.T) {
 		}
 	}
 	var usage, failures int
-	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='model usage'`, r.ID).Scan(&usage); err != nil || usage != 23 {
+	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='model usage'`, r.ID).Scan(&usage); err != nil || usage != 26 {
 		t.Fatal("missing per-attempt usage", usage, err)
 	}
-	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='review failure'`, r.ID).Scan(&failures); err != nil || failures != 7 {
+	if err := a.db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND stage='review failure'`, r.ID).Scan(&failures); err != nil || failures != 10 {
 		t.Fatal("missing failure events", failures, err)
 	}
 	snapshot := localRequest(a, "GET", "/api/snapshot", nil, "", "").Body.String()
@@ -272,7 +272,7 @@ func TestFindingCodeControlsAcrossSessions(t *testing.T) {
 						t.Fatalf("valid classification did not retain its reason and decision: %d calls, %+v", calls, d)
 					}
 				} else {
-					if calls != 2 || d.State != "held" || len(d.Review) != 0 || len(d.Findings) != 1 || !strings.Contains(d.Findings[0], session.diagnostic) || accepted(*d) || eligibleException(*d, r) || autoAccept(*d, "accept_with_warnings", r) {
+					if calls != 3 || d.State != "held" || len(d.Review) != 0 || len(d.Findings) != 1 || !strings.Contains(d.Findings[0], session.diagnostic) || accepted(*d) || eligibleException(*d, r) || autoAccept(*d, "accept_with_warnings", r) {
 						t.Fatalf("malformed classification escaped the hold: %d calls, %+v", calls, d)
 					}
 					if files, err := filepath.Glob(filepath.Join(a.cfg.State, "review-rejected-*.txt")); err != nil || len(files) != 0 {
@@ -282,6 +282,146 @@ func TestFindingCodeControlsAcrossSessions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReviewRetryRecoveryAndExhaustion(t *testing.T) {
+	const source = "We leave. The party carries the lantern."
+	const candidate = "The party leaves with the lantern."
+	t.Run("malformed then bad citation then valid review recovers", func(t *testing.T) {
+		calls := 0
+		var firstInput string
+		var prompts []string
+		a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
+			calls++
+			var call struct {
+				Model    string
+				Messages []struct{ Content string }
+			}
+			if err := json.NewDecoder(req.Body).Decode(&call); err != nil || len(call.Messages) != 2 || call.Model != "reviewer" {
+				t.Error("unexpected review route", call.Model, err)
+				return
+			}
+			prompt, input := call.Messages[0].Content, call.Messages[1].Content
+			prompts = append(prompts, prompt)
+			if calls == 1 {
+				firstInput = input
+			} else if input != firstInput {
+				t.Error("retry changed saved candidate or review input")
+			}
+			switch calls {
+			case 1:
+				modelResponse(w, `{"verdict":"clean","findings":[{"severity":"minor","code":"style","description":"PROVIDER_MALFORMED","verified":true,"citations":[]}`)
+			case 2:
+				if !strings.Contains(prompt, "Previous review failed local validation: malformed/schema: invalid review JSON") || strings.Contains(prompt, "PROVIDER_MALFORMED") {
+					t.Error("malformed review correction not sanitized")
+				}
+				modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROVIDER_CITATION","verified":true,"citations":[{"cue":99,"quote":"invented"}]}]}`)
+			case 3:
+				if !strings.Contains(prompt, "Previous review failed local validation: unsupported citation: unknown cue 99 at finding index 0") || strings.Contains(prompt, "PROVIDER_CITATION") || strings.Contains(prompt, "invented") {
+					t.Error("citation review correction not sanitized")
+				}
+				modelResponse(w, `{"verdict":"clean","findings":[]}`)
+			default:
+				t.Error("extra review retry", calls)
+				http.Error(w, "extra", 500)
+			}
+		}, 1)
+		r.Documents = append(r.Documents, Document{Kind: "full", Text: candidate, Revision: 2, Used: 0, Max: 2, State: "in review"})
+		d := findDoc(&r, "full")
+		m, err := a.pinnedModels(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cue := SourceCue{Number: 1, Text: source}
+		evidence := Evidence{Facts: []EvidenceFact{{Fact: source, Citations: []Citation{{1, source}}}}}
+		if err := a.reviewCandidate(&r, d, m, []SourceCue{cue}, []Evidence{evidence}); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 3 || d.State != "accepted" || d.Text != candidate || d.Revision != 2 || d.Used != 0 || !strings.Contains(string(d.Review), `"verdict":"clean"`) {
+			t.Fatalf("correction did not recover valid review: calls=%d %+v", calls, d)
+		}
+		if len(prompts) != 3 || strings.Contains(prompts[0], "Previous review failed local validation:") {
+			t.Fatal("incorrect review correction prompts")
+		}
+		events, err := a.events(0, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		usage, reserves := 0, 0
+		for _, e := range events {
+			if e.Stage == "model usage" {
+				usage++
+			}
+			if e.Stage == "review" && strings.Contains(e.Detail, "corrective review reserved") {
+				reserves++
+			}
+		}
+		if usage != 3 || reserves != 2 {
+			t.Fatal("missing retry usage or reservations", usage, reserves)
+		}
+	})
+	t.Run("exhaustion holds saved candidate", func(t *testing.T) {
+		calls := 0
+		var firstInput string
+		responses := []string{
+			`{"verdict":"clean","findings":[{"severity":"minor","code":"style","description":"PROVIDER_RETRY","verified":true,"citations":[]}`,
+			`{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROVIDER_RETRY","verified":true,"citations":[{"cue":99,"quote":"invented"}]}]}`,
+			`{"verdict":"clean","findings":[{"severity":"minor","code":"style","description":"PROVIDER_RETRY","verified":true,"citations":[]}`,
+		}
+		a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
+			calls++
+			var call struct {
+				Model    string
+				Messages []struct{ Content string }
+			}
+			if err := json.NewDecoder(req.Body).Decode(&call); err != nil || len(call.Messages) != 2 || call.Model != "reviewer" {
+				t.Error("unexpected review route", call.Model, err)
+				return
+			}
+			prompt, input := call.Messages[0].Content, call.Messages[1].Content
+			if strings.Contains(prompt, "PROVIDER_RETRY") {
+				t.Error("rejected review content leaked into correction")
+			}
+			if calls == 1 {
+				firstInput = input
+			} else if input != firstInput {
+				t.Error("retry changed saved candidate or review input")
+			}
+			if calls > len(responses) {
+				t.Error("review retry exceeded bound", calls)
+				http.Error(w, "extra", 500)
+				return
+			}
+			modelResponse(w, responses[calls-1])
+		}, 1)
+		r.Documents = append(r.Documents, Document{Kind: "full", Text: candidate, Revision: 2, Used: 0, Max: 2, State: "in review"})
+		d := findDoc(&r, "full")
+		m, err := a.pinnedModels(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cue := SourceCue{Number: 1, Text: source}
+		evidence := Evidence{Facts: []EvidenceFact{{Fact: source, Citations: []Citation{{1, source}}}}}
+		if err := a.reviewCandidate(&r, d, m, []SourceCue{cue}, []Evidence{evidence}); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 3 || d.State != "held" || d.Text != candidate || d.Revision != 2 || d.Used != 0 || len(d.Review) != 0 || len(d.Findings) != 1 || !strings.Contains(d.Findings[0], "rejected three times") || !strings.Contains(d.Findings[0], "invalid review JSON") || accepted(*d) {
+			t.Fatalf("review retry exhaustion did not hold candidate: calls=%d %+v", calls, d)
+		}
+		events, err := a.events(0, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		usage := 0
+		for _, e := range events {
+			if e.Stage == "model usage" {
+				usage++
+			}
+		}
+		if usage != 3 {
+			t.Fatal("missing usage for exhausted review attempts", usage)
+		}
+	})
 }
 
 func TestProtectedReviewStaysHeldAndOutOfWriterFeedback(t *testing.T) {
@@ -410,6 +550,8 @@ func TestEditorialStopsOnUncertainty(t *testing.T) {
 			wantReviews := 1
 			if tc.role == "writer" {
 				wantReviews = 0
+			} else if tc.name == "full held" {
+				wantReviews = 3
 			} else if tc.corrective && !tc.checkpoint {
 				wantReviews = 2
 			}

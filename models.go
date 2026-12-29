@@ -73,6 +73,7 @@ type DocumentInput struct {
 	SourceCues    []SourceCue    `json:"source_cues,omitempty"`
 	Context       []ContextNote  `json:"context,omitempty"`
 	Backbone      string         `json:"backbone,omitempty"`
+	Outline       *storyOutline  `json:"outline,omitempty"`
 	Prior         string         `json:"prior,omitempty"`
 	PriorRelevant string         `json:"prior_relevant,omitempty"`
 	ChronicleMode string         `json:"chronicle_mode,omitempty"`
@@ -82,6 +83,7 @@ type DocumentInput struct {
 	Dialogue      []dialogueTurn `json:"dialogue,omitempty"`
 
 	whole      bool
+	outlined   bool
 	historyErr error        // local hold; never serialized as model input
 	editReason rejectedEdit // fixed local validation reason, for the writer prompt only
 }
@@ -207,9 +209,10 @@ type UsageReceipt struct {
 	TotalTokens      *int   `json:"total_tokens"`
 	HTTPStatus       int    `json:"http_status,omitempty"`
 	EffectiveModel   string `json:"effective_model,omitempty"`
-	ElapsedMS        int64  `json:"elapsed_ms"`
-	ReasoningEffort  string `json:"reasoning_effort,omitempty"`
-	Operation        string `json:"operation,omitempty"`
+	ElapsedMS        int64    `json:"elapsed_ms"`
+	ReasoningEffort  string   `json:"reasoning_effort,omitempty"`
+	Temperature      *float64 `json:"temperature,omitempty"`
+	Operation        string   `json:"operation,omitempty"`
 	DocumentKind     string `json:"document_kind,omitempty"`
 	DocumentRevision *int   `json:"document_revision,omitempty"`
 	RewriteAttempt   *int   `json:"rewrite_attempt,omitempty"`
@@ -224,6 +227,7 @@ type ModelRoute struct {
 	Prompt          string `toml:"prompt"`
 	ReasoningEffort string `toml:"reasoning_effort"`
 	ContextTokens   int    `toml:"context_tokens,omitempty"`
+	temperature     *float64
 }
 
 type WriterEscalation struct {
@@ -256,6 +260,7 @@ type Models struct {
 	Evidence                  ModelRoute                `toml:"evidence"`
 	Writer                    ModelRoute                `toml:"writer"`
 	Reviewer                  ModelRoute                `toml:"reviewer"`
+	CreativeDrafting          *CreativeDraftingConfig   `toml:"creative_drafting,omitempty"`
 	Documents                 map[string]DocumentModels `toml:"documents"`
 	tokenizers                map[string]ModelTokenizer // Installation-only route bindings; never persisted in model TOML.
 }
@@ -302,6 +307,9 @@ func (m *Models) chronicleContextWords() int {
 }
 
 func (m *Models) Validate() error {
+	if err := validateCreativeDrafting(m.CreativeDrafting); err != nil {
+		return err
+	}
 	if m.WholeInputBytes < 0 || m.WholeInputBytes > 32<<20 {
 		return errors.New("invalid whole_input_bytes")
 	}
@@ -553,7 +561,7 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 		system += "\nOperator prompt customization (only when consistent with the rules above):\n" + route.Prompt
 		version += fmt.Sprintf("-%x", sha256.Sum256([]byte(route.Prompt)))
 	}
-	receipt := UsageReceipt{Role: role, Model: route.Model, Endpoint: route.Endpoint, PromptVersion: version, ReasoningEffort: route.ReasoningEffort}
+	receipt := UsageReceipt{Role: role, Model: route.Model, Endpoint: route.Endpoint, PromptVersion: version, ReasoningEffort: route.ReasoningEffort, Temperature: cloneTemperature(route.temperature)}
 	if err := m.Validate(); err != nil {
 		return "", receipt, err
 	}
@@ -612,6 +620,9 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 	}
 	if route.ReasoningEffort != "" {
 		payload["reasoning_effort"] = route.ReasoningEffort
+	}
+	if route.temperature != nil {
+		payload["temperature"] = *route.temperature
 	}
 	if structured {
 		payload["response_format"] = map[string]string{"type": "json_object"}
@@ -1275,11 +1286,15 @@ func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...st
 	if err := validateDocument(input); err != nil {
 		return "", UsageReceipt{}, err
 	}
+	input.Outline = writerOutline(input.Outline, input.Kind == "full")
 	kind := routeKind(input)
 	if input.Rewrite < 0 {
 		return "", UsageReceipt{}, errors.New("invalid writer rewrite number")
 	}
 	writer, role := m.assignedWriter(input)
+	if role == "writer" && input.Rewrite == 0 {
+		writer = m.creativeDraftRoute(kind)
+	}
 	privateRepair, mechanicalRepair := false, false
 	if prior := input.Feedback; prior != nil && kind != "teaser" {
 		input.Feedback = nil
@@ -1348,6 +1363,7 @@ func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...st
 		// Neither an unaccepted draft nor reviewer feedback is a player-safe source.
 		input.Prior, input.Previous, input.Feedback, input.Style = "", "", nil, ""
 		input.PriorRelevant, input.ChronicleMode = "", ""
+		input.Outline = nil // accepted outline disclosure is not assumed player-safe for a teaser
 	}
 	prompt := writerPrompt + "\n" + formatPrompt(kind, input.ChronicleMode)
 	if privateRepair {
@@ -1358,6 +1374,12 @@ func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...st
 	}
 	if input.whole && input.Kind == "full" {
 		prompt += "\nWhole-session draft: The independently verified ledger controls events, subject to explicit GM corrections and player-visibility boundaries. Use dialogue for voice and checks, not new events."
+	}
+	if input.Outline != nil {
+		prompt += "\nThe supplied outline is a factual backbone only: follow its verified beats and uncertainty as advisory guidance; for derived formats, the accepted full recap backbone controls if they conflict with the outline. Respect controlling boundaries; do not copy it as prose or invent events beyond it."
+		if len(input.Outline.Warnings) != 0 {
+			prompt += " Treat outline warnings as reviewer cautions only, never as verified facts or new events."
+		}
 	}
 	targeted := input.targetedRewrite()
 	if kind == "limerick" {
@@ -1453,6 +1475,8 @@ const reviewPromptMajor = `Major: a material factual error or omission, absent r
 
 const reviewPromptEnd = `Suggestion: optional polish only, verified=true and citations:[]. Do not downgrade factual or safety problems to polish. Mark copy/style verified only if independently checked and the fix preserves meaning, safety and required form; leave those findings uncited. Cite exact non-recap cue quotes for evidence-linked findings when available, otherwise use []. Never relax rules for operator preferences.`
 
+const outlinedFinalReviewPrompt = `Narrow final review for an outlined run: Enforce only concrete defects and mandatory checks. Require correction for material factual errors, wrong attribution or ambiguous agency, sequence or chronology errors, missing required beats from the controlling accepted full backbone or required format, privacy or boundary or spoiler or personal-information or safety leaks, and statements or previews past the actual stopping point/cutoff. Always apply mandatory mechanical checks and teaser title and session-number guards. Do not raise subjective style preferences, voice taste, optional polish, word targets, length targets, word counts, paragraph counts or stanza counts as findings; counts alone never require correction. The accepted full backbone controls over the advisory outline for derived formats. These narrow review rules override any broader style, voice, optional polish or length-target instructions above.`
+
 const invalidFindingCode = "malformed/schema: invalid finding code"
 
 type rejectedReview struct {
@@ -1494,6 +1518,12 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 	// An independent review gets the original evidence, accepted context and
 	// candidate only, never the writer's previous draft or review findings.
 	input.Previous, input.Feedback = "", nil
+	outlined := input.outlined || input.Outline != nil
+	if input.Kind == "teaser" {
+		input.Outline = nil
+	} else {
+		input.Outline = writerOutline(input.Outline, false)
+	}
 	kind := routeKind(input)
 	_, reviewer := m.documentRoutes(kind)
 	// Review quotes must refer to verified evidence, never invented cue IDs.
@@ -1563,6 +1593,13 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 		if input.Kind != "full" {
 			prompt += " For a derived format, do not demand hidden or unaccepted beats absent from the accepted full backbone."
 		}
+		if input.Outline != nil {
+			if input.Kind == "full" {
+				prompt += " The supplied outline is a factual backbone only, not independent evidence; verify the candidate against the ledger and dialogue."
+			} else {
+				prompt += " The supplied outline is an advisory factual backbone only, not independent evidence; the accepted full recap backbone controls if they conflict; verify the candidate against the accepted full backbone, ledger and dialogue."
+			}
+		}
 		version += "-whole-v2"
 	}
 	if narrativeRestraint(kind) {
@@ -1572,6 +1609,10 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 		prompt += "\n" + proseReviewPrompt
 	} else if kind == "limerick" {
 		prompt += "\n" + limerickReviewPrompt
+	}
+	if outlined {
+		prompt += "\n" + outlinedFinalReviewPrompt
+		version += "-outlined-v1"
 	}
 	if correction != "" {
 		prompt += "\nPrevious review failed local validation: " + reviewCorrection(correction) + ". Return a fresh independent review of the same candidate and sources, with explicit findings, verification, and exact non-recap citations. Do not relax the review rules."
@@ -1587,14 +1628,26 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 	if err != nil {
 		return review, receipt, err
 	}
+	parsed, rejected, err := parseModelReview(text, reviewer, known, recap, full)
+	if err != nil {
+		return Review{}, receipt, err
+	}
+	if rejected != nil {
+		return Review{}, receipt, rejected
+	}
+	return parsed, receipt, nil
+}
+
+func parseModelReview(text string, reviewer ModelRoute, known map[int][]string, recap, full map[int]bool) (Review, *rejectedReview, error) {
+	var review Review
 	decoded := false
-	reject := func(detail string) (Review, UsageReceipt, error) {
+	reject := func(detail string) (Review, *rejectedReview, error) {
 		// Partial decoding cannot establish that every finding is safe to retain.
 		discard := !decoded || slices.ContainsFunc(review.Findings, func(f ReviewFinding) bool {
 			_, allowed := f.Code.classification(false)
 			return !allowed || protectedFinding(f.Code)
 		})
-		return Review{}, receipt, &rejectedReview{detail: detail, content: text, discard: discard}
+		return Review{}, &rejectedReview{detail: detail, content: text, discard: discard}, nil
 	}
 	// Strip only a complete outer JSON fence, never prose or embedded fragments.
 	body := text
@@ -1623,7 +1676,8 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 		}
 		return reject("malformed/schema: " + err.Error())
 	}
-	for findingIndex, finding := range review.Findings {
+	for findingIndex := range review.Findings {
+		finding := &review.Findings[findingIndex]
 		for i, citation := range finding.Citations {
 			if recap[citation.Cue] {
 				return reject(fmt.Sprintf("unsupported citation: recap cue %d at finding index %d", citation.Cue, findingIndex))
@@ -1634,7 +1688,7 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 			}
 			quote, err := recoverModelQuote(citation, sources, full[citation.Cue], reviewer)
 			if err != nil {
-				return Review{}, receipt, err
+				return Review{}, nil, err
 			}
 			if quote == "" {
 				return reject(fmt.Sprintf("unsupported citation: non-verbatim cue %d at finding index %d", citation.Cue, findingIndex))
@@ -1646,9 +1700,9 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 	encoded, err := json.Marshal(review)
 	secret, credentialErr := credential(reviewer)
 	if err != nil || credentialErr != nil || escapedSecret(string(encoded), secret) {
-		return Review{}, receipt, errors.New("unsafe model output")
+		return Review{}, nil, errors.New("unsafe model output")
 	}
-	return review, receipt, nil
+	return review, nil, nil
 }
 
 // EvaluateReview is deliberately fail-closed. Rewrites are bounded by the

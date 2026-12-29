@@ -2,6 +2,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strings"
@@ -33,16 +34,18 @@ func (a *App) approvedConnections() []string {
 }
 
 type modelSettingsRequest struct {
-	Revision string        `json:"revision"`
-	Models   *roleSettings `json:"models,omitempty"`
+	Revision         string          `json:"revision"`
+	Models           *roleSettings   `json:"models,omitempty"`
+	CreativeDrafting json.RawMessage `json:"creativeDrafting,omitempty"`
 }
 
 type modelsReadResponse struct {
-	Revision    string          `json:"revision"`
-	Format      string          `json:"format"`
-	Models      *roleSettings   `json:"models,omitempty"`
-	Connections []string        `json:"connections"`
-	Overrides   []ModelOverride `json:"overrides,omitempty"`
+	Revision         string                   `json:"revision"`
+	Format           string                   `json:"format"`
+	Models           *roleSettings            `json:"models,omitempty"`
+	CreativeDrafting creativeDraftingSettings `json:"creativeDrafting"`
+	Connections      []string                 `json:"connections"`
+	Overrides        []ModelOverride          `json:"overrides,omitempty"`
 }
 
 func (a *App) getModels(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +68,7 @@ func (a *App) getModels(w http.ResponseWriter, r *http.Request) {
 		ms = roleSettingsFromModels(doc.Models)
 	}
 	respond(w, modelsReadResponse{Revision: rev, Format: doc.format(), Models: &ms,
+		CreativeDrafting: creativeDraftingFromConfig(doc.Models.CreativeDrafting),
 		Connections: a.approvedConnections(), Overrides: doc.Overrides})
 }
 
@@ -102,12 +106,30 @@ func (a *App) putModels(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, err.Error())
 		return
 	}
-	if roleSettingsFromConfig(doc.Role) == *in.Models {
-		respond(w, map[string]any{"revision": rev, "overrides": doc.Overrides})
+	currentCreative := creativeDraftingFromConfig(doc.Role.CreativeDrafting)
+	nextCreative := currentCreative
+	creativePresent := len(in.CreativeDrafting) != 0
+	if creativePresent {
+		parsed, err := decodeCreativeDraftingJSON(in.CreativeDrafting)
+		if err != nil {
+			problem(w, 400, "Invalid model configuration request")
+			return
+		}
+		if err := validateCreativeDraftingSettings(parsed); err != nil {
+			problem(w, 400, err.Error())
+			return
+		}
+		nextCreative = parsed
+	}
+	if roleSettingsFromConfig(doc.Role) == *in.Models && sameCreativeDrafting(currentCreative, nextCreative) {
+		respond(w, map[string]any{"revision": rev, "overrides": doc.Overrides, "creativeDrafting": currentCreative})
 		return
 	}
 	rc := *doc.Role
 	applyRoleModels(&rc, *in.Models)
+	if creativePresent {
+		rc.CreativeDrafting = creativeDraftingConfigFromSettings(nextCreative)
+	}
 	filterRoleBypass(&rc)
 	if _, _, err := resolveRoleConfig(&rc, a.cfg, true); err != nil {
 		problem(w, 400, "Invalid model configuration or unapproved connection")
@@ -128,7 +150,7 @@ func (a *App) putModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.event("", "models", "Operator activated model revision "+newRev)
-	respond(w, map[string]any{"revision": newRev, "overrides": roleOverrides(&rc)})
+	respond(w, map[string]any{"revision": newRev, "overrides": roleOverrides(&rc), "creativeDrafting": creativeDraftingFromConfig(rc.CreativeDrafting)})
 }
 
 type writingPreferencesResponse struct {

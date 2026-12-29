@@ -13,9 +13,17 @@ export function stageForEvent(stage: string): number {
   if (['import', 'admission', 'upload', 'source', 'intake'].includes(value)) return 0
   if (['map', 'mapping', 'speaker mapping', 'automatic generation'].includes(value)) return value === 'automatic generation' ? 2 : 1
   if (['evidence', 'analysis', 'evidence failure', 'evidence retry', 'retry evidence', 'reconciliation'].includes(value)) return 2
-  if (['draft', 'rewrite', 'review', 'verdict', 'edit', 'edit rejected', 'restore', 'correct shared fact', 'accept', 'omit', 'limerick selection', 'limerick correction', 'scene compression', 'review failure', 'full draft metrics'].includes(value)) return 3
+  if (['draft', 'rewrite', 'review', 'verdict', 'edit', 'edit rejected', 'restore', 'correct shared fact', 'accept', 'omit', 'limerick selection', 'limerick correction', 'scene compression', 'review failure', 'full draft metrics', 'outline draft', 'outline review', 'outline rewrite', 'outline ready', 'outline held'].includes(value)) return 3
   if (['approve', 'approval', 'automatic approval', 'release', 'publication', 'delivery', 'cleanup', 'released', 'publish'].includes(value)) return 4
   return -1
+}
+
+function outlineSubstepForEvent(stage: string): string | null {
+  const value = lower(stage)
+  if (value === 'outline draft') return 'Building outline'
+  if (value === 'outline review') return 'Reviewing outline'
+  if (value === 'outline rewrite') return 'Revising outline'
+  return null
 }
 
 export function deriveProgress(run: Run, events: Event[]) {
@@ -43,6 +51,9 @@ export function deriveProgress(run: Run, events: Event[]) {
   index = Math.max(0, Math.min(progressStages.length - 1, index))
 
   const latest = [...runEvents].reverse().find(event => !['model usage', 'full draft metrics'].includes(lower(event.stage))) ?? runEvents.at(-1)
+  const outlineSubstep = latest ? outlineSubstepForEvent(latest.stage) : null
+  const latestOutline = [...runEvents].reverse().find(event => lower(event.stage).startsWith('outline '))
+  const outlineHeld = lower(run.status) === 'held' && (lower(run.reason) === 'outline held' || lower(latestOutline?.stage || '') === 'outline held')
   const startEvent = runEvents.find(event => ['import', 'admission'].includes(lower(event.stage))) ?? runEvents[0]
   const start = startEvent?.at || run.updated || latest?.at || ''
   const privateSkipped = !!run.private
@@ -53,7 +64,7 @@ export function deriveProgress(run: Run, events: Event[]) {
   const releaseFinishedUnverified = !privateSkipped && finished && !verifiedPublished
   const draftReady = terminalReview && !active && !finished
   const failed = /^(failed|failure|interrupted|blocked)$/i.test(run.status)
-  return {runEvents, latest, start, index, allMapped, mappingHold, privateSkipped, finished, publishing, active, verifiedPublished, releaseFinishedUnverified, draftReady, failed}
+  return {runEvents, latest, start, index, allMapped, mappingHold, outlineSubstep, outlineHeld, privateSkipped, finished, publishing, active, verifiedPublished, releaseFinishedUnverified, draftReady, failed}
 }
 
 const formatBytes = (bytes: number) => bytes < 1024 ? `${Math.max(0, Math.round(bytes))} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
@@ -104,6 +115,7 @@ export function ProgressView({run, events, csrf, stale, connection, testMode, wo
     <div className="session-meta"><Status value={run.status}/>{!progress.finished && (run.canStop || run.canResume) && control(run.canStop ? 'stop' : 'resume')}<a className="text-button" href={workbenchHref(run.id)}>Open session workbench →</a><a className="text-button" href={workflowHref(run.id)}>Processing details →</a></div>
     {stale && <div className="notice" role="alert"><div><strong>{connection === 'stale' ? 'Connection lost.' : 'Updates are interrupted.'}</strong> Showing the last verified update{progress.latest?.at ? ` from ${stamp(progress.latest.at)}` : ''}. Progress may be out of date until the ledger reconnects.</div><button onClick={onRefresh}>Refresh progress</button></div>}
     {progress.mappingHold && <div className="notice" role="alert"><div><strong>Speaker matching needs attention.</strong> {run.reason || 'Confirm each transcript voice against a recorded track before processing can continue.'}</div><a className="button" href={workbenchHref(run.id)}>Open session workbench to match speakers →</a></div>}
+    {progress.outlineHeld && <div className="notice" role="alert"><div><strong>Outline held.</strong> {run.reason && lower(run.reason) !== 'outline held' ? run.reason : 'Review the outline findings in the session workbench before continuing.'}</div><a className="button" href={workbenchHref(run.id)}>Open session workbench to review outline →</a></div>}
     {progress.publishing && <p className="notice" role="status">Publishing has started; stopping is no longer available.</p>}
     {run.status === 'stopping' && <p className="notice" role="status">Stop requested. Finishing the current model operation before pausing.</p>}
     {run.status === 'stopped' && <p className="notice" role="status">{run.resumeBlocked ? 'Stopped. This run cannot resume automatically; review and reconcile saved work before continuing.' : 'Stopped. Resume continues the same saved run.'}</p>}
@@ -117,6 +129,7 @@ export function ProgressView({run, events, csrf, stale, connection, testMode, wo
       <p className="eyebrow">Processing progress</p>
       <h2 id="progress-stage-heading">Current stage: {currentName}</h2>
       {latestTask && <p className="progress-task">{latestTask.slice(0, 240)}</p>}
+      {progress.outlineSubstep && <p className="muted progress-outline-substep" role="status">Outline: <strong>{progress.outlineSubstep}</strong></p>}
       <div className="progress-facts">
         <div><span className="eyebrow">Elapsed</span><strong>{elapsed == null ? 'Not recorded' : formatDuration(elapsed)}</strong></div>
         <div><span className="eyebrow">Last verified update</span>{progress.latest ? <p><time dateTime={progress.latest.at}>{stamp(progress.latest.at)}</time> · <strong>{label(progress.latest.stage)}</strong></p> : <p>{run.updated ? stamp(run.updated) : 'No verified update recorded yet.'}</p>}</div>

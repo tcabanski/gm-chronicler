@@ -65,6 +65,7 @@ type TierConfig struct {
 	Correction                *RouteOverride          `toml:"correction,omitempty"`
 	Writer                    *RouteOverride          `toml:"writer,omitempty"`
 	Reviewer                  *RouteOverride          `toml:"reviewer,omitempty"`
+	CreativeDrafting          *CreativeDraftingConfig `toml:"creative_drafting,omitempty"`
 	Documents                 map[string]TierDocument `toml:"documents,omitempty"`
 }
 
@@ -332,7 +333,8 @@ func resolveTierConfig(tc *TierConfig, c Config, install bool) (*Models, []Model
 		NineRouterBypassEndpoints: tc.NineRouterBypassEndpoints, StreamingModels: append([]string{}, tc.StreamingModels...),
 		TimeoutSeconds:   tc.TimeoutSeconds,
 		MaxResponseBytes: tc.MaxResponseBytes, MaxRewrites: tc.MaxRewrites, WholeInputBytes: tc.WholeInputBytes,
-		LegacyPlanner: tc.LegacyPlanner, Documents: map[string]DocumentModels{}}
+		LegacyPlanner: tc.LegacyPlanner, CreativeDrafting: cloneCreativeDrafting(tc.CreativeDrafting),
+		Documents: map[string]DocumentModels{}}
 	if m.Evidence, err = applyRouteOverride(premium, tc.Evidence, c, install); err != nil {
 		return nil, nil, err
 	}

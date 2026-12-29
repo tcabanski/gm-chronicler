@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-var processingStageOrder = []string{"input", "evidence-research", "verify", "full-writing", "compression-comparison", "derivatives", "operator-correction", "pdfs"}
+var processingStageOrder = []string{"input", "evidence-research", "verify", "outline", "full-writing", "compression-comparison", "derivatives", "operator-correction", "pdfs"}
 
 func getWorkflow(t *testing.T, a *App) (workflowResponse, string) {
 	t.Helper()
@@ -127,6 +127,24 @@ func TestWorkflowEffectiveRequiresAuthAndDescribesConfiguredRoutes(t *testing.T)
 	if verify := findWorkflowStage(t, wf, "verify"); !verify.Enabled || !verify.Conditional {
 		t.Fatalf("configured verifier stage wrong: %+v", verify)
 	}
+	outline := findWorkflowStage(t, wf, "outline")
+	if !outline.Enabled || !outline.Conditional || outline.Order != 4 || len(outline.Steps) != 3 {
+		t.Fatalf("configured outline stage wrong: %+v", outline)
+	}
+	for _, id := range []string{"outline-draft", "outline-review", "outline-rewrite"} {
+		if !slices.ContainsFunc(outline.Steps, func(step workflowStep) bool { return step.ID == id && step.Enabled && step.Conditional }) {
+			t.Fatalf("outline step %q missing or unconditional: %+v", id, outline.Steps)
+		}
+	}
+	writing := findWorkflowStage(t, wf, "full-writing")
+	for _, id := range []string{"full-writer", "full-edit-writer", "full-reviewer"} {
+		if !slices.ContainsFunc(writing.Steps, func(step workflowStep) bool { return step.ID == id && step.Enabled }) {
+			t.Fatalf("writing step %q missing: %+v", id, writing.Steps)
+		}
+	}
+	if !strings.Contains(outline.Description, "not retrospective") {
+		t.Fatalf("outline stage did not disclaim retrospective execution: %+v", outline)
+	}
 	if correction := findWorkflowStage(t, wf, "operator-correction"); !correction.Enabled || !correction.Conditional {
 		t.Fatalf("configured correction stage wrong: %+v", correction)
 	}
@@ -137,6 +155,37 @@ func TestWorkflowEffectiveRequiresAuthAndDescribesConfiguredRoutes(t *testing.T)
 		if strings.Contains(raw, forbidden) {
 			t.Fatalf("workflow leaked %q", forbidden)
 		}
+	}
+}
+
+func TestWorkflowShowsCreativeWritingTemperatureAndStandardEditRoute(t *testing.T) {
+	endpoint := tierTestEndpoint
+	t.Setenv("CREATIVE_KEY", "synthetic-secret")
+	content := creativeRoleFixture + "\n[creative_drafting]\nreasoning_effort = \"low\"\ntemperature = 0.65\n"
+	a, _ := modelSettingsApp(t, content, []string{endpoint}, map[string]string{"CREATIVE_KEY": endpoint})
+	wf, raw := getWorkflow(t, a)
+	writing := findWorkflowStage(t, wf, "full-writing")
+	var initial, edit workflowStep
+	for _, step := range writing.Steps {
+		switch step.ID {
+		case "full-writer":
+			initial = step
+		case "full-edit-writer":
+			edit = step
+		}
+	}
+	if initial.Route == nil || initial.Route.ReasoningEffort != "low" || initial.Route.Temperature == nil || *initial.Route.Temperature != 0.65 {
+		t.Fatalf("initial creative writing route wrong: %+v", initial)
+	}
+	if edit.Route == nil || edit.Route.ReasoningEffort != "medium" || edit.Route.Temperature != nil {
+		t.Fatalf("standard edit route wrong: %+v", edit)
+	}
+	full := findWorkflowDocument(t, wf, "full")
+	if full.Writer.ReasoningEffort != "low" || full.Writer.Temperature == nil || *full.Writer.Temperature != 0.65 {
+		t.Fatalf("full document initial writer route wrong: %+v", full.Writer)
+	}
+	if !strings.Contains(raw, `"temperature":0.65`) {
+		t.Fatal("workflow omitted initial writing temperature")
 	}
 }
 
@@ -284,10 +333,11 @@ func TestProcessingTimelineRunScopedPaginationAndSafeUnknowns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	temperature := 0.65
 	correlatedRaw, err := json.Marshal(UsageReceipt{
 		Role: "reviewer", Model: "premium-old", Endpoint: "https://private.invalid/secret", PromptVersion: "review-v3",
 		RequestID: "request-private-id", PromptTokens: intPointer(100), OutputTokens: intPointer(40), TotalTokens: intPointer(140),
-		HTTPStatus: 200, EffectiveModel: "provider-model-2", ElapsedMS: 340, ReasoningEffort: "high",
+		HTTPStatus: 200, EffectiveModel: "provider-model-2", ElapsedMS: 340, ReasoningEffort: "high", Temperature: &temperature,
 		Operation: "review", DocumentKind: "full", DocumentRevision: intPointer(3), RewriteAttempt: intPointer(2),
 	})
 	if err != nil {
@@ -328,7 +378,7 @@ func TestProcessingTimelineRunScopedPaginationAndSafeUnknowns(t *testing.T) {
 		t.Fatalf("legacy receipt projection wrong: %+v", usageEvent)
 	}
 	if usageEvent.Usage.ConfiguredModel != "standard-old" || usageEvent.Usage.ProviderReportedModel != "provider-model-1" ||
-		usageEvent.Usage.ReasoningEffort != "medium" || usageEvent.Usage.PromptTokens != nil ||
+		usageEvent.Usage.ReasoningEffort != "medium" || usageEvent.Usage.Temperature != nil || usageEvent.Usage.PromptTokens != nil ||
 		usageEvent.Usage.OutputTokens == nil || *usageEvent.Usage.OutputTokens != 12 || usageEvent.Usage.TotalTokens != nil ||
 		usageEvent.Usage.HTTPStatus != 200 || usageEvent.Usage.ElapsedMS != 120 {
 		t.Fatalf("legacy receipt usage wrong: %+v", usageEvent.Usage)
@@ -344,6 +394,9 @@ func TestProcessingTimelineRunScopedPaginationAndSafeUnknowns(t *testing.T) {
 		rejected.DocumentRevision == nil || *rejected.DocumentRevision != 1 || rejected.RewriteAttempt == nil || *rejected.RewriteAttempt != 2 ||
 		rejected.Detail != "unchanged candidate" || !strings.Contains(rejected.Outcome, "Edit rejected") {
 		t.Fatalf("rejected edit projection wrong: %+v", rejected)
+	}
+	if strings.Contains(firstRaw, `"temperature"`) {
+		t.Fatalf("receipt without temperature exposed one: %s", firstRaw)
 	}
 	for _, leaked := range []string{"private.invalid", "request-private-id", "allowed_endpoints", "synthetic-secret", "CHRONICLER_TEST_KEY"} {
 		if strings.Contains(firstRaw, leaked) {
@@ -368,11 +421,14 @@ func TestProcessingTimelineRunScopedPaginationAndSafeUnknowns(t *testing.T) {
 		t.Fatalf("correlated receipt projection wrong: %+v", correlated)
 	}
 	if correlated.Usage.ConfiguredModel != "premium-old" || correlated.Usage.ProviderReportedModel != "provider-model-2" ||
-		correlated.Usage.ReasoningEffort != "high" || correlated.Usage.PromptTokens == nil || *correlated.Usage.PromptTokens != 100 ||
+		correlated.Usage.ReasoningEffort != "high" || correlated.Usage.Temperature == nil || *correlated.Usage.Temperature != 0.65 || correlated.Usage.PromptTokens == nil || *correlated.Usage.PromptTokens != 100 ||
 		correlated.Usage.OutputTokens == nil || *correlated.Usage.OutputTokens != 40 ||
 		correlated.Usage.TotalTokens == nil || *correlated.Usage.TotalTokens != 140 ||
 		correlated.Usage.HTTPStatus != 200 || correlated.Usage.ElapsedMS != 340 {
 		t.Fatalf("correlated usage wrong: %+v", correlated.Usage)
+	}
+	if !strings.Contains(secondRaw, `"temperature":0.65`) {
+		t.Fatalf("receipt temperature missing: %s", secondRaw)
 	}
 	for _, leaked := range []string{"private.invalid", "request-private-id", "SENSITIVE-TRANSCRIPT-DO-NOT-ECHO", "synthetic-secret", "CHRONICLER_TEST_KEY"} {
 		if strings.Contains(secondRaw, leaked) {

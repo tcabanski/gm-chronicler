@@ -16,6 +16,7 @@ test('old model settings stay read-only and canonical two-role saves with prefer
   let models = {
     revision:'rev-1',format:'legacy',connections:[endpoint,longEndpoint],
     models:{writing:{connection:endpoint,model:'legacy-writer',reasoningEffort:'medium'},analysisReview:{connection:endpoint,model:'legacy-reviewer',reasoningEffort:'low'}},
+    creativeDrafting:{reasoningEffort:'low',temperature:0.5},
   }
   let preferences = {revision:'rev-1',format:'legacy',writable:false,preferences:{full:'',snarky:'',dramatic:'',limerick:'',cumulative:'',teaser:''},inherited:{snarky:'Variant house style.',cumulative:'Cumulative house style.'}}
   const nextRevision = () => `rev-${++revision}`
@@ -40,12 +41,15 @@ test('old model settings stay read-only and canonical two-role saves with prefer
       writes.push({path:url.pathname, body})
       if (url.pathname === '/api/models') {
         assert.equal(models.format, 'models')
-        assert.deepEqual(Object.keys(body).sort(), ['models','revision'])
+        assert.deepEqual(Object.keys(body).sort(), ['creativeDrafting','models','revision'])
+        assert.deepEqual(Object.keys(body.creativeDrafting).sort(), ['reasoningEffort','temperature'])
+        assert.ok(['','low','medium','high'].includes(body.creativeDrafting.reasoningEffort))
+        assert.ok(body.creativeDrafting.temperature === null || (typeof body.creativeDrafting.temperature === 'number' && Number.isFinite(body.creativeDrafting.temperature) && body.creativeDrafting.temperature >= 0 && body.creativeDrafting.temperature <= 2))
         if (body.revision !== models.revision) return send({error:'Model file changed; compare current revision'}, 409)
-        models = {revision:nextRevision(),format:'models',connections:models.connections,models:body.models}
+        models = {revision:nextRevision(),format:'models',connections:models.connections,models:body.models,creativeDrafting:body.creativeDrafting}
         snapshot.modelsRevision = models.revision
         preferences = {...preferences,revision:models.revision}
-        return send({revision:models.revision,overrides:[]})
+        return send({revision:models.revision,overrides:[],creativeDrafting:models.creativeDrafting})
       }
       if (url.pathname === '/api/models/preferences') {
         assert.equal(preferences.writable, true)
@@ -108,6 +112,11 @@ test('old model settings stay read-only and canonical two-role saves with prefer
     await page.getByText('legacy-reviewer', {exact:true}).waitFor()
     await page.getByText('medium', {exact:true}).first().waitFor()
     await page.getByText('low', {exact:true}).first().waitFor()
+    await page.getByText('Draft thinking', {exact:true}).waitFor()
+    await page.getByText('Draft temperature', {exact:true}).waitFor()
+    await page.getByText('0.5', {exact:true}).waitFor()
+    assert.equal(await page.getByRole('combobox', {name:'Draft thinking'}).count(), 0)
+    assert.equal(await page.getByRole('spinbutton', {name:'Draft temperature'}).count(), 0)
     assert.equal(await page.getByText('Economy', {exact:false}).count(), 0)
     await page.getByText('No unsaved changes', {exact:true}).waitFor()
     await page.getByRole('link', {name:/Technical details and effective routes in Processing/}).waitFor()
@@ -120,7 +129,8 @@ test('old model settings stay read-only and canonical two-role saves with prefer
     // A server-side operator update switches the fixture to canonical two-role settings.
     revision = 2
     models = {revision:'rev-2',format:'models',connections:[endpoint,longEndpoint],
-      models:{writing:{connection:endpoint,model:'legacy-writer',reasoningEffort:'high'},analysisReview:{connection:endpoint,model:'legacy-analysis',reasoningEffort:'high'}},overrides:[]}
+      models:{writing:{connection:endpoint,model:'legacy-writer',reasoningEffort:'high'},analysisReview:{connection:endpoint,model:'legacy-analysis',reasoningEffort:'high'}},
+      creativeDrafting:{reasoningEffort:'',temperature:null},overrides:[]}
     snapshot.modelsRevision = models.revision
     preferences = {...preferences,revision:models.revision,format:'models',writable:true}
     broadcast(2)
@@ -139,6 +149,19 @@ test('old model settings stay read-only and canonical two-role saves with prefer
     const writingReasoning = page.getByRole('combobox', {name:'Writing model reasoning effort', exact:true})
     const analysisConnection = page.getByRole('combobox', {name:'Analysis & review model connection', exact:true})
     const analysisModel = page.getByRole('textbox', {name:'Analysis & review model', exact:true})
+    const draftThinking = page.getByRole('combobox', {name:'Draft thinking', exact:true})
+    const draftTemperature = page.getByRole('spinbutton', {name:'Draft temperature', exact:true})
+    await page.getByRole('group', {name:'Creative drafts', exact:true}).waitFor()
+    await page.getByText('Applies to first drafts in new sessions. Targeted edits and reviews keep their existing settings.', {exact:true}).waitFor()
+    assert.deepEqual(await draftThinking.locator('option').allTextContents(), ['Use writing default','Low','Medium','High'])
+    assert.equal(await draftThinking.inputValue(), '')
+    assert.equal(await draftTemperature.inputValue(), '')
+    assert.equal(await draftTemperature.getAttribute('min'), '0')
+    assert.equal(await draftTemperature.getAttribute('max'), '2')
+    assert.equal(await draftTemperature.getAttribute('step'), 'any')
+    assert.equal(await draftTemperature.getAttribute('placeholder'), 'Provider default')
+    assert.equal(await draftThinking.getAttribute('aria-describedby'), 'creative-drafts-help')
+    assert.equal(await draftTemperature.getAttribute('aria-describedby'), 'creative-drafts-help creative-temperature-hint')
     assert.equal(await writingConnection.locator('option').count(), 3)
     assert.equal(await writingConnection.inputValue(), endpoint)
     assert.equal(await writingModel.inputValue(), 'legacy-writer')
@@ -154,6 +177,25 @@ test('old model settings stay read-only and canonical two-role saves with prefer
     await writingModel.fill('legacy-writer')
     await page.waitForFunction(() => !document.body.innerText.includes('Unsaved changes'))
     assert.equal(await page.getByRole('button', {name:'Save changes'}).count(), 0)
+    await draftTemperature.fill('2.1')
+    await page.getByText('Draft temperature must be a number from 0 to 2, or blank for the provider default.', {exact:true}).waitFor()
+    assert.equal(await draftTemperature.getAttribute('aria-invalid'), 'true')
+    assert.equal(await page.getByRole('button', {name:'Save changes'}).isDisabled(), true)
+    await draftTemperature.fill('-0.01')
+    assert.equal(await page.getByRole('button', {name:'Save changes'}).isDisabled(), true)
+    await draftTemperature.fill('1.25')
+    assert.equal(await draftTemperature.getAttribute('aria-invalid'), null)
+    await page.getByText('Unsaved changes', {exact:true}).waitFor()
+    await draftTemperature.fill('')
+    await page.waitForFunction(() => !document.body.innerText.includes('Unsaved changes'))
+    assert.equal(await page.getByRole('button', {name:'Save changes'}).count(), 0)
+    await draftThinking.selectOption('medium')
+    await draftTemperature.fill('0')
+    await page.getByText('Unsaved changes', {exact:true}).waitFor()
+    await page.getByRole('button', {name:'Discard'}).click()
+    assert.equal(await draftThinking.inputValue(), '')
+    assert.equal(await draftTemperature.inputValue(), '')
+    assert.equal(await page.getByRole('button', {name:'Save changes'}).count(), 0)
     await writingModel.fill('discard-me')
     await page.getByText('Unsaved changes', {exact:true}).waitFor()
     await page.getByRole('button', {name:'Discard'}).click()
@@ -165,37 +207,110 @@ test('old model settings stay read-only and canonical two-role saves with prefer
     await writingModel.fill('role-writer')
     await writingReasoning.selectOption('medium')
     await writingConnection.selectOption(longEndpoint)
+    await draftThinking.selectOption('medium')
+    await draftTemperature.fill('0')
     await page.getByText('Connection change before saving.', {exact:false}).waitFor()
     await page.getByText('affects verification, all drafts, ordinary and GM-directed rewrites, limerick candidates and compression', {exact:false}).waitFor()
     await page.getByRole('button', {name:'Save changes'}).click()
     await page.getByText('Model settings saved. Changes apply to new sessions only.', {exact:false}).waitFor()
     const saved = writes.filter(write => write.path === '/api/models').at(-1)
-    assert.deepEqual(Object.keys(saved.body).sort(), ['models','revision'])
+    assert.deepEqual(Object.keys(saved.body).sort(), ['creativeDrafting','models','revision'])
     assert.equal(saved.body.revision, 'rev-2')
     assert.deepEqual(saved.body.models.writing, {connection:longEndpoint,model:'role-writer',reasoningEffort:'medium'})
     assert.deepEqual(saved.body.models.analysisReview, {connection:endpoint,model:'legacy-analysis',reasoningEffort:'high'})
+    assert.deepEqual(saved.body.creativeDrafting, {reasoningEffort:'medium',temperature:0})
     assert.equal(models.models.writing.model, 'role-writer')
     assert.equal(models.models.writing.connection, longEndpoint)
+    assert.deepEqual(models.creativeDrafting, {reasoningEffort:'medium',temperature:0})
     assert.equal(await page.getByRole('button', {name:'Save changes'}).count(), 0)
 
-    // Stale revisions preserve local input and save only after loading the latest revision.
-    await analysisModel.fill('conflict-draft')
+    // Saved zero and draft thinking survive reload; normalized decimals are no-ops and discard restores saved values.
+    await page.reload()
+    await page.getByText('Live updates', {exact:true}).waitFor()
+    await page.getByRole('combobox', {name:'Draft thinking', exact:true}).waitFor()
+    await page.waitForFunction(() => !document.querySelector('.model-settings select')?.disabled && document.querySelector('input[type=number]') !== null)
+    assert.equal(await page.getByRole('combobox', {name:'Draft thinking', exact:true}).inputValue(), 'medium')
+    assert.equal(await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).inputValue(), '0')
+    await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).fill('0.00')
+    await page.waitForFunction(() => !document.body.innerText.includes('Unsaved changes'))
+    assert.equal(await page.getByRole('button', {name:'Save changes'}).count(), 0)
+    assert.equal(await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).inputValue(), '0')
+    await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).fill('1.25')
+    await page.getByRole('button', {name:'Save changes'}).click()
+    await page.getByText('Model settings saved. Changes apply to new sessions only.', {exact:false}).waitFor()
+    const decimalSave = writes.filter(write => write.path === '/api/models').at(-1)
+    assert.deepEqual(decimalSave.body.creativeDrafting, {reasoningEffort:'medium',temperature:1.25})
+    await page.reload()
+    await page.getByText('Live updates', {exact:true}).waitFor()
+    await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).waitFor()
+    await page.waitForFunction(() => !document.querySelector('.model-settings select')?.disabled && document.querySelector('input[type=number]') !== null)
+    assert.equal(await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).inputValue(), '1.25')
+    await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).fill('1.250')
+    await page.waitForFunction(() => !document.body.innerText.includes('Unsaved changes'))
+    assert.equal(await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).inputValue(), '1.25')
+    await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).fill('0')
     await page.getByText('Unsaved changes', {exact:true}).waitFor()
-    models = {...models, revision:'rev-external'}
+    await page.getByRole('button', {name:'Discard'}).click()
+    assert.equal(await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).inputValue(), '1.25')
+    await page.getByRole('combobox', {name:'Draft thinking', exact:true}).selectOption('')
+    await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).fill('')
+    await page.getByText('Unsaved changes', {exact:true}).waitFor()
+    await page.getByRole('button', {name:'Save changes'}).click()
+    await page.getByText('Model settings saved. Changes apply to new sessions only.', {exact:false}).waitFor()
+    const defaultSave = writes.filter(write => write.path === '/api/models').at(-1)
+    assert.deepEqual(defaultSave.body.creativeDrafting, {reasoningEffort:'',temperature:null})
+    await page.reload()
+    await page.getByText('Live updates', {exact:true}).waitFor()
+    await page.getByRole('combobox', {name:'Draft thinking', exact:true}).waitFor()
+    await page.waitForFunction(() => !document.querySelector('.model-settings select')?.disabled && document.querySelector('input[type=number]') !== null)
+    assert.equal(await page.getByRole('combobox', {name:'Draft thinking', exact:true}).inputValue(), '')
+    assert.equal(await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).inputValue(), '')
+    const analysisModelAfterReload = page.getByRole('textbox', {name:'Analysis & review model', exact:true})
+
+    // Stale revisions preserve local input, merge untouched remote settings and save only after loading latest.
+    await analysisModelAfterReload.fill('conflict-draft')
+    await page.getByText('Unsaved changes', {exact:true}).waitFor()
+    models = {...models, revision:'rev-external', creativeDrafting:{reasoningEffort:'high',temperature:0.9}}
     snapshot.modelsRevision = models.revision
     broadcast(3)
     await page.getByText('Another model revision is current.', {exact:false}).waitFor()
-    assert.equal(await analysisModel.inputValue(), 'conflict-draft')
+    assert.equal(await analysisModelAfterReload.inputValue(), 'conflict-draft')
+    assert.equal(await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).inputValue(), '')
     assert.equal(await page.getByRole('button', {name:'Save changes'}).isDisabled(), true)
     await page.getByRole('button', {name:'Load latest revision, keep my changes'}).click()
     await page.waitForFunction(() => !document.body.innerText.includes('Another model revision is current.'))
-    assert.equal(await analysisModel.inputValue(), 'conflict-draft')
+    assert.equal(await analysisModelAfterReload.inputValue(), 'conflict-draft')
+    assert.equal(await page.getByRole('combobox', {name:'Draft thinking', exact:true}).inputValue(), 'high')
+    assert.equal(await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).inputValue(), '0.9')
     await page.getByRole('button', {name:'Save changes'}).click()
     await page.getByText('Model settings saved. Changes apply to new sessions only.', {exact:false}).waitFor()
     const conflictSave = writes.filter(write => write.path === '/api/models').at(-1)
     assert.equal(conflictSave.body.revision, 'rev-external')
     assert.equal(conflictSave.body.models.analysisReview.model, 'conflict-draft')
+    assert.deepEqual(conflictSave.body.creativeDrafting, {reasoningEffort:'high',temperature:0.9})
     assert.equal(models.models.analysisReview.model, 'conflict-draft')
+
+    // A stale save race returns 409 without overwriting newer settings; reload merges untouched fields.
+    await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).fill('0.4')
+    await page.getByText('Unsaved changes', {exact:true}).waitFor()
+    models = {...models, revision:'rev-race-external', creativeDrafting:{reasoningEffort:'low',temperature:0.2}}
+    snapshot.modelsRevision = models.revision
+    await page.getByRole('button', {name:'Save changes'}).click()
+    await page.getByText('Model file changed; compare current revision', {exact:false}).waitFor()
+    await page.getByText('Another model revision is current.', {exact:false}).waitFor()
+    assert.equal(await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).inputValue(), '0.4')
+    assert.equal(await page.getByRole('button', {name:'Save changes'}).isDisabled(), true)
+    assert.deepEqual(models.creativeDrafting, {reasoningEffort:'low',temperature:0.2})
+    await page.getByRole('button', {name:'Load latest revision, keep my changes'}).click()
+    await page.waitForFunction(() => !document.body.innerText.includes('Another model revision is current.'))
+    assert.equal(await page.getByRole('combobox', {name:'Draft thinking', exact:true}).inputValue(), 'low')
+    assert.equal(await page.getByRole('spinbutton', {name:'Draft temperature', exact:true}).inputValue(), '0.4')
+    await page.getByRole('button', {name:'Save changes'}).click()
+    await page.getByText('Model settings saved. Changes apply to new sessions only.', {exact:false}).waitFor()
+    const raceSave = writes.filter(write => write.path === '/api/models').at(-1)
+    assert.equal(raceSave.body.revision, 'rev-race-external')
+    assert.deepEqual(raceSave.body.creativeDrafting, {reasoningEffort:'low',temperature:0.4})
+    assert.deepEqual(models.creativeDrafting, {reasoningEffort:'low',temperature:0.4})
 
     // Writing preferences: list status, one field at a time, scope, hints, reset inheritance and conflict.
     await nav.getByRole('link', {name:'Settings', exact:true}).click()

@@ -69,6 +69,7 @@ type RunData struct {
 	Memory           json.RawMessage  `json:"memory,omitempty"`
 	Consulted        []ContextNote    `json:"consulted,omitempty"`
 	Analysis         *wholeAnalysis   `json:"analysis,omitempty"`
+	Outline          *outlineState    `json:"outline,omitempty"`
 	EvidenceRetryEnd int              `json:"evidenceRetryEnd,omitempty"`
 	Plan             json.RawMessage  `json:"plan"`
 	Next             json.RawMessage  `json:"next"`

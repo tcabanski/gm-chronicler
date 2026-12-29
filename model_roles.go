@@ -48,6 +48,7 @@ type RoleConfig struct {
 	LegacyPlanner             *ModelRoute             `toml:"planner,omitempty"`
 	Writer                    *RouteOverride          `toml:"writer,omitempty"`
 	Reviewer                  *RouteOverride          `toml:"reviewer,omitempty"`
+	CreativeDrafting          *CreativeDraftingConfig `toml:"creative_drafting,omitempty"`
 	Documents                 map[string]TierDocument `toml:"documents,omitempty"`
 }
 
@@ -162,6 +163,7 @@ func resolveRoleConfig(rc *RoleConfig, c Config, install bool) (*Models, []Model
 		MaxRewrites:               rc.MaxRewrites,
 		WholeInputBytes:           rc.WholeInputBytes,
 		LegacyPlanner:             rc.LegacyPlanner,
+		CreativeDrafting:          cloneCreativeDrafting(rc.CreativeDrafting),
 		Documents:                 map[string]DocumentModels{},
 	}
 	if m.Writer, err = applyRouteOverride(writingBase, rc.Writer, c, install); err != nil {

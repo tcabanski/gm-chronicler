@@ -232,6 +232,9 @@ func cleanEdition(r Run) bool {
 	if err != nil {
 		return false
 	}
+	if data.Outline != nil && (data.Outline.Accepted == nil || data.Outline.Pending != "" || data.Outline.InFlight || len(data.Outline.Accepted.Warnings) != 0) {
+		return false
+	}
 	kinds := []string{"full", "snarky", "limerick", "campaign so far", "teaser"}
 	if data.Dramatic {
 		kinds = append(kinds, "dramatic")

@@ -317,6 +317,9 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 			}
 			if tc.patch == "" {
 				wantCalls = append(wantCalls, "review")
+				if tc.name == "missing valid normal review" {
+					wantCalls = append(wantCalls, "review")
+				}
 			} else {
 				wantCalls = append(wantCalls, "compress")
 			}

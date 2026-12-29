@@ -41,6 +41,12 @@ context_tokens = 512000
 # Remove [verifier] to keep legacy evidence-window mode.
 [verifier]
 
+# Optional creative overrides for initial writing only. Standard edits and
+# rewrites keep the normal writing route; omit temperature to send no field.
+# [creative_drafting]
+# reasoning_effort = "low"
+# temperature = 0.7
+
 # Per-format technical limits and optional writing preferences.
 [documents.full]
 max_rewrites = 2
