@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 )
@@ -106,40 +107,45 @@ func TestNewEvidenceQuoteRecovery(t *testing.T) {
 	}
 }
 
-func TestNewReviewQuoteRecovery(t *testing.T) {
+func TestNewReviewCueResolution(t *testing.T) {
 	for _, tc := range []struct {
-		name, source, fragment, quote, want string
-		recap                               bool
+		name, source, ledger, want string
+		recap                      bool
+		extraCue                   bool
 	}{
-		{"source preferred", "We’re  crossing the old bridge", "crossing the old bridge", "we're crossing the old bridge.", "We’re  crossing the old bridge", false},
-		{"fragment fallback", "", "We’re crossing the old bridge", "we're crossing the old bridge…", "We’re crossing the old bridge", false},
-		{"source ambiguity", "We’re crossing the old bridge; we’re crossing the old bridge", "We’re crossing the old bridge", "we're crossing the old bridge", "", false},
-		{"no fallback over source", "We’re crossing the new bridge", "We’re crossing the old bridge", "we're crossing the old bridge", "", false},
-		{"recap excluded", "We’re crossing the old bridge", "We’re crossing the old bridge", "We’re crossing the old bridge", "", true},
-		{"source completion", "have a bright torch i’m lighting it now", "have a bright torch", "I have a bright torch I’m lighting it now", "have a bright torch i’m lighting it now", false},
-		{"fragment not cue start", "", "have a bright torch i’m lighting it now", "I have a bright torch I’m lighting it now", "", false},
-		{"fragment ambiguity", "", "We’re crossing the old bridge; we’re crossing the old bridge", "we're crossing the old bridge", "", false},
-		{"review number", "We’re taking 15 blue gems", "We’re taking 15 blue gems", "we're taking 16 blue gems", "", false},
-		{"credential reintroduced", "We say synthetic-secret aloud", "", "We say SYNTHETIC-SECRET aloud", "", false},
+		{"source text attached", "We’re  crossing the old bridge", "crossing old bridge", "We’re  crossing the old bridge", false, false},
+		{"ledger first excerpt", "", "We’re crossing the old bridge", "We’re crossing the old bridge", false, false},
+		{"recap excluded", "We’re crossing the old bridge", "We’re crossing the old bridge", "", true, false},
+		{"ledger outside source rejected", "We leave.", "We opened the door.", "", false, true},
+		{"credential reintroduced", "We say synthetic-secret aloud", "", "", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			input := DocumentInput{Kind: "full", Title: "Synthetic", Evidence: []Evidence{{Facts: []EvidenceFact{{"A fact", []Citation{{1, tc.fragment}}}}}}}
+			input := DocumentInput{Kind: "full", Title: "Synthetic", Evidence: []Evidence{{Facts: []EvidenceFact{{"A fact", []Citation{{1, tc.ledger}}}}}}}
 			if tc.source != "" {
+				input.whole = true
 				input.SourceCues = []SourceCue{{Number: 1, Text: tc.source, Recap: tc.recap}}
 			}
+			if tc.extraCue {
+				input.Evidence[0].Facts = append(input.Evidence[0].Facts, EvidenceFact{"Another fact", []Citation{{2, tc.ledger}}})
+			}
 			m := modelFixture(t, func(w http.ResponseWriter, _ *http.Request) {
-				r := Review{Verdict: "major", Findings: []ReviewFinding{{Severity: "major", Code: "omission", Description: "A finding", Verified: true, Citations: []Citation{{1, tc.quote}}}}}
-				b, _ := json.Marshal(r)
-				modelResponse(w, string(b))
+				cue := 1
+				if tc.extraCue {
+					cue = 2
+				}
+				modelResponse(w, fmt.Sprintf(`{"verdict":"major","findings":[{"severity":"major","code":"omission","description":"A finding","verified":true,"citations":[{"cue":%d}]}]}`, cue))
 			})
 			got, _, err := m.Review(context.Background(), input, "Draft")
 			if tc.want == "" {
 				if err == nil {
 					t.Fatal("accepted unsupported review")
 				}
+				if tc.name == "credential reintroduced" && err.Error() != "unsafe model output" {
+					t.Fatalf("expected unsafe output rejection, got %v", err)
+				}
 				return
 			}
-			if err != nil || got.Findings[0].Citations[0].Quote != tc.want || got.Findings[0].Description != "A finding" {
+			if err != nil || got.Findings[0].Citations[0] != (Citation{1, tc.want}) || got.Findings[0].Description != "A finding" {
 				t.Fatalf("unexpected review: %+v, %v", got, err)
 			}
 			if decision, err := EvaluateReview(got); err != nil || decision != ReviewRewrite {
@@ -147,4 +153,23 @@ func TestNewReviewQuoteRecovery(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ledger only restricts to supplied citations", func(t *testing.T) {
+		input := DocumentInput{Kind: "full", Title: "Synthetic", SourceCues: []SourceCue{{Number: 1, Text: "We leave."}}, Evidence: []Evidence{{Coverage: []CueCoverage{{1, "no_event"}}}}}
+		m := modelFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+			modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"omission","description":"A finding","verified":true,"citations":[{"cue":1}]}]}`)
+		})
+		if _, _, err := m.Review(context.Background(), input, "Draft"); err == nil {
+			t.Fatal("accepted cue outside supplied ledger citations")
+		}
+	})
+	t.Run("old quote wire rejected", func(t *testing.T) {
+		m := modelFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+			modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"omission","description":"A finding","verified":true,"citations":[{"cue":1,"quote":"We leave."}]}]}`)
+		})
+		input := DocumentInput{Kind: "full", Title: "Synthetic", SourceCues: []SourceCue{{Number: 1, Text: "We leave."}}, Evidence: []Evidence{{Facts: []EvidenceFact{{"A fact", []Citation{{1, "We leave."}}}}}}}
+		_, _, err := m.Review(context.Background(), input, "Draft")
+		if rejected, ok := err.(*rejectedReview); !ok || rejected.detail != "malformed/schema: invalid review JSON" {
+			t.Fatalf("old quote wire not rejected locally: %v", err)
+		}
+	})
 }

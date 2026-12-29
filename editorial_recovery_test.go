@@ -315,7 +315,7 @@ func TestReviewRetryRecoveryAndExhaustion(t *testing.T) {
 				if !strings.Contains(prompt, "Previous review failed local validation: malformed/schema: invalid review JSON") || strings.Contains(prompt, "PROVIDER_MALFORMED") {
 					t.Error("malformed review correction not sanitized")
 				}
-				modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROVIDER_CITATION","verified":true,"citations":[{"cue":99,"quote":"invented"}]}]}`)
+				modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROVIDER_CITATION","verified":true,"citations":[{"cue":99}]}]}`)
 			case 3:
 				if !strings.Contains(prompt, "Previous review failed local validation: unsupported citation: unknown cue 99 at finding index 0") || strings.Contains(prompt, "PROVIDER_CITATION") || strings.Contains(prompt, "invented") {
 					t.Error("citation review correction not sanitized")
@@ -365,7 +365,7 @@ func TestReviewRetryRecoveryAndExhaustion(t *testing.T) {
 		var firstInput string
 		responses := []string{
 			`{"verdict":"clean","findings":[{"severity":"minor","code":"style","description":"PROVIDER_RETRY","verified":true,"citations":[]}`,
-			`{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROVIDER_RETRY","verified":true,"citations":[{"cue":99,"quote":"invented"}]}]}`,
+			`{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROVIDER_RETRY","verified":true,"citations":[{"cue":99}]}]}`,
 			`{"verdict":"clean","findings":[{"severity":"minor","code":"style","description":"PROVIDER_RETRY","verified":true,"citations":[]}`,
 		}
 		a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {

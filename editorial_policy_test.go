@@ -41,7 +41,11 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 				case "evidence":
 					var cues []SourceCue
 					_ = json.Unmarshal([]byte(in.Messages[1].Content), &cues)
-					modelResponse(w, validEvidenceJSON(cues))
+					var e Evidence
+					_ = json.Unmarshal([]byte(validEvidenceJSON(cues)), &e)
+					e.Coverage[0].Status = "evidence"
+					e.Facts = append(e.Facts, EvidenceFact{"We leave.", []Citation{{cues[0].Number, cues[0].Text}}})
+					modelResponse(w, mustEvidenceJSON(e))
 				case "writer":
 					var d DocumentInput
 					_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
@@ -60,7 +64,7 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 					_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
 					if d.Input.Kind == "full" {
 						fullReviews++
-						modelResponse(w, fmt.Sprintf(`{"verdict":"major","findings":[{"severity":"major","code":%q,"description":"Finding %d","verified":false,"citations":[{"cue":1,"quote":"We leave."}]},{"severity":"minor","code":"grammar","description":"Copy edit","verified":true,"citations":[]},{"severity":"suggestion","code":"style","description":"Optional wording","verified":true,"citations":[]}]}`, tc.code, fullReviews))
+						modelResponse(w, fmt.Sprintf(`{"verdict":"major","findings":[{"severity":"major","code":%q,"description":"Finding %d","verified":false,"citations":[{"cue":1}]},{"severity":"minor","code":"grammar","description":"Copy edit","verified":true,"citations":[]},{"severity":"suggestion","code":"style","description":"Optional wording","verified":true,"citations":[]}]}`, tc.code, fullReviews))
 					} else {
 						modelResponse(w, `{"verdict":"clean","findings":[]}`)
 					}

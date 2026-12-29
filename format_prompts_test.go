@@ -166,7 +166,7 @@ func TestFormatPromptRequests(t *testing.T) {
 				if req.Model != "reviewer" || req.ResponseFormat["type"] != "json_object" || !strings.HasPrefix(system, wantVersion+"\n") || strings.Contains(system, editPrompt) {
 					t.Error("incorrect independent reviewer contract")
 				}
-				for _, phrase := range []string{"Do not downgrade factual or safety problems", "privacy, spoiler, boundary, safety, personal_info, secret", "exact non-recap cue quotes", "Clean requires no findings"} {
+				for _, phrase := range []string{"Do not downgrade factual or safety problems", "privacy, spoiler, boundary, safety, personal_info, secret", "exact existing non-recap cue numbers", "what the player would misunderstand", "smallest local fix", "Never include a quote field", "Clean requires no findings"} {
 					if !strings.Contains(system, phrase) {
 						t.Errorf("missing review rule: %s", phrase)
 					}
@@ -180,7 +180,7 @@ func TestFormatPromptRequests(t *testing.T) {
 				}
 				if calls == 3 {
 					firstReviewData = data
-					modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"OLD_PROVIDER_OUTPUT","verified":true,"citations":[{"cue":99,"quote":"invented"}]}]}`)
+					modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"OLD_PROVIDER_OUTPUT","verified":true,"citations":[{"cue":99}]}]}`)
 				} else {
 					if data != firstReviewData || !strings.Contains(system, "unsupported citation: unknown cue 99") || strings.Contains(system, "OLD_PROVIDER_OUTPUT") {
 						t.Error("incorrect corrective review")
@@ -188,7 +188,7 @@ func TestFormatPromptRequests(t *testing.T) {
 					if tc.style == "snarky" {
 						modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"voice","description":"Flat passage 'They stayed there.': replace it with a payoff to the door opening that emphasizes going nowhere.","verified":true,"citations":[]}]}`)
 					} else {
-						modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Synthetic factual defect","verified":true,"citations":[{"cue":2,"quote":"We opened the first door"}]}]}`)
+						modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Synthetic factual defect","verified":true,"citations":[{"cue":2}]}]}`)
 					}
 				}
 			})
@@ -425,9 +425,7 @@ func TestEditorialPromptSyntheticSessions(t *testing.T) {
 					modelResponse(w, `{"verdict":"clean","findings":[]}`)
 					return
 				}
-				finding := Review{Verdict: "major", Findings: []ReviewFinding{{Severity: "major", Code: "fact", Description: "Unsupported correction from recap.", Verified: true, Citations: []Citation{{Cue: 1, Quote: tc.falseBridge}}}}}
-				body, _ := json.Marshal(finding)
-				modelResponse(w, string(body))
+				modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Unsupported correction from recap.","verified":true,"citations":[{"cue":1}]}]}`)
 			})
 			if review, _, err := m.Review(context.Background(), in, tc.change); err != nil || review.Verdict != "clean" {
 				t.Fatalf("supported control failed: %+v, %v", review, err)

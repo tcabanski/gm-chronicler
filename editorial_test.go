@@ -70,7 +70,7 @@ func TestDurableEditorialWorkflow(t *testing.T) {
 			kind := d.Input.Kind
 			reviewCalls[kind]++
 			if kind == "full" && reviewCalls[kind] == 1 {
-				modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"omission","description":"Check ending","verified":true,"citations":[{"cue":1,"quote":"We leave."}]}]}`)
+				modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"omission","description":"Check ending","verified":true,"citations":[{"cue":1}]}]}`)
 			} else if kind == "full" {
 				modelResponse(w, `{"verdict":"minor","findings":[{"severity":"minor","code":"grammar","description":"Harmless grammar issue","verified":true,"citations":[]}]}`)
 			} else {

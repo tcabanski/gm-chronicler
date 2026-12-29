@@ -81,7 +81,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 		{name: "advisory meter", decision: winnerDecision, review: meter, state: "accepted"},
 		{name: "unknown minor", decision: winnerDecision, review: strings.Replace(awkward, `"style"`, `"unknown"`, 1), state: "held"},
 		{name: "unverified minor", decision: winnerDecision, review: strings.Replace(awkward, `"verified":true`, `"verified":false`, 1), edit: patch, comparison: reject, state: "accepted with warnings"},
-		{name: "evidence-linked minor", decision: winnerDecision, review: strings.Replace(awkward, `"citations":[]`, `"citations":[{"cue":1,"quote":"We leave."}]`, 1), edit: patch, comparison: reject, state: "accepted with warnings"},
+		{name: "evidence-linked minor", decision: winnerDecision, review: strings.Replace(awkward, `"citations":[]`, `"citations":[{"cue":1}]`, 1), edit: patch, comparison: reject, state: "accepted with warnings"},
 		{name: "zero cap", decision: winnerDecision, review: mixed, state: "accepted with warnings", zero: true},
 		{name: "protected hold", decision: winnerDecision, review: strings.Replace(mixed, `"fact"`, `"spoiler"`, 1), state: "held", whole: true},
 		{name: "worse", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, state: "accepted with warnings", outcome: "comparison declined"},
@@ -254,7 +254,15 @@ func TestGenerateLimerickSelection(t *testing.T) {
 					if json.Unmarshal([]byte(body), &cues) != nil {
 						t.Error("invalid evidence cues")
 					}
-					modelResponse(w, validEvidenceJSON(cues))
+					if tc.name == "evidence-linked minor" {
+						var e Evidence
+						_ = json.Unmarshal([]byte(validEvidenceJSON(cues)), &e)
+						e.Coverage[0].Status = "evidence"
+						e.Facts = append(e.Facts, EvidenceFact{"The party left with a lantern.", []Citation{{cues[0].Number, cues[0].Text}}})
+						modelResponse(w, mustEvidenceJSON(e))
+					} else {
+						modelResponse(w, validEvidenceJSON(cues))
+					}
 				case call.Model == "verifier":
 					modelResponse(w, `{"drop":[],"replace":[],"add":[],"recap_add":[],"recap_remove":[],"memory":[]}`)
 				case compressionNoop(t, w, prompt, body):

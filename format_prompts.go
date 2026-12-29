@@ -50,7 +50,7 @@ const proseReviewPrompt = `Short opener omission calibration: Flag an omission o
 
 const narrativeReviewPrompt = `Prose review: Evaluate factual corrections independently against the permitted sources. Distinguish actual defects in clarity, pacing or required voice from optional polish. Locate the affected passage; for an essential addition, propose a safe offsetting cut or economical substitution when possible.`
 
-const narrativeEditPrompt = `Prose correction: Replace in place, checking adjacent text for broken references or unsupported links. Keep strong voice and payoffs. Make necessary cuts as well as additions, even on the final rewrite. Tighten nearby repetition where safe, but make the essential correction even when no offsetting cut exists.`
+const narrativeEditPrompt = `Prose correction: Replace in place, checking adjacent text for broken references or unsupported links. For each actual defect, fix what the player would misunderstand with the smallest local change; use surrounding context to interpret names, not rewrite evidence. Do not add optional detail or needless omissions; keep nonmaterial style advisory and protect required form, privacy and uncertainty. Keep strong voice and payoffs. Make necessary cuts as well as additions, even on the final rewrite. Tighten nearby repetition where safe, but make the essential correction even when no offsetting cut exists.`
 
 func narrativeRestraint(kind string) bool { return kind == "full" || isProseOpener(kind) }
 

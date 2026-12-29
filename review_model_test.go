@@ -69,11 +69,13 @@ func TestReviewModelDiagnostics(t *testing.T) {
 		{"unknown severity", strings.Replace(finding(`[]`), `"severity":"major"`, `"severity":"PROVIDER_TEXT"`, 1), "malformed/schema: unknown finding severity"},
 		{"suggestion factual code", `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"fact","description":"PROVIDER_TEXT","verified":true,"citations":[]}]}`, "malformed/schema: invalid suggestion finding"},
 		{"suggestion unverified", `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"PROVIDER_TEXT","verified":false,"citations":[]}]}`, "malformed/schema: invalid suggestion finding"},
-		{"suggestion with citation", `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"PROVIDER_TEXT","verified":true,"citations":[{"cue":2,"quote":"We opened first door"}]}]}`, "malformed/schema: invalid suggestion finding"},
-		{"recap ledger", finding(`[{"cue":1,"quote":"Previously at the bridge"}]`), "unsupported citation: recap cue 1 at finding index 0"},
-		{"recap flag", finding(`[{"cue":3,"quote":"Previously in town"}]`), "unsupported citation: recap cue 3 at finding index 0"},
-		{"unknown cue", finding(`[{"cue":92,"quote":"PROVIDER_TEXT"}]`), "unsupported citation: unknown cue 92 at finding index 0"},
-		{"nonverbatim", finding(`[{"cue":2,"quote":"PROVIDER_TEXT"}]`), "unsupported citation: non-verbatim cue 2 at finding index 0"},
+		{"suggestion with citation", `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"PROVIDER_TEXT","verified":true,"citations":[{"cue":2}]}]}`, "malformed/schema: invalid suggestion finding"},
+		{"recap ledger", finding(`[{"cue":1}]`), "unsupported citation: recap cue 1 at finding index 0"},
+		{"recap flag", finding(`[{"cue":3}]`), "unsupported citation: recap cue 3 at finding index 0"},
+		{"unknown cue", finding(`[{"cue":92}]`), "unsupported citation: unknown cue 92 at finding index 0"},
+		{"invalid cue", finding(`[{"cue":0}]`), "unsupported citation: invalid cue 0 at finding index 0"},
+		{"duplicate cue", finding(`[{"cue":2},{"cue":2}]`), "unsupported citation: duplicate cue 2 at finding index 0"},
+		{"old quote wire", finding(`[{"cue":2,"quote":"PROVIDER_TEXT"}]`), "malformed/schema: invalid review JSON"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := modelFixture(t, func(w http.ResponseWriter, _ *http.Request) { modelResponse(w, tc.content) })
@@ -108,10 +110,10 @@ func TestReviewModelCorrectedPayload(t *testing.T) {
 		systems = append(systems, req.Messages[0]["content"])
 		users = append(users, req.Messages[1]["content"])
 		if len(systems) == 1 {
-			modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"OLD_PROVIDER_OUTPUT","verified":true,"citations":[{"cue":99,"quote":"invented"}]}]}`)
+			modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"OLD_PROVIDER_OUTPUT","verified":true,"citations":[{"cue":99}]}]}`)
 			return
 		}
-		modelResponse(w, "```JSON\r\n"+`{"verdict":" MAJOR ","findings":[{"severity":" Major ","code":"spelling","description":"Observed issue","verified":false,"citations":[{"cue":2,"quote":"we opened the first door..."}]}]}`+"\r\n```")
+		modelResponse(w, "```JSON\r\n"+`{"verdict":" MAJOR ","findings":[{"severity":" Major ","code":"spelling","description":"Observed issue","verified":false,"citations":[{"cue":2}]}]}`+"\r\n```")
 	})
 	route := m.Reviewer
 	route.Model, route.ReasoningEffort, route.MaxTokens, route.Prompt = "override-reviewer", "high", 1000, "Operator preference"

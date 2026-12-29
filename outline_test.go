@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,16 @@ func fixtureOutlineResponse(t *testing.T, body string) string {
 func outlineTestRun(t *testing.T, handler http.HandlerFunc) (*App, Run, *Models, []SourceCue, []Evidence) {
 	t.Helper()
 	a, r := evidenceTestRun(t, handler, 1)
+	setup, err := runData(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := []byte("1\n00:00:00,000 --> 00:00:01,000\nSpeaker: We leave. We’re taking the blue lantern. PRIVATE_RAW_CUE\n\n")
+	if err := os.WriteFile(a.archivePath(r), source, 0600); err != nil {
+		t.Fatal(err)
+	}
+	setup.SourceHash = hash(source)
+	setData(&r, setup)
 	m, err := a.pinnedModels(r)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +106,7 @@ func TestOutlineReviewFixAndReuse(t *testing.T) {
 			name: "rewrite accepts outline on separate counter",
 			review: func(n int) string {
 				if n == 1 {
-					return `{"verdict":"major","findings":[{"severity":"major","code":"omission","description":"PRIVATE_OUTLINE_FINDING","verified":true,"citations":[{"cue":1,"quote":"We leave."}]}]}`
+					return `{"verdict":"major","findings":[{"severity":"major","code":"omission","description":"PRIVATE_OUTLINE_FINDING","verified":true,"citations":[{"cue":1}]}]}`
 				}
 				return `{"verdict":"clean","findings":[]}`
 			},
@@ -155,8 +166,13 @@ func TestOutlineReviewFixAndReuse(t *testing.T) {
 						if len(ids) != len(draftIDs) || ids[0] != draftIDs[0] {
 							t.Error("outline rewrite changed catalog ids")
 						}
-						if in.Feedback == nil || len(in.Feedback.Findings) != 1 || in.Feedback.Findings[0].Citations == nil {
+						if in.Feedback == nil || len(in.Feedback.Findings) != 1 {
 							t.Error("outline rewrite missing sanitized feedback")
+						} else if f := in.Feedback.Findings[0]; len(f.Citations) != 0 || f.Severity != "major" || f.Code == "" || f.Description == "" {
+							t.Error("outline rewrite lost or exposed feedback finding", f)
+						}
+						if strings.Contains(body, "PRIVATE_RAW_CUE") {
+							t.Error("private raw cue reached outline rewrite", body)
 						}
 						modelResponse(w, fixtureOutlineResponse(t, body))
 					}
@@ -239,7 +255,7 @@ func TestOutlineReviewFixAndReuse(t *testing.T) {
 					}
 				}
 				canonical, err := json.Marshal(state.Accepted)
-				if err != nil || !strings.Contains(string(canonical), `"cue":1`) || !strings.Contains(string(canonical), `"quote":"We leave."`) || strings.Contains(string(canonical), `"id"`) {
+				if err != nil || state.Accepted.Beats[0].Citations[0] != (Citation{1, "We leave."}) || !strings.Contains(string(canonical), `"cue":1`) || !strings.Contains(string(canonical), `"quote":"We leave."`) || strings.Contains(string(canonical), `"id"`) || strings.Contains(string(canonical), "PRIVATE_RAW_CUE") {
 					t.Fatal("accepted outline was not resolved to canonical citations", err, string(canonical))
 				}
 				events, err := a.events(0, 1000)
@@ -287,6 +303,17 @@ func TestOutlineReviewFixAndReuse(t *testing.T) {
 				t.Fatal("held outline drafted documents")
 			}
 		})
+	}
+}
+
+func TestOutlineWireFeedbackStripsCitationsWithoutMutatingReview(t *testing.T) {
+	feedback := &Review{Verdict: "major", Findings: []ReviewFinding{{Severity: "major", Code: "omission", Description: "Restore the exact action.", Verified: true, Citations: []Citation{{1, "PRIVATE_RAW_CUE"}}}}}
+	wire := outlineWireInputFor(outlineInput{Feedback: feedback}, outlineCatalog{})
+	if wire.Feedback == nil || len(wire.Feedback.Findings) != 1 || len(wire.Feedback.Findings[0].Citations) != 0 || wire.Feedback.Findings[0].Severity != "major" || wire.Feedback.Findings[0].Code != "omission" || wire.Feedback.Findings[0].Description != "Restore the exact action." {
+		t.Fatalf("outline rewrite feedback not stripped or sanitized: %+v", wire.Feedback)
+	}
+	if len(feedback.Findings[0].Citations) != 1 || feedback.Findings[0].Citations[0] != (Citation{1, "PRIVATE_RAW_CUE"}) {
+		t.Fatal("outline wire input mutated stored review citation", feedback.Findings[0])
 	}
 }
 
@@ -388,7 +415,7 @@ func TestOutlineSchemaAndAcceptedWarnings(t *testing.T) {
 			case request.Model == "evidence" && strings.HasPrefix(prompt, outlineVersion+"\n"):
 				modelResponse(w, fixtureOutlineResponse(t, body))
 			case request.Model == "reviewer" && strings.HasPrefix(prompt, outlineReviewVersion):
-				modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"`+warning+`","verified":true,"citations":[{"cue":1,"quote":"We leave."}]}]}`)
+				modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"`+warning+`","verified":true,"citations":[{"cue":1}]}]}`)
 			default:
 				t.Error("unexpected outline model call", request.Model)
 			}
@@ -560,7 +587,7 @@ func TestOutlineRetryRecoveryAndExhaustion(t *testing.T) {
 					if !strings.Contains(prompt, "Previous review failed local validation: malformed/schema: invalid review JSON") || strings.Contains(prompt, "PROVIDER_OUTLINE_REVIEW") {
 						t.Error("malformed outline review correction not sanitized")
 					}
-					modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROVIDER_OUTLINE_FINDING","verified":true,"citations":[{"cue":99,"quote":"PROVIDER_OUTLINE_QUOTE"}]}]}`)
+					modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROVIDER_OUTLINE_FINDING","verified":true,"citations":[{"cue":99}]}]}`)
 				case 3:
 					if !strings.Contains(prompt, "Previous review failed local validation: unsupported citation: unknown cue 99 at finding index 0") || strings.Contains(prompt, "PROVIDER_OUTLINE_FINDING") || strings.Contains(prompt, "PROVIDER_OUTLINE_QUOTE") {
 						t.Error("citation outline review correction not sanitized")
@@ -713,7 +740,7 @@ func TestOutlineRetryRecoveryAndExhaustion(t *testing.T) {
 				case 1:
 					modelResponse(w, `{"verdict":"clean","PROVIDER_OUTLINE_RETRY":`)
 				case 2:
-					modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROVIDER_OUTLINE_RETRY","verified":true,"citations":[{"cue":99,"quote":"invented"}]}]}`)
+					modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROVIDER_OUTLINE_RETRY","verified":true,"citations":[{"cue":99}]}]}`)
 				case 3:
 					modelResponse(w, `{"verdict":"clean","PROVIDER_OUTLINE_RETRY":`)
 				}
@@ -881,8 +908,11 @@ func TestOutlinePendingReconciliationAndTeaserDisclosure(t *testing.T) {
 				rewrites++
 				var in outlineWireInput
 				var previous outlineWireOutline
-				if json.Unmarshal([]byte(body), &in) != nil || json.Unmarshal([]byte(in.Previous), &previous) != nil || previous.Version != outlineVersion || len(previous.Beats) != 1 || previous.Beats[0].Citations[0].ID != "c1" || in.Feedback == nil || len(in.Feedback.Findings) != 1 || in.Feedback.Findings[0].Citations[0] != (Citation{1, "We leave."}) {
-					t.Error("old rewrite did not preserve verdict or catalog ids", body)
+				if json.Unmarshal([]byte(body), &in) != nil || json.Unmarshal([]byte(in.Previous), &previous) != nil || previous.Version != outlineVersion || len(previous.Beats) != 1 || previous.Beats[0].Citations[0].ID != "c1" || in.Feedback == nil || len(in.Feedback.Findings) != 1 || len(in.Feedback.Findings[0].Citations) != 0 || in.Feedback.Findings[0].Severity != "major" || in.Feedback.Findings[0].Code != "fact" || in.Feedback.Findings[0].Description != "Restore the exact action." {
+					t.Error("old rewrite did not preserve sanitized verdict or catalog ids", body)
+				}
+				if strings.Contains(body, "PRIVATE_RAW_CUE") {
+					t.Error("old rewrite exposed raw cue", body)
 				}
 				modelResponse(w, fixtureOutlineResponse(t, body))
 			case request.Model == "reviewer" && strings.HasPrefix(prompt, outlineReviewVersion):
@@ -1144,7 +1174,7 @@ func TestOutlineStopResumeInFlightAndCompletedCheckpoints(t *testing.T) {
 			case request.Model == "reviewer" && strings.HasPrefix(prompt, outlineReviewVersion):
 				calls["review"]++
 				if calls["review"] == 1 {
-					modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"omission","description":"Synthetic omission.","verified":true,"citations":[{"cue":1,"quote":"We leave."}]}]}`)
+					modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"omission","description":"Synthetic omission.","verified":true,"citations":[{"cue":1}]}]}`)
 				} else {
 					modelResponse(w, `{"verdict":"clean","findings":[]}`)
 				}

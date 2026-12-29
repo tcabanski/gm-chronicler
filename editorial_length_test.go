@@ -61,7 +61,7 @@ func TestFinalLongerCorrectionGetsIndependentReview(t *testing.T) {
 				t.Error("candidate not saved before review", err)
 			}
 			if calls == 2 {
-				modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Restore Mira's essential tactical agency.","verified":true,"citations":[{"cue":1,"quote":"`+fact+`"}]}]}`)
+				modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Restore Mira's essential tactical agency.","verified":true,"citations":[{"cue":1}]}]}`)
 			} else {
 				modelResponse(w, `{"verdict":"clean","findings":[]}`)
 			}

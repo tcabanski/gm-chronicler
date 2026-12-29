@@ -48,7 +48,7 @@ func TestWholeSessionTargetedRetry(t *testing.T) {
 			const private = "UNMATCHED_PRIVATE_TEXT"
 			operator := strings.HasPrefix(tc.name, "operator")
 			fixed := strings.Replace(tc.draft, tc.anchor, tc.fix, 1)
-			finding := fmt.Sprintf(`{"verdict":"major","findings":[{"severity":"major","code":%q,"description":"Correct the outcome.","verified":true,"citations":[{"cue":1,"quote":%q}]}]}`, tc.code, tc.source)
+			finding := fmt.Sprintf(`{"verdict":"major","findings":[{"severity":"major","code":%q,"description":"Correct the outcome.","verified":true,"citations":[{"cue":1}]}]}`, tc.code)
 			reason := "unchanged candidate"
 			if strings.Contains(tc.firstEdit, private) {
 				reason = "writer edit anchor unmatched"

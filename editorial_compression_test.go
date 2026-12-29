@@ -65,7 +65,7 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 	const clean = `{"verdict":"clean","findings":[]}`
 	const privacy = `{"verdict":"major","findings":[{"severity":"major","code":"privacy","description":"Remove private material.","verified":true,"citations":[]}]}`
 	const pacing = `{"verdict":"minor","findings":[{"severity":"minor","code":"writing","description":"Tighten repeated refusals.","verified":true,"citations":[]}]}`
-	const warnings = `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Clarify the terms of the offer.","verified":true,"citations":[{"cue":4,"quote":"Take my ring for 3 nights."}]},{"severity":"minor","code":"writing","description":"Tighten the ending.","verified":false,"citations":[]}]}`
+	const warnings = `{"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Clarify the terms of the offer.","verified":true,"citations":[{"cue":4}]},{"severity":"minor","code":"writing","description":"Tighten the ending.","verified":false,"citations":[]}]}`
 	const suggestion = `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"REJECTED_STYLE_TEXT","verified":true,"citations":[]}]}`
 	material := func(code string) string {
 		return `{"verdict":"major","findings":[{"severity":"major","code":"` + code + `","description":"REJECTED_MATERIAL_TEXT","verified":true,"citations":[]}]}`
@@ -373,6 +373,14 @@ func TestFullEditorialCompressionWorkflow(t *testing.T) {
 				}
 				var expected Review
 				_ = json.Unmarshal([]byte(ordinary), &expected)
+				for i := range expected.Findings {
+					for j := range expected.Findings[i].Citations {
+						citation := &expected.Findings[i].Citations[j]
+						if citation.Quote == "" && citation.Cue >= 1 && citation.Cue <= len(beats) {
+							citation.Quote = beats[citation.Cue-1]
+						}
+					}
+				}
 				if tc.name == "exhausted safety hold" {
 					expected.Findings[0].Description = "Remove private or unsafe material; retain only player-visible facts."
 				}
