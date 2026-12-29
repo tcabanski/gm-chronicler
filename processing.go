@@ -123,21 +123,23 @@ type processingConfiguration struct {
 }
 
 type processingUsage struct {
-	Role                  string `json:"role"`
-	Operation             string `json:"operation,omitempty"`
-	ConfiguredModel       string `json:"configuredModel,omitempty"`
-	ProviderReportedModel string `json:"providerReportedModel,omitempty"`
+	Role                  string   `json:"role"`
+	Operation             string   `json:"operation,omitempty"`
+	ConfiguredModel       string   `json:"configuredModel,omitempty"`
+	ProviderReportedModel string   `json:"providerReportedModel,omitempty"`
 	ReasoningEffort       string   `json:"reasoningEffort,omitempty"`
 	Temperature           *float64 `json:"temperature,omitempty"`
+	FinishReason          string   `json:"finishReason,omitempty"`
+	MaxTokens             int      `json:"maxTokens,omitempty"`
 	PromptVersion         string   `json:"promptVersion,omitempty"`
-	PromptTokens          *int   `json:"promptTokens"`
-	OutputTokens          *int   `json:"outputTokens"`
-	TotalTokens           *int   `json:"totalTokens"`
-	HTTPStatus            int    `json:"httpStatus,omitempty"`
-	ElapsedMS             int64  `json:"elapsedMs"`
-	DocumentKind          string `json:"documentKind,omitempty"`
-	DocumentRevision      *int   `json:"documentRevision,omitempty"`
-	RewriteAttempt        *int   `json:"rewriteAttempt,omitempty"`
+	PromptTokens          *int     `json:"promptTokens"`
+	OutputTokens          *int     `json:"outputTokens"`
+	TotalTokens           *int     `json:"totalTokens"`
+	HTTPStatus            int      `json:"httpStatus,omitempty"`
+	ElapsedMS             int64    `json:"elapsedMs"`
+	DocumentKind          string   `json:"documentKind,omitempty"`
+	DocumentRevision      *int     `json:"documentRevision,omitempty"`
+	RewriteAttempt        *int     `json:"rewriteAttempt,omitempty"`
 }
 
 type processingEvent struct {
@@ -347,7 +349,7 @@ func (a *App) workflowResponse(doc *modelDocument, revision, scope, notice strin
 	outlineEnabled := m.Verifier != nil
 	outline := workflowStage{
 		ID: "outline", Label: "Outline", Order: 4, Enabled: outlineEnabled, Conditional: true,
-		Condition: "Whole-session verifier route configured; applies to new whole-session runs only",
+		Condition:   "Whole-session verifier route configured; applies to new whole-session runs only",
 		Description: "Builds a citation-backed factual outline from verified evidence, independently reviews it and applies targeted fixes before full recap writing. Configured conditional steps are not retrospective execution evidence for older pinned runs.",
 		Steps: []workflowStep{
 			routeStep("outline-draft", "Outline draft", "analyst", m.Evidence, routePromptVersion(outlineVersion, m.Evidence), outlineEnabled, true, "Whole-session verifier route configured and no accepted outline exists", "Drafts the factual outline from verified facts and exact citations."),
@@ -562,6 +564,7 @@ var (
 	sceneCompressionPattern   = regexp.MustCompile(`^Full revision ([0-9]{1,9}), (passages|scenes): (.+); words before=([0-9]{1,9}) after=([0-9]{1,9}); sections [0-9 \[\]]*$`)
 	limerickSelectionPattern  = regexp.MustCompile(`^(requested=([0-9]{1,9}) eligible=([0-9]{1,9}) rejected=([0-9]{1,9}))(?: winner=([0-9]{1,9}); review reserved)?$`)
 	limerickAttemptPattern    = regexp.MustCompile(`^writer reserved; attempt ([0-9]{1,9})$`)
+	responseDiagnosticPattern = regexp.MustCompile(`^[A-Za-z ]{1,32}: (invalid_utf8|invalid_json_syntax|unicode_surrogate|schema_mismatch|patch_rejected|comparison_declined|comparison_rejected|selection_rejected)(?: at byte [0-9]{1,9}(?: of normalized JSON)?)?$`)
 	evidenceCuesPattern       = regexp.MustCompile(`^Reading evidence cues ([0-9]{1,9})–([0-9]{1,9})$`)
 	evidenceExcludedPattern   = regexp.MustCompile(`^(Analyst|Verifier|Reconciliation) excluded ([0-9]{1,9}) optional provisional leads$`)
 	evidenceRequestPattern    = regexp.MustCompile(`^(analyst|verifier) request ([0-9]{1,9}) reserved$`)
@@ -603,6 +606,16 @@ func (a *App) projectUsageEvent(event Event, secrets []string) processingEvent {
 	promptTokens := safeTokenPtr(receipt.PromptTokens)
 	outputTokens := safeTokenPtr(receipt.OutputTokens)
 	totalTokens := safeTokenPtr(receipt.TotalTokens)
+	finishReason := safeFinishReason(receipt.FinishReason)
+	if finishReason == "" {
+		out.Unavailable = append(out.Unavailable, "Finish reason unavailable or not recognized safely")
+	}
+	maxTokens := 0
+	if receipt.MaxTokens > 0 && receipt.MaxTokens <= 128000 {
+		maxTokens = receipt.MaxTokens
+	} else if receipt.MaxTokens != 0 {
+		out.Unavailable = append(out.Unavailable, "Token limit invalid or unavailable")
+	}
 	status := receipt.HTTPStatus
 	if status < 0 || status > 599 {
 		status = 0
@@ -618,6 +631,8 @@ func (a *App) projectUsageEvent(event Event, secrets []string) processingEvent {
 		ProviderReportedModel: provider,
 		ReasoningEffort:       effort,
 		Temperature:           temperature,
+		FinishReason:          finishReason,
+		MaxTokens:             maxTokens,
 		PromptVersion:         out.PromptVersion,
 		PromptTokens:          promptTokens,
 		OutputTokens:          outputTokens,
@@ -755,6 +770,15 @@ func (a *App) projectEvent(event Event, secrets []string) processingEvent {
 		if !recognized {
 			out.Outcome = strings.ToUpper(stage[:1]) + stage[1:] + " checkpoint recorded"
 			out.Unavailable = append(out.Unavailable, "Checkpoint detail unavailable or not recognized safely")
+		}
+	case "response diagnostic":
+		out.Category = "failure"
+		if responseDiagnosticPattern.MatchString(detail) {
+			out.Outcome = "Structured response rejected: " + detail
+			out.Detail = detail
+		} else {
+			out.Outcome = "Structured response rejected; diagnostic unavailable"
+			out.Unavailable = append(out.Unavailable, "Response diagnostic unavailable or not recognized safely")
 		}
 	case "attention", "evidence failure", "review failure", "edit rejected":
 		out.Category = "failure"
@@ -1024,11 +1048,13 @@ func safeReviewReason(value string, secrets []string) (string, bool) {
 	case "unchanged candidate", "invalid writer edits JSON syntax or encoding", "invalid writer edits JSON contract", "invalid original draft encoding",
 		"incomplete writer edit", "writer edit anchor unmatched", "writer edit anchor ambiguous", "writer edit splits line ending",
 		"invalid compression passage", "limerick edits must replace one whole five-line stanza with one five-line stanza",
+		"invalid limerick original format", "missing limerick stanza number", "limerick stanza number out of range",
+		"duplicate limerick stanza edit", "limerick edits require exactly five nonempty plain lines per stanza", "invalid limerick edit line",
 		"overlapping writer edits", "writer edits replace entire multi-paragraph draft", "writer edits exceed document size limit",
 		"writer edits empty document", "compression must shorten prose without changing structure",
 		"invalid scene replacements", "unauthorized or duplicate scene replacement", "scene replacement must be shorter, nonblank prose",
 		"scene replacements exceed document size limit", "writer edit does not preserve limerick format",
-		"invalid comparison", "comparison declined", "comparison did not clear correction":
+		"invalid comparison", "comparison declined", "comparison did not clear correction", "invalid selection":
 		return value, true
 	}
 	if safeFailurePattern.MatchString(value) {

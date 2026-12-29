@@ -447,7 +447,11 @@ func TestWholeGenerate(t *testing.T) {
 			}
 			switch {
 			case in.Style == "limerick":
-				modelResponse(w, "One\nTwo\nThree\nFour\nFive")
+				if len(in.Stanzas) > 0 {
+					modelResponse(w, `{"edits":[]}`)
+				} else {
+					modelResponse(w, "One\nTwo\nThree\nFour\nFive")
+				}
 			case in.Kind == "teaser":
 				modelResponse(w, "Beyond the Gate\n\nThe road awaits.")
 			default:

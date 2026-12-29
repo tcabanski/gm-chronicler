@@ -101,6 +101,12 @@ func TestEditorialReviewRecovery(t *testing.T) {
 		if payload.Model == "writer" {
 			writers[kind]++
 			text := fmt.Sprintf("Candidate %s %d", kind, writers[kind])
+			if len(input.Stanzas) > 0 && kind == "limerick" {
+				lines := append([]string(nil), input.Stanzas[0].Lines...)
+				lines[0] = fmt.Sprintf("Candidate %s %d", kind, writers[kind])
+				modelResponse(w, stanzaPatch(1, strings.Join(lines, "\n")))
+				return
+			}
 			if input.Previous != "" && kind != "teaser" {
 				modelResponse(w, fmt.Sprintf(`{"edits":[{"before":"%d","after":"%d"}]}`, writers[kind]-1, writers[kind]))
 				return
@@ -201,7 +207,8 @@ func TestEditorialReviewRecovery(t *testing.T) {
 	for _, file := range files {
 		st, err := os.Stat(file)
 		b, readErr := os.ReadFile(file)
-		if err != nil || readErr != nil || st.Mode().Perm() != 0600 || string(b) != rejected || !strings.Contains(filepath.Base(file), hash([]byte(r.ID))) {
+		_, body, split := strings.Cut(string(b), "\n")
+		if err != nil || readErr != nil || st.Mode().Perm() != 0600 || !split || body != rejected || !strings.Contains(string(b), `"category":"schema_mismatch"`) || !strings.Contains(filepath.Base(file), hash([]byte(r.ID))) {
 			t.Fatal("invalid private artifact", err, readErr)
 		}
 	}

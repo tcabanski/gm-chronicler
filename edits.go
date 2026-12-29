@@ -63,19 +63,171 @@ func applyEdits(original, response string, maxBytes int64, compression ...bool) 
 	return applyWriterEdits(original, response, maxBytes, len(compression) != 0 && compression[0], false)
 }
 
-var beforeStanza = regexp.MustCompile(`(?:^|\n)[\t \r]*\n\z`)
-var afterStanza = regexp.MustCompile(`^\r?\n(?:[\t \r]*\n|[\t \r]*\z)`)
+type limerickStanza struct {
+	Stanza int      `json:"stanza"`
+	Lines  []string `json:"lines"`
+}
+
+type limerickStanzaSpan struct {
+	start, end int
+}
+
+// Parse the original bytes without normalizing separators or line endings.
+func parseLimerickStanzas(original string) ([]limerickStanza, []limerickStanzaSpan, error) {
+	if !utf8.ValidString(original) {
+		return nil, nil, rejectedEdit("invalid original draft encoding")
+	}
+	if !plainLimerick(original) {
+		return nil, nil, rejectedEdit("invalid limerick original format")
+	}
+	var stanzas []limerickStanza
+	var spans []limerickStanzaSpan
+	var lines []string
+	var starts, ends []int
+	flush := func() error {
+		if len(lines) == 0 {
+			return nil
+		}
+		if len(lines) != 5 {
+			return rejectedEdit("invalid limerick original format")
+		}
+		stanzas = append(stanzas, limerickStanza{Stanza: len(stanzas) + 1, Lines: append([]string(nil), lines...)})
+		spans = append(spans, limerickStanzaSpan{starts[0], ends[4]})
+		lines, starts, ends = nil, nil, nil
+		return nil
+	}
+	for offset := 0; offset < len(original); {
+		lineStart := offset
+		newline := strings.IndexByte(original[offset:], '\n')
+		lineEnd, next := len(original), len(original)
+		if newline >= 0 {
+			lineEnd = offset + newline
+			next = lineEnd + 1
+			if lineEnd > lineStart && original[lineEnd-1] == '\r' {
+				lineEnd--
+			}
+		}
+		line := original[lineStart:lineEnd]
+		if strings.TrimSpace(line) == "" {
+			if err := flush(); err != nil {
+				return nil, nil, err
+			}
+		} else {
+			lines = append(lines, line)
+			starts, ends = append(starts, lineStart), append(ends, lineEnd)
+		}
+		offset = next
+	}
+	if err := flush(); err != nil {
+		return nil, nil, err
+	}
+	if len(stanzas) == 0 {
+		return nil, nil, rejectedEdit("invalid limerick original format")
+	}
+	return stanzas, spans, nil
+}
+
+func plainLimerickEditLine(line string) bool {
+	if strings.TrimSpace(line) == "" || strings.ContainsAny(line, "\r\n") {
+		return false
+	}
+	if strings.ContainsFunc(line, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+	}) {
+		return false
+	}
+	return proseLine(line)
+}
+
+func joinLimerickLines(lines []string, lineEndings func(string) string) string {
+	return lineEndings(strings.Join(lines, "\n"))
+}
+
+func applyLimerickEdits(original, text string, maxBytes int64) (string, error) {
+	var patch struct {
+		Edits []struct {
+			Stanza *int      `json:"stanza"`
+			Lines  *[]string `json:"lines"`
+		} `json:"edits"`
+	}
+	if strictJSON(text, &patch) != nil || patch.Edits == nil {
+		return "", rejectedEdit("invalid writer edits JSON contract")
+	}
+	if !utf8.ValidString(original) {
+		return "", rejectedEdit("invalid original draft encoding")
+	}
+	if len(patch.Edits) == 0 {
+		if int64(len(original)) > maxBytes {
+			return "", rejectedEdit("writer edits exceed document size limit")
+		}
+		return original, nil
+	}
+	stanzas, spans, err := parseLimerickStanzas(original)
+	if err != nil {
+		return "", err
+	}
+	lineEndings := matchingLineEndings(original)
+	replacements := make(map[int]string, len(patch.Edits))
+	for _, edit := range patch.Edits {
+		if edit.Stanza == nil {
+			return "", rejectedEdit("missing limerick stanza number")
+		}
+		id := *edit.Stanza
+		if id < 1 || id > len(stanzas) {
+			return "", rejectedEdit("limerick stanza number out of range")
+		}
+		if _, exists := replacements[id]; exists {
+			return "", rejectedEdit("duplicate limerick stanza edit")
+		}
+		if edit.Lines == nil || len(*edit.Lines) != 5 {
+			return "", rejectedEdit("limerick edits require exactly five nonempty plain lines per stanza")
+		}
+		lines := *edit.Lines
+		for _, line := range lines {
+			if !plainLimerickEditLine(line) {
+				return "", rejectedEdit("invalid limerick edit line")
+			}
+		}
+		replacements[id] = joinLimerickLines(lines, lineEndings)
+	}
+	size := int64(len(original))
+	for id, after := range replacements {
+		span := spans[id-1]
+		size += int64(len(after)) - int64(span.end-span.start)
+	}
+	if size > maxBytes {
+		return "", rejectedEdit("writer edits exceed document size limit")
+	}
+	var result strings.Builder
+	result.Grow(int(size))
+	last := 0
+	for i, span := range spans {
+		if after, ok := replacements[i+1]; ok {
+			result.WriteString(original[last:span.start])
+			result.WriteString(after)
+			last = span.end
+		}
+	}
+	result.WriteString(original[last:])
+	if strings.TrimSpace(result.String()) == "" {
+		return "", rejectedEdit("writer edits empty document")
+	}
+	return result.String(), nil
+}
 
 func applyWriterEdits(original, response string, maxBytes int64, compressing, stanzaEdits bool) (string, error) {
+	text := editJSON(response)
+	if !utf8.ValidString(text) || !json.Valid([]byte(text)) || !pairedJSONSurrogates(text) {
+		return "", rejectedEdit("invalid writer edits JSON syntax or encoding")
+	}
+	if stanzaEdits {
+		return applyLimerickEdits(original, text, maxBytes)
+	}
 	var patch struct {
 		Edits []struct {
 			Before string  `json:"before"`
 			After  *string `json:"after"`
 		} `json:"edits"`
-	}
-	text := editJSON(response)
-	if !utf8.ValidString(text) || !json.Valid([]byte(text)) || !pairedJSONSurrogates(text) {
-		return "", rejectedEdit("invalid writer edits JSON syntax or encoding")
 	}
 	if strictJSON(text, &patch) != nil || patch.Edits == nil {
 		return "", rejectedEdit("invalid writer edits JSON contract")
@@ -113,12 +265,6 @@ func applyWriterEdits(original, response string, maxBytes int64, compressing, st
 		if compressing && (!compressionProse(strings.Trim(*edit.After, " \t")) || passageBreak.MatchString(before) || passageBreak.MatchString(*edit.After) || strings.TrimSpace(before) == "" || before == lineEndings(*edit.After) || (*edit.After != "" && strings.TrimSpace(*edit.After) == "")) {
 			return "", rejectedEdit("invalid compression passage")
 		}
-		if stanzaEdits && (strings.Count(before, "\n") != 4 || !fiveLines(before) ||
-			strings.Count(*edit.After, "\n") != 4 || !plainLimerick(*edit.After) ||
-			start != 0 && !beforeStanza.MatchString(original[:start]) ||
-			end != len(original) && !afterStanza.MatchString(original[end:])) {
-			return "", rejectedEdit("limerick edits must replace one whole five-line stanza with one five-line stanza")
-		}
 		spans = append(spans, span{start, end, lineEndings(*edit.After)})
 	}
 	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
@@ -132,7 +278,7 @@ func applyWriterEdits(original, response string, maxBytes int64, compressing, st
 		last = s.end
 	}
 	unchanged = unchanged || hasUntouchedProse(original[last:], compressing)
-	if !stanzaEdits && !unchanged && (compressing || paragraphBreak.MatchString(strings.TrimSpace(original))) {
+	if !unchanged && (compressing || paragraphBreak.MatchString(strings.TrimSpace(original))) {
 		return "", rejectedEdit("writer edits replace entire multi-paragraph draft")
 	}
 	if size > maxBytes {

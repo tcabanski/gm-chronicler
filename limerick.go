@@ -32,6 +32,7 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 		in.outlined = true
 		in.Outline = writerOutline(data.Outline.Accepted, false)
 	}
+	var lastReceipt UsageReceipt
 	call := func(role, version string, route ModelRoute, system string, input any, structured bool) (string, error) {
 		if err := a.stopBoundary(r); err != nil {
 			return "", err
@@ -51,6 +52,7 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 		} else {
 			u.Operation = role
 		}
+		lastReceipt = u
 		a.usage(*r, u)
 		if err == nil && !a.analysisSafe(m, text) {
 			err = errors.New("unsafe model output")
@@ -108,6 +110,7 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 	var result struct {
 		Winner int `json:"winner"`
 	}
+	u := lastReceipt
 	if strictJSON(text, &result) == nil {
 		for _, candidate := range payload.Candidates {
 			if result.Winner != candidate.Slot {
@@ -128,6 +131,11 @@ func (a *App) selectLimerick(r *Run, d *Document, m *Models, cues []SourceCue, e
 			}
 			return a.correctLimerick(r, d, m, cues, ev)
 		}
+		name := fmt.Sprintf("selection-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+		a.retainRejection(*r, m, "limerick selection", "limerick selection", name, text, u, "invalid selection", "", "selection_rejected")
+	} else {
+		name := fmt.Sprintf("selection-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+		a.retainRejection(*r, m, "limerick selection", "limerick selection", name, text, u, "invalid selection", "", "")
 	}
 	return errors.New("Limerick selection did not return a valid eligible winner; reconcile before retrying")
 }
@@ -220,7 +228,13 @@ func (a *App) tryLimerickCorrection(r *Run, d *Document, m *Models, cues []Sourc
 	u.RewriteAttempt = intPointer(d.Used)
 	a.usage(*r, u)
 	if err != nil {
-		if _, ok := err.(rejectedEdit); ok {
+		if rejected, ok := err.(rejectedEdit); ok {
+			if u.rejected != nil {
+				detail := rejected.Error()
+				normalized, explicit := editDiagnosticInput(u.rejected.text, detail)
+				name := fmt.Sprintf("limerick-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+				a.retainRejection(*r, m, "limerick writer", "limerick correction", name, u.rejected.text, u, detail, normalized, explicit)
+			}
 			return "", err
 		}
 		a.event(r.ID, stage, "writer interrupted; original locked")
@@ -278,16 +292,24 @@ func (a *App) tryLimerickCorrection(r *Run, d *Document, m *Models, cues []Sourc
 		Review
 	}
 	if strictJSON(response, &result) != nil || result.Adopt == nil {
+		name := fmt.Sprintf("comparison-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+		a.retainRejection(*r, m, "limerick comparison", "limerick comparison", name, response, u, "invalid comparison", "", "")
 		return "invalid comparison", nil
 	}
 	v := result.Review
 	if _, err := EvaluateReview(v); err != nil {
+		name := fmt.Sprintf("comparison-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+		a.retainRejection(*r, m, "limerick comparison", "limerick comparison", name, response, u, "invalid comparison", "", "")
 		return "invalid comparison", nil
 	}
 	if !*result.Adopt {
+		name := fmt.Sprintf("comparison-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+		a.retainRejection(*r, m, "limerick comparison", "limerick comparison", name, response, u, "comparison declined", "", "comparison_declined")
 		return "comparison declined", nil
 	}
 	if v.Verdict != "clean" && v.Verdict != "suggestion" {
+		name := fmt.Sprintf("comparison-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+		a.retainRejection(*r, m, "limerick comparison", "limerick comparison", name, response, u, "comparison did not clear correction", "", "comparison_rejected")
 		return "comparison did not clear correction", nil
 	}
 	for _, f := range prior.Findings {

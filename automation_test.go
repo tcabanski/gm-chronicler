@@ -339,7 +339,11 @@ func testAutomaticLiveEdition(t *testing.T, local bool) {
 			}
 			switch {
 			case d.Style == "limerick":
-				modelResponse(w, "One\nTwo\nThree\nFour\nFive")
+				if len(d.Stanzas) > 0 {
+					modelResponse(w, `{"edits":[]}`)
+				} else {
+					modelResponse(w, "One\nTwo\nThree\nFour\nFive")
+				}
 			case d.Kind == "teaser":
 				modelResponse(w, "A greeting\n\nA synthetic tale.")
 			default:

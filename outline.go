@@ -549,6 +549,8 @@ func (a *App) outlineAnalystCall(r *Run, m *Models, data *RunData, stage, versio
 		if err != nil {
 			reason := outlineValidationReason(err.Error())
 			last = &outlineRejected{detail: reason}
+			name := fmt.Sprintf("outline-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+			a.retainRejection(*r, m, "outline", u.Operation, name, text, u, reason, "", "")
 			eventDetail := outlineRejectedDetail(attempt+1, reason)
 			if attempt == 2 || !outlineValidationRetryable(err) {
 				data.Outline.InFlight = false
@@ -644,6 +646,10 @@ func (a *App) outlineReview(r *Run, m *Models, data *RunData, cues []SourceCue, 
 		if rejected != nil {
 			reason := outlineValidationReason(reviewCorrection(rejected.detail))
 			last = &outlineRejected{detail: reason}
+			if !rejected.discard {
+				name := fmt.Sprintf("outline-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+				a.retainRejection(*r, m, "outline review", u.Operation, name, text, u, reason, "", "")
+			}
 			eventDetail := outlineRejectedDetail(attempt+1, reason)
 			if attempt == 2 {
 				data.Outline.InFlight = false

@@ -73,20 +73,15 @@ func evidenceWindowEnd(cues []SourceCue, start int) int {
 
 // The attempt number is the durable reservation's run version, including on
 // explicit retries and restarts. Never replace an existing rejected artifact.
-func (a *App) retainEvidence(r Run, m *Models, start, end int, content string) {
+func (a *App) retainEvidence(r Run, m *Models, u UsageReceipt, start, end int, content, detail string) {
 	name := fmt.Sprintf("evidence-rejected-%s-%d-%d-%d-%s.txt", hash([]byte(r.ID)), start+1, end, r.Version, randomID())
-	a.retainRejected(r, m, "evidence", name, content)
+	a.retainRejection(r, m, "evidence", "evidence", name, content, u, detail, "", "")
 }
 
 func (a *App) retainRejected(r Run, m *Models, role, name, content string) {
-	if escapedSecret(content, a.clientSecret) {
+	secrets, ok := a.rejectionSecrets(m)
+	if !ok || hasAnySecret(content, secrets) {
 		return
-	}
-	for _, route := range m.Routes() {
-		value, err := credential(route)
-		if err != nil || escapedSecret(content, value) {
-			return
-		}
 	}
 	// Cap each rejected artifact at 64 KiB, after checking the entire content.
 	if len(content) > 64<<10 {
@@ -141,7 +136,7 @@ func (a *App) evidenceWindow(r *Run, m *Models, cues []SourceCue, data *RunData,
 		a.event(r.ID, "evidence failure", detail)
 		rejected, invalid := err.(*rejectedEvidence)
 		if invalid {
-			a.retainEvidence(*r, m, start, end, rejected.content)
+			a.retainEvidence(*r, m, u, start, end, rejected.content, rejected.Error())
 			if recoverInvalid && correction == "" {
 				correction = rejected.Error()
 				continue

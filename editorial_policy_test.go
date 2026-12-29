@@ -50,7 +50,7 @@ func TestDefaultWarningAcceptanceAndHistory(t *testing.T) {
 					var d DocumentInput
 					_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
 					switch {
-					case d.Previous != "" && d.Kind != "teaser":
+					case (d.Previous != "" || len(d.Stanzas) > 0) && d.Kind != "teaser":
 						modelResponse(w, `{"edits":[]}`)
 					case d.Style == "limerick":
 						modelResponse(w, "A\nB\nC\nD\nE")

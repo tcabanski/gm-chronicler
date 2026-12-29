@@ -56,7 +56,7 @@ func narrativeRestraint(kind string) bool { return kind == "full" || isProseOpen
 
 const limerickExamples = `Verse craft: Compose the punchline first from an actual consequence, then work backward to set it up. Read aloud and revise strained syntax, filler and forced rhymes without bending facts.`
 
-const limerickEditPrompt = `Return ONLY JSON {"edits":[{"before":"exact unique whole stanza","after":"replacement whole stanza"}]}. Address necessary supported fixes, not craft preferences. No partial lines, insertions, deletions, splitting, merging, reordering or adding stanzas. Edits must be nonoverlapping against the original; keep unaffected stanzas and separators byte-for-byte. Return {"edits":[]} if no edit is justified.`
+const limerickEditPrompt = `Return only a literal JSON object instead of a regenerated document. The object contains only the edits array; each edit contains exactly two fields: integer stanza (one-based number from supplied stanzas) and lines (array of exactly five nonempty plain line strings). Escape newlines and quotes inside strings as \n and \". No fences or commentary. Address necessary supported fixes, not craft preferences. No partial stanzas, insertions, deletions, splitting, merging, reordering or adding stanzas. Reference original stanza numbers; each stanza at most once; keep unaffected stanzas and separators byte-for-byte. Return {"edits":[]} if no edit is justified.`
 
 const limerickAccuracyPrompt = `Verse accuracy: Check against the accepted full recap only for story content. Other evidence can verify accuracy and safety, not add beats. Preserve material agency, consequences and where play resumes without requiring secondary details. Keep player visibility and the required five-line form.`
 

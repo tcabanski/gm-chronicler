@@ -64,23 +64,25 @@ type Evidence struct {
 }
 
 // DocumentInput is the immutable evidence and trusted accepted context for one
-// document. On a rewrite Previous and Feedback describe only that document.
+// document. On a rewrite Previous and Feedback describe only that document;
+// targeted limerick writes replace Previous with numbered Stanzas.
 type DocumentInput struct {
-	Kind          string         `json:"kind"` // full, variant, cumulative, teaser
-	Title         string         `json:"title"`
-	Style         string         `json:"style,omitempty"`
-	Evidence      []Evidence     `json:"evidence,omitempty"`
-	SourceCues    []SourceCue    `json:"source_cues,omitempty"`
-	Context       []ContextNote  `json:"context,omitempty"`
-	Backbone      string         `json:"backbone,omitempty"`
-	Outline       *storyOutline  `json:"outline,omitempty"`
-	Prior         string         `json:"prior,omitempty"`
-	PriorRelevant string         `json:"prior_relevant,omitempty"`
-	ChronicleMode string         `json:"chronicle_mode,omitempty"`
-	Previous      string         `json:"previous,omitempty"`
-	Feedback      *Review        `json:"feedback,omitempty"`
-	Rewrite       int            `json:"-"` // reserved rewrite number, not model input
-	Dialogue      []dialogueTurn `json:"dialogue,omitempty"`
+	Kind          string           `json:"kind"` // full, variant, cumulative, teaser
+	Title         string           `json:"title"`
+	Style         string           `json:"style,omitempty"`
+	Evidence      []Evidence       `json:"evidence,omitempty"`
+	SourceCues    []SourceCue      `json:"source_cues,omitempty"`
+	Context       []ContextNote    `json:"context,omitempty"`
+	Backbone      string           `json:"backbone,omitempty"`
+	Outline       *storyOutline    `json:"outline,omitempty"`
+	Prior         string           `json:"prior,omitempty"`
+	PriorRelevant string           `json:"prior_relevant,omitempty"`
+	ChronicleMode string           `json:"chronicle_mode,omitempty"`
+	Previous      string           `json:"previous,omitempty"`
+	Stanzas       []limerickStanza `json:"stanzas,omitempty"`
+	Feedback      *Review          `json:"feedback,omitempty"`
+	Rewrite       int              `json:"-"` // reserved rewrite number, not model input
+	Dialogue      []dialogueTurn   `json:"dialogue,omitempty"`
 
 	whole      bool
 	outlined   bool
@@ -239,24 +241,33 @@ const (
 	ReviewRewrite ReviewDecision = "rewrite"
 )
 
+type rejectedOutput struct {
+	text   string
+	detail string
+}
+
 type UsageReceipt struct {
-	Role             string `json:"role"`
-	Model            string `json:"model"`
-	Endpoint         string `json:"endpoint"`
-	PromptVersion    string `json:"prompt_version"`
-	RequestID        string `json:"request_id,omitempty"`
-	PromptTokens     *int   `json:"prompt_tokens"`
-	OutputTokens     *int   `json:"output_tokens"`
-	TotalTokens      *int   `json:"total_tokens"`
-	HTTPStatus       int    `json:"http_status,omitempty"`
-	EffectiveModel   string `json:"effective_model,omitempty"`
+	Role             string   `json:"role"`
+	Model            string   `json:"model"`
+	Endpoint         string   `json:"endpoint"`
+	PromptVersion    string   `json:"prompt_version"`
+	RequestID        string   `json:"request_id,omitempty"`
+	PromptTokens     *int     `json:"prompt_tokens"`
+	OutputTokens     *int     `json:"output_tokens"`
+	TotalTokens      *int     `json:"total_tokens"`
+	HTTPStatus       int      `json:"http_status,omitempty"`
+	EffectiveModel   string   `json:"effective_model,omitempty"`
 	ElapsedMS        int64    `json:"elapsed_ms"`
 	ReasoningEffort  string   `json:"reasoning_effort,omitempty"`
 	Temperature      *float64 `json:"temperature,omitempty"`
+	FinishReason     string   `json:"finish_reason,omitempty"`
+	MaxTokens        int      `json:"max_tokens,omitempty"`
 	Operation        string   `json:"operation,omitempty"`
-	DocumentKind     string `json:"document_kind,omitempty"`
-	DocumentRevision *int   `json:"document_revision,omitempty"`
-	RewriteAttempt   *int   `json:"rewrite_attempt,omitempty"`
+	DocumentKind     string   `json:"document_kind,omitempty"`
+	DocumentRevision *int     `json:"document_revision,omitempty"`
+	RewriteAttempt   *int     `json:"rewrite_attempt,omitempty"`
+	rejected         *rejectedOutput
+	rawContent       string
 }
 
 type ModelRoute struct {
@@ -602,7 +613,7 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 		system += "\nOperator prompt customization (only when consistent with the rules above):\n" + route.Prompt
 		version += fmt.Sprintf("-%x", sha256.Sum256([]byte(route.Prompt)))
 	}
-	receipt := UsageReceipt{Role: role, Model: route.Model, Endpoint: route.Endpoint, PromptVersion: version, ReasoningEffort: route.ReasoningEffort, Temperature: cloneTemperature(route.temperature)}
+	receipt := UsageReceipt{Role: role, Model: route.Model, Endpoint: route.Endpoint, PromptVersion: version, ReasoningEffort: route.ReasoningEffort, Temperature: cloneTemperature(route.temperature), MaxTokens: route.MaxTokens}
 	if err := m.Validate(); err != nil {
 		return "", receipt, err
 	}
@@ -703,7 +714,7 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 	}
 	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if streaming && mediaErr == nil && mediaType == "text/event-stream" {
-		text, result, err := decodeSSEResponse(resp.Body, receipt, secret, protected, limerickCompetition, m.MaxResponseBytes)
+		text, result, err := decodeSSEResponse(resp.Body, receipt, secret, protected, limerickCompetition, structured, m.MaxResponseBytes)
 		result.ElapsedMS = time.Since(started).Milliseconds()
 		return text, result, err
 	}
@@ -758,6 +769,7 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 		return "", receipt, fmt.Errorf("incomplete choice: expected 1, actual %d", len(response.Choices))
 	}
 	choice := response.Choices[0]
+	receipt.FinishReason = safeFinishReason(choice.FinishReason)
 	if refusal := strings.TrimSpace(string(choice.Message.Refusal)); refusal != "" && refusal != "null" && refusal != `""` {
 		return "", receipt, errors.New("model refusal")
 	}
@@ -771,7 +783,15 @@ func (m *Models) complete(ctx context.Context, role, version string, route Model
 	if content == "" {
 		return "", receipt, errors.New("missing content")
 	}
-	return finishModelResponse(receipt, choice.Message.Content, response.ID, response.Model, secret, protected, limerickCompetition)
+	return finishModelResponse(receipt, choice.Message.Content, response.ID, response.Model, secret, protected, limerickCompetition, structured)
+}
+
+func safeFinishReason(reason string) string {
+	switch reason {
+	case "stop", "length", "content_filter", "tool_calls", "function_call":
+		return reason
+	}
+	return ""
 }
 
 func finishReasonError(reason string) error {
@@ -788,7 +808,7 @@ func finishReasonError(reason string) error {
 	return fmt.Errorf("incomplete finish reason: %s", kind)
 }
 
-func finishModelResponse(receipt UsageReceipt, rawContent, id, model, secret string, protected []string, limerickCompetition bool) (string, UsageReceipt, error) {
+func finishModelResponse(receipt UsageReceipt, rawContent, id, model, secret string, protected []string, limerickCompetition, structured bool) (string, UsageReceipt, error) {
 	content := strings.TrimSpace(rawContent)
 	if content == "" {
 		return "", receipt, errors.New("missing content")
@@ -806,6 +826,9 @@ func finishModelResponse(receipt UsageReceipt, rawContent, id, model, secret str
 		if escapedSecret(model, value) {
 			model = ""
 		}
+	}
+	if structured {
+		receipt.rawContent = rawContent
 	}
 	// Do not let free-form provider labels persist competition content.
 	if limerickCompetition {
@@ -889,7 +912,7 @@ func splitSSELine(data []byte, atEOF bool) (int, []byte, error) {
 
 // decodeSSEResponse parses OpenAI Chat Completions SSE frames incrementally
 // and accepts a terminal choice-less usage trailer after a stop finish_reason.
-func decodeSSEResponse(r io.Reader, receipt UsageReceipt, secret string, protected []string, limerickCompetition bool, maxBytes int64) (string, UsageReceipt, error) {
+func decodeSSEResponse(r io.Reader, receipt UsageReceipt, secret string, protected []string, limerickCompetition, structured bool, maxBytes int64) (string, UsageReceipt, error) {
 	framingLimit := maxBytes * 32
 	if framingLimit > 64<<20 || framingLimit <= 0 {
 		framingLimit = 64 << 20
@@ -994,6 +1017,7 @@ func decodeSSEResponse(r io.Reader, receipt UsageReceipt, secret string, protect
 			content.WriteString(delta)
 		}
 		if choice.FinishReason != nil {
+			receipt.FinishReason = safeFinishReason(*choice.FinishReason)
 			if err := finishReasonError(*choice.FinishReason); err != nil {
 				return err
 			}
@@ -1061,7 +1085,7 @@ func decodeSSEResponse(r io.Reader, receipt UsageReceipt, secret string, protect
 	if finish == "" {
 		return "", receipt, finishReasonError("")
 	}
-	return finishModelResponse(receipt, content.String(), id, model, secret, protected, limerickCompetition)
+	return finishModelResponse(receipt, content.String(), id, model, secret, protected, limerickCompetition, structured)
 }
 
 // Reject ambiguous keys even in provider envelopes (which may include nulls
@@ -1328,6 +1352,7 @@ func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...st
 		return "", UsageReceipt{}, err
 	}
 	input.Outline = writerOutline(input.Outline, input.Kind == "full")
+	input.Stanzas = nil
 	kind := routeKind(input)
 	if input.Rewrite < 0 {
 		return "", UsageReceipt{}, errors.New("invalid writer rewrite number")
@@ -1423,18 +1448,24 @@ func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...st
 		}
 	}
 	targeted := input.targetedRewrite()
+	previous := input.Previous
 	if kind == "limerick" {
 		prompt += "\n" + limerickExamples
 	}
 	if targeted {
-		prompt += "\n" + editOutputContract
 		if kind == "limerick" {
+			stanzas, _, err := parseLimerickStanzas(previous)
+			if err != nil {
+				return "", UsageReceipt{}, err
+			}
+			input.Stanzas = stanzas
+			input.Previous = ""
 			prompt += "\n" + limerickEditPrompt
 		} else {
-			prompt += "\n" + editPrompt
-		}
-		if narrativeRestraint(kind) {
-			prompt += "\n" + narrativeEditPrompt
+			prompt += "\n" + editOutputContract + "\n" + editPrompt
+			if narrativeRestraint(kind) {
+				prompt += "\n" + narrativeEditPrompt
+			}
 		}
 	} else if input.Kind == "teaser" && input.Rewrite > 0 {
 		prompt += "\nThis is a rewrite: choose a more conservative hook, check title/body format and remove anything not clearly player-safe."
@@ -1451,18 +1482,23 @@ func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...st
 		version += "-whole-v2"
 	}
 	if targeted && input.editReason != "" {
-		prompt += "\nThe previous edit left the draft unchanged: " + input.editReason.Error() + ". Correct the issue using the JSON and exact anchor rules above."
+		rules := "JSON and exact anchor rules"
+		if kind == "limerick" {
+			rules = "indexed stanza JSON rules"
+		}
+		prompt += "\nThe previous edit left the draft unchanged: " + input.editReason.Error() + ". Correct the issue using the " + rules + " above."
 	}
 	if targeted && kind == "full" {
-		words := fullBodyWords(input.Previous)
+		words := fullBodyWords(previous)
 		prompt += fmt.Sprintf("\nMeasured body word count: %d (excluding title and scene headings).", words) + replacementBudget(words, 1100)
 	} else if targeted {
-		prompt += shortMeasurePrompt(kind, input.Previous, true)
+		prompt += shortMeasurePrompt(kind, previous, true)
 	}
 	if input.whole || kind == "limerick" {
 		encoded, _ := json.Marshal(input)
+		priorEncoded, _ := json.Marshal(previous)
 		for _, secret := range protected {
-			if escapedSecret(string(encoded), secret) || (kind == "limerick" && escapedSecret(prompt+writer.Prompt, secret)) {
+			if escapedSecret(string(encoded), secret) || (kind == "limerick" && (escapedSecret(prompt+writer.Prompt, secret) || escapedSecret(string(priorEncoded), secret))) {
 				return "", UsageReceipt{}, errors.New("unsafe model input")
 			}
 		}
@@ -1490,8 +1526,9 @@ func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...st
 	if !targeted {
 		return text, receipt, nil
 	}
-	document, err := applyWriterEdits(input.Previous, text, m.MaxResponseBytes, false, kind == "limerick")
+	document, err := applyWriterEdits(previous, text, m.MaxResponseBytes, false, kind == "limerick")
 	if err != nil {
+		receipt.rejected = &rejectedOutput{text: text, detail: err.Error()}
 		return "", receipt, err
 	}
 	for _, secret := range protected {
@@ -1558,7 +1595,7 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 	}
 	// An independent review gets the original evidence, accepted context and
 	// candidate only, never the writer's previous draft or review findings.
-	input.Previous, input.Feedback = "", nil
+	input.Previous, input.Stanzas, input.Feedback = "", nil, nil
 	outlined := input.outlined || input.Outline != nil
 	if input.Kind == "teaser" {
 		input.Outline = nil

@@ -20,8 +20,8 @@ func fixtureSelectLimerick(w http.ResponseWriter, prompt string) bool {
 	return true
 }
 
-func stanzaPatch(before, after string) string {
-	b, _ := json.Marshal(map[string]any{"edits": []map[string]string{{"before": before, "after": after}}})
+func stanzaPatch(stanza int, lines string) string {
+	b, _ := json.Marshal(map[string]any{"edits": []map[string]any{{"stanza": stanza, "lines": strings.Split(lines, "\n")}}})
 	return string(b)
 }
 
@@ -68,7 +68,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 	const adopt = `{"adopt":true,"verdict":"clean","findings":[]}`
 	const reject = `{"adopt":false,"verdict":"clean","findings":[]}`
 	const winnerDecision = `{"winner":2}`
-	patch := stanzaPatch(stanza, fixedStanza)
+	patch := stanzaPatch(1, fixedStanza)
 	for _, tc := range []struct {
 		name, decision, review, edit, comparison, state string
 		whole, zero, locked                             bool
@@ -93,11 +93,11 @@ func TestGenerateLimerickSelection(t *testing.T) {
 		{name: "invalid comparison", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":false,"adopt":true,"verdict":"clean","findings":[]}`, state: "accepted with warnings", outcome: "invalid comparison"},
 		{name: "compound comparison code", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"suggestion","findings":[` + strings.Replace(style, `"style"`, `"style+fact"`, 1) + `]}`, state: "accepted with warnings", outcome: "invalid comparison"},
 		{name: "unchanged edit", decision: winnerDecision, review: mixed, edit: `{"edits":[]}`, state: "accepted with warnings"},
-		{name: "invalid edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(stanza, fixedStanza+"\n\n"+other), state: "accepted with warnings", outcome: "limerick edits must replace one whole five-line stanza"},
+		{name: "invalid edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(1, fixedStanza+"\n\n"+other), state: "accepted with warnings", outcome: "limerick edits require exactly five nonempty plain lines per stanza"},
 		{name: "invalid JSON then decline", decision: winnerDecision, review: mixed, edit: `{"edits":UNSAVED_EDIT}`, second: reject, state: "accepted with warnings", outcome: "invalid writer edits JSON syntax or encoding"},
 		{name: "comparison transport", decision: winnerDecision, review: mixed, edit: patch, comparison: "HTTP failure", state: "revising", locked: true},
 		{name: "unsafe comparison", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"synthetic\u002dpassword-only","findings":[]}`, state: "revising", locked: true},
-		{name: "unsafe edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(stanza, fixedStanza+"synthetic-password-only"), state: "revising", locked: true},
+		{name: "unsafe edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(1, fixedStanza+"synthetic-password-only"), state: "revising", locked: true},
 		{name: "ineligible slot", decision: `{"winner":1}`},
 		{name: "invalid decision", decision: `{"winner":2,"findings":"UNSAVED_FINDING"}`},
 		{name: "duplicate winner", decision: `{"winner":1,"winner":2}`},
@@ -222,7 +222,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						t.Error("wrong pinned verse writer for correction attempt", fixes)
 					}
 					var in DocumentInput
-					if json.Unmarshal([]byte(body), &in) != nil || in.Previous != winner || in.Feedback == nil || len(in.Feedback.Findings) != 1 || strings.Contains(body, "Optional smoother rhyme") || !strings.Contains(prompt, limerickEditPrompt) || !strings.Contains(prompt, recapNarrationPrompt) || strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, editPrompt) || strings.Contains(prompt, shortVariantPrompt) {
+					if json.Unmarshal([]byte(body), &in) != nil || in.Previous != "" || len(in.Stanzas) != 2 || in.Stanzas[0].Stanza != 1 || in.Stanzas[1].Stanza != 2 || !slices.Equal(in.Stanzas[0].Lines, strings.Split(stanza, "\n")) || !slices.Equal(in.Stanzas[1].Lines, strings.Split(other, "\n")) || strings.Contains(body, `"previous"`) || in.Feedback == nil || len(in.Feedback.Findings) != 1 || strings.Contains(body, "Optional smoother rhyme") || !strings.Contains(prompt, limerickEditPrompt) || !strings.Contains(prompt, recapNarrationPrompt) || strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, editPrompt) || strings.Contains(prompt, shortVariantPrompt) || strings.Contains(prompt, "before") || strings.Contains(prompt, "anchor") {
 						t.Error("correction received advisory feedback or wrong patch contract")
 					}
 					stored, err := a.load(r.ID)
@@ -439,25 +439,36 @@ func TestGenerateLimerickSelection(t *testing.T) {
 func TestWholeStanzaEdits(t *testing.T) {
 	const first = "A\r\nB\r\nC\r\nD\r\nEnd"
 	const second = "Foxtrot\r\nG\r\nH\r\nI\r\nJ"
-	const original = " \r\n" + first + "\r\n \r\n\r\n" + second + "\r\n"
+	const same = "One\nTwo\nThree\nFour\nFive"
+	original := " \r\n" + first + "\r\n \r\n\r\n" + second + "\r\n"
 	const replacement = "K\nL\nM\nN\nO"
-	got, err := applyWriterEdits(original, stanzaPatch(second, replacement), 4096, false, true)
+	got, err := applyWriterEdits(original, stanzaPatch(2, replacement), 4096, false, true)
 	if want := strings.Replace(original, second, strings.ReplaceAll(replacement, "\n", "\r\n"), 1); err != nil || got != want {
 		t.Fatalf("lost untouched bytes: %q, %v", got, err)
 	}
-	for i, pair := range [][2]string{
-		{"A", replacement},
-		{strings.TrimPrefix(second, "F"), replacement},
-		{strings.TrimSuffix(first, "d"), replacement},
-		{first + "\r\n \r\n\r\n" + second, replacement},
-		{first, ""},
-		{first, "K\nL\nM\nN"},
-		{first, replacement + "\nP"},
-		{first, replacement + "\n\n" + second},
-		{first, "# Heading\nL\nM\nN\nO"},
+	identical := same + "\r\n \r\n\r\n" + same + "\r\n"
+	got, err = applyWriterEdits(identical, stanzaPatch(2, replacement), 4096, false, true)
+	if want := same + "\r\n \r\n\r\n" + replacement + "\r\n"; err != nil || got != want {
+		t.Fatalf("identical stanzas were not selected by index: %q, %v", got, err)
+	}
+	got, err = applyWriterEdits(identical, `{"edits":[{"stanza":1,"lines":["K","L","M","N","O"]},{"stanza":2,"lines":["P","Q","R","S","T"]}]}`, 4096, false, true)
+	if want := "K\nL\nM\nN\nO\r\n \r\n\r\nP\nQ\nR\nS\nT\r\n"; err != nil || got != want {
+		t.Fatalf("indexed stanzas were reordered or cascaded: %q, %v", got, err)
+	}
+	for i, response := range []string{
+		stanzaPatch(0, replacement),
+		stanzaPatch(3, replacement),
+		stanzaPatch(-1, replacement),
+		`{"edits":[{"stanza":2,"lines":["K","L","M","N","O"]},{"stanza":2,"lines":["P","Q","R","S","T"]}]}`,
+		`{"edits":[{"stanza":2,"lines":["K","L","M","N"]}]}`,
+		`{"edits":[{"stanza":2,"lines":["K","L","M","N","O","P"]}]}`,
+		`{"edits":[{"stanza":2,"lines":["K","L","M","N",""]}]}`,
+		`{"edits":[{"stanza":2,"lines":["K","L","M","N","O\nP"]}]}`,
+		`{"edits":[{"stanza":2,"lines":["K","L","M","N","# Heading"]}]}`,
+		`{"edits":[{"before":"Placate","after":"Fix"}]}`,
 	} {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
-			if got, err := applyWriterEdits(original, stanzaPatch(pair[0], pair[1]), 4096, false, true); got != "" || err == nil {
+			if got, err := applyWriterEdits(original, response, 4096, false, true); got != "" || err == nil {
 				t.Fatal("accepted partial, expanded or invalid stanza edit")
 			}
 		})

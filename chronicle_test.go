@@ -509,7 +509,11 @@ func TestChronicleMissingHistoryHoldsOnlyOptional(t *testing.T) {
 			case d.Kind == "cumulative":
 				cumulativeCalls++
 			case d.Style == "limerick":
-				modelResponse(w, "One\nTwo\nThree\nFour\nFive")
+				if len(d.Stanzas) > 0 {
+					modelResponse(w, `{"edits":[]}`)
+				} else {
+					modelResponse(w, "One\nTwo\nThree\nFour\nFive")
+				}
 			case d.Kind == "teaser":
 				modelResponse(w, "Title\n\nInvitation")
 			default:

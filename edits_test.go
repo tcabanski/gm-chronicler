@@ -89,12 +89,71 @@ func TestWriterEditDiagnostics(t *testing.T) {
 		{`{"edits":[{"before":"PRIVATE_EDIT","after":"y"}]}`, "writer edit anchor unmatched"},
 		{`{"edits":[{"before":"x","after":"y"}]}`, "writer edit anchor ambiguous"},
 	} {
-		for _, stanza := range []bool{false, true} {
-			got, err := applyWriterEdits("x x", tc.response, 4096, false, stanza)
-			if got != "" || err != rejectedEdit(tc.want) {
-				t.Errorf("stanza=%t: got %q, %v; want rejection %q", stanza, got, err, tc.want)
-			}
+		got, err := applyWriterEdits("x x", tc.response, 4096, false, false)
+		if got != "" || err != rejectedEdit(tc.want) {
+			t.Errorf("got %q, %v; want rejection %q", got, err, tc.want)
 		}
+	}
+}
+
+func TestLimerickIndexedEdits(t *testing.T) {
+	const original = "One\r\nTwo\r\nThree\r\nFour\r\nFive\r\n \r\n\r\n" + "One\r\nTwo\r\nThree\r\nFour\r\nFive\r\n"
+	const replacement = "K\r\nL\r\nM\r\nN\r\nO"
+	got, err := applyWriterEdits(original, `{"edits":[{"stanza":2,"lines":["K","L","M","N","O"]}]}`, 4096, false, true)
+	if want := "One\r\nTwo\r\nThree\r\nFour\r\nFive\r\n \r\n\r\n" + replacement + "\r\n"; err != nil || got != want {
+		t.Fatalf("identical stanzas were selected by index or bytes changed: %q, %v", got, err)
+	}
+	got, err = applyWriterEdits(original, "```JSON\r\n"+`{"edits":[{"stanza":2,"lines":["K","L","M","N","O"]},{"stanza":1,"lines":["P","Q","R","S","T"]}]}`+"\r\n```", 4096, false, true)
+	if want := "P\r\nQ\r\nR\r\nS\r\nT\r\n \r\n\r\n" + replacement + "\r\n"; err != nil || got != want {
+		t.Fatalf("original stanza order or separators changed: %q, %v", got, err)
+	}
+	got, err = applyWriterEdits("One\nTwo\nThree\nFour\nFive\n\nSix\nTwo\nThree\nFour\nFive", `{"edits":[{"stanza":1,"lines":["A","B","C","D","E"]}]}`, 4096, false, true)
+	if want := "A\nB\nC\nD\nE\n\nSix\nTwo\nThree\nFour\nFive"; err != nil || got != want {
+		t.Fatalf("different original stanza bytes were not preserved: %q, %v", got, err)
+	}
+	for _, response := range []string{`{"edits":[]}`, "```\n{\"edits\":[]}\n```"} {
+		if got, err := applyWriterEdits(original, response, 4096, false, true); err != nil || got != original {
+			t.Fatalf("empty edits were not unchanged: %q, %v", got, err)
+		}
+	}
+	for _, tc := range []struct{ response, want string }{
+		{`{"edits":[{"before":"Five","after":"Six"}]}`, "invalid writer edits JSON contract"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D","E"],"extra":1}]}`, "invalid writer edits JSON contract"},
+		{`{"edits":[],"text":"x"}`, "invalid writer edits JSON contract"},
+		{`{"edits":[],"edits":[]}`, "invalid writer edits JSON contract"},
+		{`{"edits":null}`, "invalid writer edits JSON contract"},
+		{`{"edits":[null]}`, "invalid writer edits JSON contract"},
+		{`{"edits":[{"stanza":"1","lines":["A","B","C","D","E"]}]}`, "invalid writer edits JSON contract"},
+		{`{"edits":[{"stanza":1,"lines":null}]}`, "invalid writer edits JSON contract"},
+		{`{"edits":[{"stanza":1}]}`, "limerick edits require exactly five nonempty plain lines per stanza"},
+		{`{"edits":[{"lines":["A","B","C","D","E"]}]}`, "missing limerick stanza number"},
+		{`{"edits":[{"stanza":null,"lines":["A","B","C","D","E"]}]}`, "invalid writer edits JSON contract"},
+		{`{"edits":[{"stanza":0,"lines":["A","B","C","D","E"]}]}`, "limerick stanza number out of range"},
+		{`{"edits":[{"stanza":3,"lines":["A","B","C","D","E"]}]}`, "limerick stanza number out of range"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D","E"]},{"stanza":1,"lines":["P","Q","R","S","T"]}]}`, "duplicate limerick stanza edit"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D"]}]}`, "limerick edits require exactly five nonempty plain lines per stanza"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D","E","F"]}]}`, "limerick edits require exactly five nonempty plain lines per stanza"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D",""]}]}`, "invalid limerick edit line"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D","   "]}]}`, "invalid limerick edit line"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D","E\nF"]}]}`, "invalid limerick edit line"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D","E\rF"]}]}`, "invalid limerick edit line"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D","E\tF"]}]}`, "invalid limerick edit line"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D","# Heading"]}]}`, "invalid limerick edit line"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D","- list"]}]}`, "invalid limerick edit line"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D","\ud800"]}]}`, "invalid writer edits JSON syntax or encoding"},
+		{`{"edits":[{"stanza":1,"lines":["A","B","C","D","E"]}`, "invalid writer edits JSON syntax or encoding"},
+		{"{\"edits\":[]}\xff", "invalid writer edits JSON syntax or encoding"},
+	} {
+		got, err := applyWriterEdits(original, tc.response, 4096, false, true)
+		if got != "" || err != rejectedEdit(tc.want) {
+			t.Errorf("response %s: got %q, %v; want %q", tc.response, got, err, tc.want)
+		}
+	}
+	if got, err := applyWriterEdits("Original", `{"edits":[{"stanza":1,"lines":["A","B","C","D","E"]}]}`, 4096, false, true); got != "" || err != rejectedEdit("invalid limerick original format") {
+		t.Fatalf("malformed original: %q, %v", got, err)
+	}
+	if got, err := applyWriterEdits(original, `{"edits":[{"stanza":1,"lines":["A","B","C","D","X"]}]}`, 5, false, true); err != rejectedEdit("writer edits exceed document size limit") || got != "" {
+		t.Fatalf("oversized result: %q, %v", got, err)
 	}
 }
 

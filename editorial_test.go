@@ -48,6 +48,12 @@ func TestDurableEditorialWorkflow(t *testing.T) {
 					t.Error("wrong prior context", kind, d.Prior)
 				}
 			}
+			if d.Style == "limerick" && len(d.Stanzas) > 0 {
+				lines := append([]string(nil), d.Stanzas[0].Lines...)
+				lines[0] = "Left"
+				modelResponse(w, stanzaPatch(1, strings.Join(lines, "\n")))
+				return
+			}
 			if d.Previous != "" && kind != "teaser" {
 				modelResponse(w, `{"edits":[{"before":"prepared to leave","after":"left"}]}`)
 				return

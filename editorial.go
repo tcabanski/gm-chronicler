@@ -440,6 +440,12 @@ func (a *App) writeAndReview(r *Run, d *Document, m *Models, cues []SourceCue, e
 		u.RewriteAttempt = intPointer(d.Used)
 		a.usage(*r, u)
 		rejected, localRejection := e.(rejectedEdit)
+		if localRejection && u.rejected != nil {
+			detail := rejected.Error()
+			normalized, explicit := editDiagnosticInput(u.rejected.text, detail)
+			name := fmt.Sprintf("writer-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+			a.retainRejection(*r, m, "writer", "writer", name, u.rejected.text, u, detail, normalized, explicit)
+		}
 		if e != nil && !localRejection {
 			return editorialFailure("Writer", u, e)
 		}
@@ -684,6 +690,10 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 		}
 	}
 	if err != nil {
+		detail := err.Error()
+		normalized, explicit := editDiagnosticInput(response, detail)
+		name := fmt.Sprintf("compression-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+		a.retainRejection(*r, m, "compressor", u.Operation, name, response, u, detail, normalized, explicit)
 		return finish(original, "edits rejected; prior verdict retained")
 	}
 	if !a.analysisSafe(m, text) {
@@ -745,6 +755,8 @@ func (a *App) compressFull(r *Run, d *Document, m *Models, cues []SourceCue, ev 
 	}
 	v, reason := compressionVerdict(response)
 	if reason != "" {
+		name := fmt.Sprintf("comparison-rejected-%s-%d-%s.txt", hash([]byte(r.ID)), r.Version, randomID())
+		a.retainRejection(*r, m, "compression comparison", u.Operation, name, response, u, reason, "", "")
 		return finish(original, "original retained: "+reason)
 	}
 	warnings := original.State == "accepted with warnings" && (prior.Verdict == "minor" || prior.Verdict == "major")
@@ -824,7 +836,7 @@ func (a *App) reviewCandidate(r *Run, d *Document, m *Models, cues []SourceCue, 
 		}
 		if !rejected.discard {
 			name := fmt.Sprintf("review-rejected-%s-%s-%d-%d-%s.txt", hash([]byte(r.ID)), hash([]byte(d.Kind)), d.Revision, r.Version, randomID())
-			a.retainRejected(*r, m, "review", name, rejected.content)
+			a.retainRejection(*r, m, "review", "review", name, rejected.content, u, reviewCorrection(rejected.detail), "", "")
 		}
 		a.event(r.ID, "review failure", fmt.Sprintf("%s revision %d attempt %d: %s", d.Kind, d.Revision, attempt, reviewCorrection(rejected.detail)))
 		if attempt == 3 {

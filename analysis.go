@@ -722,6 +722,8 @@ func (a *App) analysisCall(r *Run, m *Models, data RunData, role, version string
 			return errors.New("unsafe model output")
 		}
 		diagnostic = err.Error()
+		name := fmt.Sprintf("analysis-rejected-%s-%s-%d-%s.txt", role, hash([]byte(r.ID)), r.Version, randomID())
+		a.retainRejection(*r, m, role, u.Operation, name, text, u, diagnostic, "", "")
 		a.event(r.ID, "evidence failure", role+": response rejected by local validation: "+diagnostic)
 		version += "-corrected"
 		prompt += "\nPrevious completed response failed local validation: " + err.Error() + ". Return corrected JSON, following all rules."

@@ -54,7 +54,11 @@ func localTestApp(t *testing.T) *App {
 			var d DocumentInput
 			_ = json.Unmarshal([]byte(in.Messages[1].Content), &d)
 			if d.Style == "limerick" {
-				modelResponse(w, "A\nB\nC\nD\nE")
+				if len(d.Stanzas) > 0 {
+					modelResponse(w, `{"edits":[]}`)
+				} else {
+					modelResponse(w, "A\nB\nC\nD\nE")
+				}
 			} else if d.Kind == "teaser" {
 				modelResponse(w, "A greeting\n\nA synthetic tale.")
 			} else if d.Previous != "" {

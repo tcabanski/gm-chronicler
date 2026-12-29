@@ -151,7 +151,10 @@ func TestFormatPromptRequests(t *testing.T) {
 						t.Error("incorrect writer contract")
 					}
 					if tc.style == "limerick" && targeted {
-						modelResponse(w, stanzaPatch(stanza, strings.Replace(stanza, "Waited", "Stayed", 1)))
+						if payload.Previous != "" || len(payload.Stanzas) != 2 || payload.Stanzas[0].Stanza != 1 || payload.Stanzas[1].Stanza != 2 || strings.Contains(data, `"previous"`) {
+							t.Error("limerick writer did not receive indexed stanzas only")
+						}
+						modelResponse(w, stanzaPatch(1, strings.Replace(stanza, "Waited", "Stayed", 1)))
 					} else if targeted {
 						modelResponse(w, `{"edits":[{"before":"waited","after":"stayed"}]}`)
 					} else {
@@ -529,6 +532,9 @@ func TestTargetedCorrectionsMayExceedGuidelines(t *testing.T) {
 	} {
 		t.Run(tc.kind+"/"+tc.style, func(t *testing.T) {
 			patch, _ := json.Marshal(map[string]any{"edits": []map[string]string{{"before": tc.before, "after": tc.after}}})
+			if tc.style == "limerick" {
+				patch = []byte(stanzaPatch(7, longStanza))
+			}
 			calls := 0
 			m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				calls++
@@ -546,6 +552,12 @@ func TestTargetedCorrectionsMayExceedGuidelines(t *testing.T) {
 						t.Error("full correction used the wrong prose count or budget")
 					}
 				}
+				if tc.style == "limerick" {
+					var input DocumentInput
+					if json.Unmarshal([]byte(request.Messages[1].Content), &input) != nil || input.Previous != "" || len(input.Stanzas) != 7 || input.Stanzas[6].Stanza != 7 {
+						t.Error("limerick correction did not receive numbered previous stanzas")
+					}
+				}
 				modelResponse(w, string(patch))
 			})
 			m.MaxResponseBytes = 32768
@@ -554,7 +566,8 @@ func TestTargetedCorrectionsMayExceedGuidelines(t *testing.T) {
 				in.ChronicleMode = "continuation"
 			}
 			got, receipt, err := m.Write(context.Background(), in)
-			if err != nil || got != strings.Replace(tc.original, tc.before, tc.after, 1) || calls != 1 || receipt.TotalTokens == nil || *receipt.TotalTokens != 80 {
+			want := strings.Replace(tc.original, tc.before, tc.after, 1)
+			if err != nil || got != want || calls != 1 || receipt.TotalTokens == nil || *receipt.TotalTokens != 80 {
 				t.Fatalf("longer correction lost: calls=%d err=%v usage=%+v", calls, err, receipt)
 			}
 			if tc.style == "limerick" {
