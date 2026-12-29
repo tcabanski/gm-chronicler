@@ -11,6 +11,7 @@
 # Optional OpenAI Chat Completions SSE streaming; each entry must exactly match
 # a requested route model ID. Unlisted models still send explicit stream: false.
 # streaming_models = ["kimi"]
+# Total request deadline in seconds for JSON and streamed responses (1-1800).
 timeout_seconds = 240
 max_response_bytes = 2097152
 # max_rewrites = 2

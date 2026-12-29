@@ -311,7 +311,7 @@ func (m *Models) Validate() error {
 	if n := m.chronicleContextWords(); n < 100 || n > 10000 {
 		return errors.New("chronicle_context_words must be between 100 and 10000")
 	}
-	if m.TimeoutSeconds < 1 || m.TimeoutSeconds > 600 || m.MaxResponseBytes < 1024 || m.MaxResponseBytes > 16*1024*1024 || (m.MaxRewrites != nil && (*m.MaxRewrites < 0 || *m.MaxRewrites > 5)) {
+	if m.TimeoutSeconds < 1 || m.TimeoutSeconds > 1800 || m.MaxResponseBytes < 1024 || m.MaxResponseBytes > 16*1024*1024 || (m.MaxRewrites != nil && (*m.MaxRewrites < 0 || *m.MaxRewrites > 5)) {
 		return errors.New("invalid timeout, response size, or rewrite bound")
 	}
 	allowed := make(map[string]bool)

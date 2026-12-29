@@ -186,6 +186,31 @@ func TestNineRouterBypassConfig(t *testing.T) {
 	}
 }
 
+func TestModelTimeoutBounds(t *testing.T) {
+	endpoint := "https://example.invalid/v1/chat/completions"
+	c := Config{ModelEndpoints: []string{endpoint}, ModelCredentials: map[string]string{"/run/secrets/model_api_key": endpoint}}
+	for _, tc := range []struct {
+		seconds int
+		accept  bool
+	}{{600, true}, {1800, true}, {0, false}, {1801, false}} {
+		content := fmt.Sprintf(`timeout_seconds = %d
+max_response_bytes = 2097152
+
+[models.writing]
+connection = %q
+model = "synthetic-writer"
+
+[models.analysis_review]
+connection = %q
+model = "synthetic-reviewer"
+`, tc.seconds, endpoint, endpoint)
+		err := validateModelText([]byte(content), c)
+		if (err == nil) != tc.accept {
+			t.Errorf("timeout_seconds %d: err=%v, accepted=%v", tc.seconds, err, err == nil)
+		}
+	}
+}
+
 func TestModelTransportBoundaries(t *testing.T) {
 	redirected := false
 	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { redirected = true }))
