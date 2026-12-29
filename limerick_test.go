@@ -12,6 +12,8 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
+const protectedRegression = `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"Keep the blue lantern with the party.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"privacy","difference":"PROTECTED_REGRESSION_DETAIL","citations":[]}]}`
+
 func fixtureSelectLimerick(w http.ResponseWriter, prompt string) bool {
 	if !strings.HasPrefix(prompt, limerickSelectionVersion+"\n") {
 		return false
@@ -65,23 +67,38 @@ func TestGenerateLimerickSelection(t *testing.T) {
 	const style = `{"severity":"suggestion","code":"style","description":"Optional smoother rhyme.","verified":true,"citations":[]}`
 	const mixed = `{"verdict":"major","findings":[` + factual + `,` + style + `]}`
 	const clean = `{"verdict":"clean","findings":[]}`
-	const adopt = `{"adopt":true,"verdict":"clean","findings":[]}`
-	const reject = `{"adopt":false,"verdict":"clean","findings":[]}`
-	const declineBrief = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Keep the blue lantern with the party.","verified":true,"citations":[]},{"severity":"minor","code":"omission","description":"Still-needed correction: name who carried the lantern.","verified":true,"citations":[]}]}`
-	const declineUnverified = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"fact","description":"UNVERIFIED_RETRY_DETAIL","verified":false,"citations":[]}]}`
-	const declineProtected = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROTECTED_FACT_RETRY_DETAIL","verified":true,"citations":[]},{"severity":"major","code":"privacy","description":"PROTECTED_RETRY_DETAIL","verified":true,"citations":[]}]}`
-	const declineCited = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"omission","description":"CITED_RETRY_DETAIL","verified":true,"citations":[{"cue":1}]}]}`
-	const declineMultiline = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"fact","description":"MULTILINE_RETRY_DETAIL\nSECOND_LINE","verified":true,"citations":[]}]}`
-	const declineLong = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"fact","description":"` + "LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL" + `","verified":true,"citations":[]}]}`
+	const adopt = `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"The invented theft is removed.","stanza":1,"citations":[]}],"regressions":[]}`
+	const adoptTwo = `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"The invented theft is removed.","stanza":1,"citations":[]},{"issue_id":2,"status":"fixed","rationale":"The carrier is named.","stanza":1,"citations":[]}],"regressions":[]}`
+	const still = `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"The invented theft remains in the first stanza.","stanza":1,"citations":[]}],"regressions":[]}`
+	const reject = still
+	const allMistaken = `{"assessments":[{"issue_id":1,"status":"mistaken","rationale":"The original finding was mistaken.","stanza":1,"citations":[]}],"regressions":[]}`
+	const uncertain = `{"assessments":[{"issue_id":1,"status":"cannot_verify","rationale":"UNVERIFIED_RETRY_DETAIL","stanza":1,"citations":[]}],"regressions":[]}`
+	const declineBrief = `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"Keep the blue lantern with the party.","stanza":1,"citations":[]}],"regressions":[]}`
+	const declineCited = `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"Keep the blue lantern with the party.","stanza":1,"citations":[{"cue":1}]}],"regressions":[]}`
+	const declineMultiline = `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"MULTILINE_RETRY_DETAIL\nSECOND_LINE","stanza":1,"citations":[]}],"regressions":[]}`
+	const declineLong = `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"` + "LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL" + `","stanza":1,"citations":[]}],"regressions":[]}`
+	const craftRegression = `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"The invented theft is removed.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"style","difference":"CRAFT_REGRESSION_DETAIL","citations":[]}]}`
+	const factualRegression = `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"The invented theft is removed.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"fact","difference":"Keep the blue lantern with the party.","citations":[{"cue":1}]}]}`
+	const legacyNegative = `{"adopt":false,"verdict":"clean","findings":[]}`
+	const legacyAdopt = `{"adopt":true,"verdict":"clean","findings":[]}`
+	const factual2 = `{"severity":"major","code":"fact","description":"Name who carried the lantern.","verified":true,"citations":[]}`
+	const mixedTwo = `{"verdict":"major","findings":[` + factual + `,` + factual2 + `,` + style + `]}`
+	const partialUncertainty = `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"The invented theft is removed.","stanza":1,"citations":[]},{"issue_id":2,"status":"cannot_verify","rationale":"UNVERIFIED_RETRY_DETAIL","stanza":1,"citations":[]}],"regressions":[]}`
+	const declinePartial = `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"Keep the blue lantern with the party.","stanza":1,"citations":[]},{"issue_id":2,"status":"cannot_verify","rationale":"UNVERIFIED_RETRY_DETAIL","stanza":1,"citations":[]}],"regressions":[]}`
+	const missingArrays = `{"assessments":[]}`
+	const duplicateIssue = `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"First.","stanza":1,"citations":[]},{"issue_id":1,"status":"fixed","rationale":"Again.","stanza":1,"citations":[]}],"regressions":[]}`
+	const disallowedRef = `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"DISALLOWED_REF_DETAIL","stanza":1,"citations":[{"cue":99}]}],"regressions":[]}`
+	const quoteRef = `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"DISALLOWED_REF_DETAIL","stanza":1,"citations":[{"cue":1,"quote":"raw"}]}],"regressions":[]}`
+	const compoundRegression = `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"The invented theft is removed.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"style+fact","difference":"DISALLOWED_REF_DETAIL","citations":[]}]}`
 	const winnerDecision = `{"winner":2}`
 	patch := stanzaPatch(1, fixedStanza)
 	for _, tc := range []struct {
 		name, decision, review, edit, comparison, state string
 		whole, zero, locked, decline                    bool
 		second, policy, outcome                         string
-		brief                                           []string
+		brief, activity                                 []string
 	}{
-		{name: "legacy adoption", decision: winnerDecision, review: mixed, edit: patch, comparison: adopt, state: "accepted"},
+		{name: "successful solution", decision: winnerDecision, review: mixed, edit: patch, comparison: adopt, state: "accepted"},
 		{name: "whole adoption", decision: winnerDecision, review: mixed, edit: patch, comparison: adopt, state: "accepted", whole: true},
 		{name: "whole dialogue", decision: winnerDecision, review: clean, state: "accepted", whole: true},
 		{name: "minor style", decision: winnerDecision, review: awkward, state: "accepted with warnings"},
@@ -91,25 +108,34 @@ func TestGenerateLimerickSelection(t *testing.T) {
 		{name: "evidence-linked minor", decision: winnerDecision, review: strings.Replace(awkward, `"citations":[]`, `"citations":[{"cue":1}]`, 1), edit: patch, comparison: reject, state: "accepted with warnings"},
 		{name: "zero cap", decision: winnerDecision, review: mixed, state: "accepted with warnings", zero: true},
 		{name: "protected hold", decision: winnerDecision, review: strings.Replace(mixed, `"fact"`, `"spoiler"`, 1), state: "held", whole: true},
-		{name: "worse", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, state: "accepted with warnings", outcome: "comparison declined"},
-		{name: "decline then adopt", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, second: adopt, state: "accepted", outcome: "comparison declined", whole: true},
-		{name: "decline carries brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineBrief, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true, brief: []string{"Keep the blue lantern with the party.", "Still-needed correction: name who carried the lantern."}},
-		{name: "decline unverified no brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineUnverified, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true},
-		{name: "decline protected no brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineProtected, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true},
-		{name: "decline cited no brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineCited, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true},
-		{name: "decline multiline no brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineMultiline, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true},
-		{name: "decline long no brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineLong, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true},
-		{name: "decline twice", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, second: reject, state: "accepted with warnings", outcome: "comparison declined"},
-		{name: "strict decline", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, state: "held", policy: "hold", outcome: "comparison declined"},
-		{name: "unresolved", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"major","findings":[` + factual + `]}`, state: "accepted with warnings"},
+		{name: "still present", decision: winnerDecision, review: mixed, edit: patch, comparison: still, state: "accepted with warnings", outcome: "comparison declined", decline: true, activity: []string{"The invented theft remains in the first stanza."}},
+		{name: "fixed plus craft regression", decision: winnerDecision, review: mixed, edit: patch, comparison: craftRegression, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true, activity: []string{"CRAFT_REGRESSION_DETAIL"}},
+		{name: "fixed plus factual regression", decision: winnerDecision, review: mixed, edit: patch, comparison: factualRegression, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true, activity: []string{"Keep the blue lantern with the party."}},
+		{name: "all mistaken", decision: winnerDecision, review: mixed, edit: patch, comparison: allMistaken, state: "accepted with warnings", outcome: "comparison declined", decline: true, activity: []string{"The original finding was mistaken."}},
+		{name: "uncertain alone inconclusive", decision: winnerDecision, review: mixed, edit: patch, comparison: uncertain, state: "accepted with warnings", outcome: "comparison inconclusive", activity: []string{"UNVERIFIED_RETRY_DETAIL"}},
+		{name: "partial uncertainty inconclusive", decision: winnerDecision, review: mixedTwo, edit: patch, comparison: partialUncertainty, state: "accepted with warnings", outcome: "comparison inconclusive", activity: []string{"UNVERIFIED_RETRY_DETAIL"}},
+		{name: "decline with partial uncertainty", decision: winnerDecision, review: mixedTwo, edit: patch, comparison: declinePartial, second: adoptTwo, state: "accepted", outcome: "comparison declined", whole: true, decline: true, brief: []string{"Keep the blue lantern with the party."}, activity: []string{"Keep the blue lantern with the party.", "UNVERIFIED_RETRY_DETAIL"}},
+		{name: "old empty negative inconclusive", decision: winnerDecision, review: mixed, edit: patch, comparison: legacyNegative, state: "accepted with warnings", outcome: "comparison inconclusive", activity: []string{"no usable assessment"}},
+		{name: "old adopt true rejected", decision: winnerDecision, review: mixed, edit: patch, comparison: legacyAdopt, state: "accepted with warnings", outcome: "invalid comparison"},
+		{name: "decline then adopt", decision: winnerDecision, review: mixed, edit: patch, comparison: declineCited, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true, activity: []string{"Keep the blue lantern with the party."}},
+		{name: "decline carries brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineBrief, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true, brief: []string{"Keep the blue lantern with the party."}, activity: []string{"Keep the blue lantern with the party."}},
+		{name: "decline protected no brief", decision: winnerDecision, review: mixed, edit: patch, comparison: protectedRegression, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true},
+		{name: "decline multiline invalid", decision: winnerDecision, review: mixed, edit: patch, comparison: declineMultiline, second: adopt, state: "accepted", outcome: "invalid comparison", whole: true},
+		{name: "decline long invalid", decision: winnerDecision, review: mixed, edit: patch, comparison: declineLong, second: adopt, state: "accepted", outcome: "invalid comparison", whole: true},
+		{name: "decline twice", decision: winnerDecision, review: mixed, edit: patch, comparison: still, second: still, state: "accepted with warnings", outcome: "comparison declined", decline: true, brief: []string{"The invented theft remains in the first stanza."}, activity: []string{"The invented theft remains in the first stanza."}},
+		{name: "strict decline", decision: winnerDecision, review: mixed, edit: patch, comparison: still, state: "held", policy: "hold", outcome: "comparison declined", activity: []string{"The invented theft remains in the first stanza."}},
 		{name: "no affirmative", decision: winnerDecision, review: mixed, edit: patch, comparison: clean, state: "accepted with warnings", outcome: "invalid comparison"},
 		{name: "invalid comparison", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":false,"adopt":true,"verdict":"clean","findings":[]}`, state: "accepted with warnings", outcome: "invalid comparison"},
-		{name: "compound comparison code", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"suggestion","findings":[` + strings.Replace(style, `"style"`, `"style+fact"`, 1) + `]}`, state: "accepted with warnings", outcome: "invalid comparison"},
+		{name: "missing arrays", decision: winnerDecision, review: mixed, edit: patch, comparison: missingArrays, state: "accepted with warnings", outcome: "invalid comparison"},
+		{name: "duplicate issue", decision: winnerDecision, review: mixed, edit: patch, comparison: duplicateIssue, state: "accepted with warnings", outcome: "invalid comparison"},
+		{name: "disallowed ref", decision: winnerDecision, review: mixed, edit: patch, comparison: disallowedRef, state: "accepted with warnings", outcome: "invalid comparison"},
+		{name: "raw quote ref", decision: winnerDecision, review: mixed, edit: patch, comparison: quoteRef, state: "accepted with warnings", outcome: "invalid comparison"},
+		{name: "compound comparison code", decision: winnerDecision, review: mixed, edit: patch, comparison: compoundRegression, state: "accepted with warnings", outcome: "invalid comparison"},
 		{name: "unchanged edit", decision: winnerDecision, review: mixed, edit: `{"edits":[]}`, state: "accepted with warnings"},
 		{name: "invalid edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(1, fixedStanza+"\n\n"+other), state: "accepted with warnings", outcome: "limerick edits require exactly five nonempty plain lines per stanza"},
-		{name: "invalid JSON then decline", decision: winnerDecision, review: mixed, edit: `{"edits":UNSAVED_EDIT}`, second: reject, state: "accepted with warnings", outcome: "invalid writer edits JSON syntax or encoding"},
+		{name: "invalid JSON then decline", decision: winnerDecision, review: mixed, edit: `{"edits":UNSAVED_EDIT}`, second: still, state: "accepted with warnings", outcome: "invalid writer edits JSON syntax or encoding"},
 		{name: "comparison transport", decision: winnerDecision, review: mixed, edit: patch, comparison: "HTTP failure", state: "revising", locked: true},
-		{name: "unsafe comparison", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"synthetic\u002dpassword-only","findings":[]}`, state: "revising", locked: true},
+		{name: "unsafe comparison", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"synthetic\u002dpassword-only","stanza":1,"citations":[]}],"regressions":[]}`, state: "revising", locked: true},
 		{name: "unsafe edit", decision: winnerDecision, review: mixed, edit: stanzaPatch(1, fixedStanza+"synthetic-password-only"), state: "revising", locked: true},
 		{name: "ineligible slot", decision: `{"winner":1}`},
 		{name: "invalid decision", decision: `{"winner":2,"findings":"UNSAVED_FINDING"}`},
@@ -130,8 +156,16 @@ func TestGenerateLimerickSelection(t *testing.T) {
 			if tc.zero {
 				cap = 0
 			}
-			adopted := tc.comparison == adopt || tc.second == adopt
-			forbiddenRetry := []string{"UNVERIFIED_RETRY_DETAIL", "PROTECTED_FACT_RETRY_DETAIL", "PROTECTED_RETRY_DETAIL", "CITED_RETRY_DETAIL", "MULTILINE_RETRY_DETAIL", "LONG_RETRY_DETAIL"}
+			adopted := tc.comparison == adopt || tc.second == adopt || tc.second == adoptTwo
+			wantIssues := 1
+			if tc.review == mixedTwo {
+				wantIssues = 2
+			}
+			wantDescription := "Remove the invented theft."
+			if strings.Contains(tc.review, "Fix the awkward rhyme") {
+				wantDescription = "Fix the awkward rhyme in the first stanza."
+			}
+			forbiddenRetry := []string{"UNVERIFIED_RETRY_DETAIL", "PROTECTED_REGRESSION_DETAIL", "CRAFT_REGRESSION_DETAIL", "DISALLOWED_REF_DETAIL", "MULTILINE_RETRY_DETAIL", "SECOND_LINE", "LONG_RETRY_DETAIL"}
 			var a *App
 			var r Run
 			a, r = evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
@@ -194,10 +228,17 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						Input    DocumentInput
 						Original string `json:"original_reviewed"`
 						Proposed string `json:"proposed_correction"`
-						Issues   []ReviewFinding
+						Issues   []struct {
+							IssueID     int         `json:"issue_id"`
+							Severity    string      `json:"severity"`
+							Code        FindingCode `json:"code"`
+							Description string      `json:"description"`
+							Verified    bool        `json:"verified"`
+							Citations   []Citation  `json:"citations"`
+						}
 					}
-					if call.Model != "verse-reviewer" || call.Format["type"] != "json_object" || !strings.Contains(prompt, recapNarrationPrompt) || !strings.Contains(prompt, "Reject NEW meaningful attribution damage or introduced narrator address") || strings.Contains(prompt, recapReviewPrompt) || json.Unmarshal([]byte(body), &in) != nil || in.Original != winner || in.Proposed != fixed || in.Input.Backbone != full || in.Input.Previous != "" || in.Input.Feedback != nil || len(in.Input.RetryFeedback) != 0 || len(in.Input.Evidence) == 0 || len(in.Input.Dialogue)+len(in.Input.SourceCues) != 2 || len(in.Issues) != 1 || !strings.Contains(body, "We’re taking the blue lantern.") || !strings.Contains(prompt, "degradation of humor, rhyme, rhythm or voice") {
-						t.Error("comparison lacked intact poems, full review context, pinned route or explicit craft check")
+					if call.Model != "verse-reviewer" || call.Format["type"] != "json_object" || !strings.Contains(prompt, recapNarrationPrompt) || !strings.Contains(prompt, "Reject NEW meaningful attribution damage or introduced narrator address") || strings.Contains(prompt, recapReviewPrompt) || json.Unmarshal([]byte(body), &in) != nil || in.Original != winner || in.Proposed != fixed || in.Input.Backbone != full || in.Input.Previous != "" || in.Input.Feedback != nil || len(in.Input.RetryFeedback) != 0 || len(in.Input.Evidence) == 0 || len(in.Input.Dialogue)+len(in.Input.SourceCues) != 2 || len(in.Issues) != wantIssues || in.Issues[0].IssueID != 1 || in.Issues[0].Description != wantDescription || !strings.Contains(body, "We’re taking the blue lantern.") || !strings.Contains(prompt, "degradation of humor, rhyme, rhythm or voice") || !strings.Contains(prompt, limerickComparisonPrompt) {
+						t.Error("comparison lacked intact poems, full review context, pinned route, typed issue IDs or explicit craft check")
 					}
 					for _, note := range tc.brief {
 						if strings.Contains(body, note) {
@@ -256,7 +297,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						t.Error("wrong pinned verse writer for correction attempt", fixes)
 					}
 					var in DocumentInput
-					if json.Unmarshal([]byte(body), &in) != nil || in.Previous != "" || len(in.Stanzas) != 2 || in.Stanzas[0].Stanza != 1 || in.Stanzas[1].Stanza != 2 || !slices.Equal(in.Stanzas[0].Lines, strings.Split(stanza, "\n")) || !slices.Equal(in.Stanzas[1].Lines, strings.Split(other, "\n")) || strings.Contains(body, `"previous"`) || in.Feedback == nil || len(in.Feedback.Findings) != 1 || strings.Contains(body, "Optional smoother rhyme") || !strings.Contains(prompt, limerickEditPrompt) || !strings.Contains(prompt, recapNarrationPrompt) || strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, editPrompt) || strings.Contains(prompt, shortVariantPrompt) || strings.Contains(prompt, "before") || strings.Contains(prompt, "anchor") {
+					if json.Unmarshal([]byte(body), &in) != nil || in.Previous != "" || len(in.Stanzas) != 2 || in.Stanzas[0].Stanza != 1 || in.Stanzas[1].Stanza != 2 || !slices.Equal(in.Stanzas[0].Lines, strings.Split(stanza, "\n")) || !slices.Equal(in.Stanzas[1].Lines, strings.Split(other, "\n")) || strings.Contains(body, `"previous"`) || in.Feedback == nil || len(in.Feedback.Findings) != wantIssues || strings.Contains(body, "Optional smoother rhyme") || !strings.Contains(prompt, limerickEditPrompt) || !strings.Contains(prompt, recapNarrationPrompt) || strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, editPrompt) || strings.Contains(prompt, shortVariantPrompt) || strings.Contains(prompt, "before") || strings.Contains(prompt, "anchor") {
 						t.Error("correction received advisory feedback or wrong patch contract")
 					}
 					wantBrief := tc.brief
@@ -421,10 +462,11 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						last = e.Review
 					}
 					found = found || e.Stage == "limerick correction" && strings.Contains(e.Detail, tc.outcome)
-					declined = declined || e.Stage == "limerick correction" && strings.HasPrefix(e.Detail, "comparison declined;")
+					declined = declined || e.Stage == "limerick correction" && strings.HasPrefix(e.Detail, "comparison declined:")
 				}
 				var v Review
-				if err != nil || !found || declined != (tc.comparison == reject || tc.second == reject || tc.decline) || json.Unmarshal(d.Review, &v) != nil || last == nil || last.State != d.State || last.Revision != d.Revision || last.Highest != v.Verdict {
+				wantDeclined := tc.outcome == "comparison declined" || tc.comparison == reject || tc.second == reject || tc.decline
+				if err != nil || !found || declined != wantDeclined || json.Unmarshal(d.Review, &v) != nil || last == nil || last.State != d.State || last.Revision != d.Revision || last.Highest != v.Verdict {
 					t.Fatalf("missing correction outcome or terminal verdict: %s, %+v", tc.outcome, last)
 				}
 			}
@@ -445,7 +487,15 @@ func TestGenerateLimerickSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 			selectionSaved, writerUsage, selectorUsage, comparisonUsage, retryForwarded := false, 0, 0, 0, 0
+			var activity strings.Builder
 			for _, e := range events {
+				if e.Stage == "limerick correction" {
+					projected := a.projectEvent(e, nil)
+					activity.WriteString(projected.Outcome + "\n")
+					if strings.Contains(projected.Outcome, "PROTECTED_REGRESSION_DETAIL") {
+						t.Fatal("protected rationale reached Activity")
+					}
+				}
 				if e.Stage == "limerick correction" && e.Detail == limerickRetryForwarded {
 					retryForwarded++
 					if projected := a.projectEvent(e, nil); projected.Category != "stage" || projected.DocumentKind != "limerick" || projected.Outcome != "Retry feedback forwarded to writer" {
@@ -480,8 +530,16 @@ func TestGenerateLimerickSelection(t *testing.T) {
 					}
 				}
 			}
+			for _, want := range tc.activity {
+				if !strings.Contains(activity.String(), want) {
+					t.Fatalf("concrete comparison reason missing from Activity: %q in %q", want, activity.String())
+				}
+			}
+			if adopted && !strings.Contains(activity.String(), "The invented theft is removed.") && !strings.Contains(activity.String(), "The carrier is named.") {
+				t.Fatalf("validated positive fix explanation missing from Activity: %q", activity.String())
+			}
 			logged, _ := json.Marshal(events)
-			for _, bad := range append([]string{"LOSING_DRAFT", "MALFORMED_DRAFT", "UNSAVED_FINDING", "UNSAVED_EDIT", "synthetic-password-only"}, tc.brief...) {
+			for _, bad := range []string{"LOSING_DRAFT", "MALFORMED_DRAFT", "UNSAVED_FINDING", "UNSAVED_EDIT", "synthetic-password-only", "PROTECTED_REGRESSION_DETAIL", "DISALLOWED_REF_DETAIL", "MULTILINE_RETRY_DETAIL", "SECOND_LINE", "LONG_RETRY_DETAIL"} {
 				if strings.Contains(string(encoded), bad) || strings.Contains(string(logged), bad) {
 					t.Fatal("rejected material persisted")
 				}
@@ -494,6 +552,140 @@ func TestGenerateLimerickSelection(t *testing.T) {
 				t.Fatal("missing selection, per-request usage or retry audit records")
 			}
 		})
+	}
+}
+
+func limerickComparisonTestMaps() (map[int][]string, map[int]bool, map[int]bool) {
+	known := map[int][]string{1: {"We leave."}, 2: {"Other."}}
+	return known, map[int]bool{4: true}, map[int]bool{1: true, 2: true, 4: true}
+}
+
+func TestLimerickComparisonTypedOutcomes(t *testing.T) {
+	known, recap, full := limerickComparisonTestMaps()
+	one := []ReviewFinding{{Severity: "major", Code: "fact", Description: "Remove invented theft.", Verified: true, Citations: []Citation{}}}
+	two := append(slices.Clone(one), ReviewFinding{Severity: "major", Code: "omission", Description: "Name carrier.", Verified: true, Citations: []Citation{}})
+	for _, tc := range []struct {
+		name     string
+		text     string
+		issues   []ReviewFinding
+		want     limerickComparisonDecision
+		detail   string
+		feedback int
+	}{
+		{"solution", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[]}`, one, limerickComparisonAdopt, "issue 1 fixed: Removed.", 0},
+		{"fixed plus craft regression", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"style","difference":"Meter got worse.","citations":[]}]}`, one, limerickComparisonDecline, "regression in stanza 1 (style): Meter got worse.", 0},
+		{"fixed plus factual regression", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"fact","difference":"Keep the lantern.","citations":[{"cue":1}]}]}`, one, limerickComparisonDecline, "regression in stanza 1 (fact): Keep the lantern.", 0},
+		{"fixed plus uncited factual regression", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"fact","difference":"Keep the lantern.","citations":[]}]}`, one, limerickComparisonDecline, "regression in stanza 1 (fact): Keep the lantern.", 1},
+		{"still present", `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"Theft stays.","stanza":1,"citations":[]}],"regressions":[]}`, one, limerickComparisonDecline, "issue 1 still present in stanza 1: Theft stays.", 1},
+		{"still present cited assessment", `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"Theft stays.","stanza":1,"citations":[{"cue":1}]}],"regressions":[]}`, one, limerickComparisonDecline, "issue 1 still present in stanza 1: Theft stays.", 0},
+		{"still present cited issue", `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"Theft stays.","stanza":1,"citations":[]}],"regressions":[]}`, []ReviewFinding{{Severity: "major", Code: "fact", Description: "Remove invented theft.", Verified: true, Citations: []Citation{{Cue: 1}}}}, limerickComparisonDecline, "issue 1 still present in stanza 1: Theft stays.", 0},
+		{"fixed plus mistaken adopts", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]},{"issue_id":2,"status":"mistaken","rationale":"Not an issue.","stanza":1,"citations":[]}],"regressions":[]}`, two, limerickComparisonAdopt, "issue 1 fixed: Removed.", 0},
+		{"all mistaken", `{"assessments":[{"issue_id":1,"status":"mistaken","rationale":"Not an issue.","stanza":1,"citations":[]}],"regressions":[]}`, one, limerickComparisonDecline, "all original issues mistaken (no actual fix): Not an issue.", 0},
+		{"partial uncertainty", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]},{"issue_id":2,"status":"cannot_verify","rationale":"Cannot tell.","stanza":1,"citations":[]}],"regressions":[]}`, two, limerickComparisonInconclusive, "issue 2 uncertain: Cannot tell.", 0},
+		{"blocking with uncertainty", `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"Keep the lantern.","stanza":1,"citations":[]},{"issue_id":2,"status":"cannot_verify","rationale":"Cannot tell.","stanza":1,"citations":[]}],"regressions":[]}`, two, limerickComparisonDecline, "issue 1 still present in stanza 1: Keep the lantern.; issue 2 uncertain: Cannot tell.", 1},
+		{"old negative empty", `{"adopt":false,"verdict":"clean","findings":[]}`, one, limerickComparisonInconclusive, "no usable assessment", 0},
+		{"old adopt true", `{"adopt":true,"verdict":"clean","findings":[]}`, one, limerickComparisonInvalid, "", 0},
+		{"missing regressions", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}]}`, one, limerickComparisonInvalid, "", 0},
+		{"missing assessments", `{"regressions":[]}`, one, limerickComparisonInvalid, "", 0},
+		{"missing citation array", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1}],"regressions":[]}`, one, limerickComparisonInvalid, "", 0},
+		{"duplicate issue id", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]},{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[]}`, two, limerickComparisonInvalid, "", 0},
+		{"missing issue id", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]},{"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[]}`, two, limerickComparisonInvalid, "", 0},
+		{"duplicate issue id", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]},{"issue_id":1,"status":"mistaken","rationale":"Not an issue.","stanza":1,"citations":[]}],"regressions":[]}`, two, limerickComparisonInvalid, "", 0},
+		{"unknown issue id", `{"assessments":[{"issue_id":2,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[]}`, one, limerickComparisonInvalid, "", 0},
+		{"disallowed citation", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[{"cue":99}]}],"regressions":[]}`, one, limerickComparisonInvalid, "", 0},
+		{"recap citation", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[{"cue":4}]}],"regressions":[]}`, one, limerickComparisonInvalid, "", 0},
+		{"duplicate citation", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[{"cue":1},{"cue":1}]}],"regressions":[]}`, one, limerickComparisonInvalid, "", 0},
+		{"raw quote citation", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[{"cue":1,"quote":"raw"}]}],"regressions":[]}`, one, limerickComparisonInvalid, "", 0},
+		{"craft cited", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[{"cue":1}]}],"regressions":[]}`, []ReviewFinding{{Severity: "major", Code: "style", Description: "Craft.", Verified: true, Citations: []Citation{}}}, limerickComparisonInvalid, "", 0},
+		{"bad stanza", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":2,"citations":[]}],"regressions":[]}`, one, limerickComparisonInvalid, "", 0},
+		{"regression missing stanza", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[{"code":"style","difference":"Worse.","citations":[]}]}`, one, limerickComparisonInvalid, "", 0},
+		{"regression missing difference", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"style","citations":[]}]}`, one, limerickComparisonInvalid, "", 0},
+		{"regression missing citations", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"style","difference":"Worse."}]}`, one, limerickComparisonInvalid, "", 0},
+		{"regression bad code", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"style+fact","difference":"Worse.","citations":[]}]}`, one, limerickComparisonInvalid, "", 0},
+		{"protected regression", `{"assessments":[{"issue_id":1,"status":"fixed","rationale":"Removed.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"privacy","difference":"PROTECTED_DETAIL","citations":[]}]}`, one, limerickComparisonDecline, "regression in stanza 1 (privacy)", 0},
+		{"protected regression suppresses feedback", `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"Keep the lantern.","stanza":1,"citations":[]}],"regressions":[{"stanza":1,"code":"privacy","difference":"PROTECTED_DETAIL","citations":[]}]}`, one, limerickComparisonDecline, "issue 1 still present in stanza 1: Keep the lantern.; regression in stanza 1 (privacy)", 0},
+		{"protected issue hides rationale", `{"assessments":[{"issue_id":1,"status":"still_present","rationale":"PROTECTED_DETAIL","stanza":1,"citations":[]}],"regressions":[]}`, []ReviewFinding{{Severity: "major", Code: "privacy", Description: "Private.", Verified: true, Citations: []Citation{}}}, limerickComparisonDecline, "issue 1 still present in stanza 1", 0},
+		{"unknown field", `{"assessments":[],"regressions":[],"adopt":true}`, one, limerickComparisonInvalid, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := evaluateLimerickComparisonForTest(tc.text, tc.issues, known, recap, full)
+			if got.Decision != tc.want || got.Detail != tc.detail || len(got.Feedback) != tc.feedback {
+				t.Fatalf("got %+v, want decision %v detail %q feedback %d", got, tc.want, tc.detail, tc.feedback)
+			}
+			if strings.Contains(got.Detail, "PROTECTED_DETAIL") || strings.Contains(got.Detail, "PROTECTED_REGRESSION_DETAIL") {
+				t.Fatal("protected detail surfaced")
+			}
+		})
+	}
+}
+
+func evaluateLimerickComparisonForTest(text string, issues []ReviewFinding, known map[int][]string, recap, full map[int]bool) limerickComparisonResult {
+	return evaluateLimerickComparison(text, issues, 1, known, recap, full)
+}
+
+func TestLimerickComparisonFeedbackSanitization(t *testing.T) {
+	a := &App{}
+	m := modelFixture(t, func(http.ResponseWriter, *http.Request) {})
+	findings := []ReviewFinding{
+		{Severity: "major", Code: "fact", Description: "Keep the blue lantern with the party.", Verified: true, Citations: []Citation{}},
+		{Severity: "major", Code: "fact", Description: "Keep a cited lantern with the party.", Verified: true, Citations: []Citation{{Cue: 1}}},
+		{Severity: "major", Code: "fact", Description: "Use cue 1 for this.", Verified: true, Citations: []Citation{}},
+		{Severity: "major", Code: "fact", Description: `{"cue":1} raw reference`, Verified: true, Citations: []Citation{}},
+		{Severity: "major", Code: "fact", Description: `Quoted "rejected verse" line.`, Verified: true, Citations: []Citation{}},
+		{Severity: "major", Code: "fact", Description: "Quoted 'rejected verse' line.", Verified: true, Citations: []Citation{}},
+		{Severity: "major", Code: "fact", Description: "They gathered their things by the gate.", Verified: true, Citations: []Citation{}},
+		{Severity: "major", Code: "style", Description: "Optional craft preference.", Verified: true, Citations: []Citation{}},
+	}
+	got := a.limerickComparisonFeedback(m, findings, "They gathered their things by the gate.")
+	if !slices.Equal(got, []string{"Keep the blue lantern with the party."}) {
+		t.Fatalf("unsafe or craft feedback forwarded: %v", got)
+	}
+	protected := a.limerickComparisonFeedback(m, []ReviewFinding{{Severity: "major", Code: "privacy", Description: "PROTECTED_DETAIL", Verified: true, Citations: []Citation{}}}, "")
+	if len(protected) != 0 {
+		t.Fatalf("protected feedback forwarded: %v", protected)
+	}
+}
+
+func TestLimerickComparisonActivitySafeProjection(t *testing.T) {
+	a := &App{}
+	reason := limerickComparisonReasonText("declined", 1, 2, "issue 1 still present in stanza 1: The invented theft remains.; regression in stanza 3 (fact): The blue lantern was lost.")
+	projected := a.projectEvent(Event{Stage: "limerick correction", Detail: reason + "; original verdict retained"}, nil)
+	if !strings.Contains(projected.Outcome, reason) || !strings.Contains(projected.Outcome, "The blue lantern was lost.") || projected.DocumentRevision == nil || *projected.DocumentRevision != 1 || projected.RewriteAttempt == nil || *projected.RewriteAttempt != 2 {
+		t.Fatalf("safe comparison projection lacked concrete reason or revision/attempt: %+v", projected)
+	}
+	known, recap, full := limerickComparisonTestMaps()
+	protected := evaluateLimerickComparisonForTest(protectedRegression, []ReviewFinding{{Severity: "major", Code: "fact", Description: "Remove invented theft.", Verified: true, Citations: []Citation{}}}, known, recap, full)
+	if strings.Contains(protected.Detail, "PROTECTED_REGRESSION_DETAIL") {
+		t.Fatalf("protected rationale surfaced: %q", protected.Detail)
+	}
+	protectedProjection := a.projectEvent(Event{Stage: "limerick correction", Detail: limerickComparisonReasonText("declined", 1, 2, protected.Detail) + "; original verdict retained"}, nil)
+	if strings.Contains(protectedProjection.Outcome, "PROTECTED_REGRESSION_DETAIL") || !strings.Contains(protectedProjection.Outcome, "regression in stanza 1 (privacy)") {
+		t.Fatalf("protected comparison projection wrong: %+v", protectedProjection)
+	}
+	unsafe := a.projectEvent(Event{Stage: "limerick correction", Detail: "comparison declined: revision 1 attempt 2: raw \"verse\" DETAIL"}, nil)
+	if strings.Contains(unsafe.Outcome, "DETAIL") || !strings.Contains(unsafe.Outcome, "comparison declined") || unsafe.DocumentRevision == nil || *unsafe.DocumentRevision != 1 || unsafe.RewriteAttempt == nil || *unsafe.RewriteAttempt != 2 {
+		t.Fatalf("unsafe comparison reason projected or lost neutral metadata: %+v", unsafe)
+	}
+	longReason := strings.Repeat("Keep the blue lantern with the party ", 5)
+	long := evaluateLimerickComparisonForTest(fmt.Sprintf(`{"assessments":[{"issue_id":1,"status":"still_present","rationale":%q,"stanza":1,"citations":[]}],"regressions":[]}`, longReason), []ReviewFinding{{Severity: "major", Code: "fact", Description: "Remove invented theft.", Verified: true, Citations: []Citation{}}}, known, recap, full)
+	if len(long.Detail) > 177 || !strings.Contains(long.Detail, "Keep the blue lantern") {
+		t.Fatalf("long first comparison reason not bounded and usable: %q", long.Detail)
+	}
+	longProjection := a.projectEvent(Event{Stage: "limerick correction", Detail: limerickComparisonReasonText("declined", 1, 2, long.Detail) + "; original verdict retained"}, nil)
+	if !strings.Contains(longProjection.Outcome, "Keep the blue lantern") || longProjection.DocumentRevision == nil || longProjection.RewriteAttempt == nil || strings.Contains(longProjection.Outcome, "diagnostic unavailable") {
+		t.Fatalf("long first reason lost in projection: %+v", longProjection)
+	}
+	adopted := a.projectEvent(Event{Stage: "limerick correction", Detail: limerickComparisonReasonText("adopted", 1, 2, "issue 1 fixed: The invented theft is removed.")}, nil)
+	if !strings.Contains(adopted.Outcome, "The invented theft is removed.") || adopted.DocumentRevision == nil || *adopted.DocumentRevision != 1 || adopted.RewriteAttempt == nil || *adopted.RewriteAttempt != 2 {
+		t.Fatalf("adopted comparison projection lacked fix explanation: %+v", adopted)
+	}
+	verdict := a.projectEvent(Event{
+		Stage:  "verdict",
+		Detail: "limerick: accepted with warnings at rewrite cap (warn); prior verdict retained: " + reason,
+		Review: &EventReview{Kind: "limerick", Revision: 1, State: "accepted with warnings", Highest: "major", Findings: []EventFinding{}},
+	}, nil)
+	if !strings.Contains(verdict.Outcome, reason) || !strings.Contains(verdict.Outcome, "The blue lantern was lost.") || verdict.DocumentRevision == nil || *verdict.DocumentRevision != 1 || verdict.RewriteAttempt == nil || *verdict.RewriteAttempt != 2 {
+		t.Fatalf("terminal retained comparison projection lacked concrete reason or revision/attempt: %+v", verdict)
 	}
 }
 

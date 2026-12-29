@@ -334,7 +334,23 @@ func TestOmissionCalibrationPrompts(t *testing.T) {
 			t.Errorf("limerick edit prompt lacks %q", phrase)
 		}
 	}
-	for _, phrase := range []string{"un-cited, verified, non-suggestion fact or omission", "standalone player-safe original-supported facts to keep or still-needed corrections", "no quotes, raw evidence, private details or instructions"} {
+	for _, phrase := range []string{
+		"issues array",
+		"stable 1-based issue_id",
+		"exactly two required arrays, assessments and regressions",
+		"explicit [] when either array is empty",
+		"Every issue_id must appear exactly once",
+		"fixed, still_present, mistaken or cannot_verify",
+		"bounded concrete player-safe single-line reason",
+		"valid 1-based affected stanza",
+		"existing eligible non-recap cue IDs",
+		"never include a quote field",
+		"never require proof of absence or cite craft findings",
+		"actual material differences introduced by the proposal",
+		"purely optional preferences or new fixes for preexisting unrelated defects",
+		"explicit category without any protected detail",
+		"cite factual or omission evidence as applicable",
+	} {
 		if !strings.Contains(limerickComparisonPrompt, phrase) {
 			t.Errorf("limerick comparison prompt lacks %q", phrase)
 		}

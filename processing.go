@@ -557,26 +557,27 @@ func safeTokenPtr(value *int) *int {
 }
 
 var (
-	editRejectedPattern       = regexp.MustCompile(`^([A-Za-z ]{1,32}) revision ([0-9]{1,9}) attempt ([0-9]{1,9}): (.+); prior candidate retained$`)
-	reviewFailedPattern       = regexp.MustCompile(`^([A-Za-z ]{1,32}) revision ([0-9]{1,9}) attempt ([0-9]{1,9}): (.+)$`)
-	rewritePattern            = regexp.MustCompile(`^([A-Za-z ]{1,32}): rewrite ([0-9]{1,9}) reserved(?:; prior candidate retained: (.+))?$`)
-	retainedVerdictPattern    = regexp.MustCompile(`^(.+); (prior verdict retained|no valid prior verdict): (.+)$`)
-	sceneCompressionPattern   = regexp.MustCompile(`^Full revision ([0-9]{1,9}), (passages|scenes): (.+); words before=([0-9]{1,9}) after=([0-9]{1,9}); sections [0-9 \[\]]*$`)
-	limerickSelectionPattern  = regexp.MustCompile(`^(requested=([0-9]{1,9}) eligible=([0-9]{1,9}) rejected=([0-9]{1,9}))(?: winner=([0-9]{1,9}); review reserved)?$`)
-	limerickAttemptPattern    = regexp.MustCompile(`^writer reserved; attempt ([0-9]{1,9})$`)
-	responseDiagnosticPattern = regexp.MustCompile(`^[A-Za-z ]{1,32}: (invalid_utf8|invalid_json_syntax|unicode_surrogate|schema_mismatch|patch_rejected|comparison_declined|comparison_rejected|selection_rejected)(?: at byte [0-9]{1,9}(?: of normalized JSON)?)?$`)
-	evidenceCuesPattern       = regexp.MustCompile(`^Reading evidence cues ([0-9]{1,9})–([0-9]{1,9})$`)
-	evidenceExcludedPattern   = regexp.MustCompile(`^(Analyst|Verifier|Reconciliation) excluded ([0-9]{1,9}) optional provisional leads$`)
-	evidenceRequestPattern    = regexp.MustCompile(`^(analyst|verifier) request ([0-9]{1,9}) reserved$`)
-	analysisCuesPattern       = regexp.MustCompile(`^(Analysis cues|Verified cues) ([0-9]{1,9})–([0-9]{1,9}) saved$`)
-	evidenceFailurePattern    = regexp.MustCompile(`^Evidence cues ([0-9]{1,9})–([0-9]{1,9}) attempt ([0-9]{1,9}): (.+)$`)
-	analysisFailurePattern    = regexp.MustCompile(`^(analyst|verifier): response rejected by local validation: (.+)$`)
-	verdictDetailPattern      = regexp.MustCompile(`^([A-Za-z ]{1,32}): (accepted with warnings|accepted|held|revising|in review|drafting|omitted|reopened|draft)(?: \((accept_with_warnings|warn|advisory)\)| without stylistic rewrite \((accept_with_warnings|warn|advisory)\)| at rewrite cap \((accept_with_warnings|warn|advisory)\)| \(review validation failed (?:twice|three times)\))?(?: after compression comparison)?$`)
-	compressionOutcomeSafe    = regexp.MustCompile(`^(writer reserved|unsafe input; prior copy locked|writer interrupted; prior copy locked|edits rejected; prior verdict retained|unsafe result; prior copy locked|no-op; prior verdict retained|independent comparison reserved|unsafe comparison input; prior copy locked|comparison interrupted; prior copy locked|verdict save failed; prior copy locked|original retained: (invalid comparison|prior hold or invalid acceptance|protected or format finding|mechanical check|[a-z_]+)|compressed adopted: (clean|suggestion|minor|major))$`)
-	limerickCorrectionSafe    = regexp.MustCompile(`^(writer interrupted; original locked|unsafe comparison input; original locked|independent comparison reserved|comparison interrupted; original locked|correction adopted after independent comparison|retry feedback forwarded to writer)$`)
-	draftReservedPattern      = regexp.MustCompile(`^([A-Za-z ]{1,32}): (initial writer reserved|candidate saved, review reserved|corrective review reserved)$`)
-	evidenceDiagnosticPattern = regexp.MustCompile(`^(coverage: (missing cue [0-9]+; expected [0-9]+ entries, actual [0-9]+|expected [0-9]+ entries, actual [0-9]+|unknown or duplicate cue [0-9]+ at index [0-9]+|cue [0-9]+ at index [0-9]+ (must exclude opening recap|outside opening recap candidates)|unknown status for cue [0-9]+ at index [0-9]+)|citation: (fact index [0-9]+ expected at least 1 citation, actual 0|nonexistent cue [0-9]+ at fact index [0-9]+|cue [0-9]+ marked non-evidence at fact index [0-9]+|empty or non-verbatim quote for cue [0-9]+ at fact index [0-9]+|cue [0-9]+ expected at least 1 citation, actual 0)|malformed/schema: (missing facts array|invalid evidence JSON|empty fact at index [0-9]+|invalid model response envelope|invalid model token usage))$`)
-	safeFailurePattern        = regexp.MustCompile(`^(timeout: model request failed|timeout: model response unreadable|transport: model request failed|transport: model response unreadable|model refusal|missing content|model response contains error|incomplete response: size limit exceeded|incomplete choice: tool/function call|model request exceeds input size limit|unsafe model output|invalid structured model output|empty evidence window|duplicate or oversized fact citation|invalid provisional lead|invalid provisional cue reference|invalid supplied quote|invalid analysis JSON|invalid research term|invalid verification JSON|invalid reconciliation JSON|missing full dialogue|missing analysis arrays or cues|facts out of cue order|invalid private research selection|invalid verifier correction)$|^model returned HTTP [0-9]{3}$|^incomplete choice: expected 1, actual [0-9]+$|^incomplete finish reason: (length|content_filter|tool_calls|function_call|missing|unknown)$|^fact index [0-9]+ citation [0-9]+ invalid (cue [0-9]+|exact quote at cue [0-9]+)$|^invalid recap range index [0-9]+ \([0-9]+–[0-9]+\)$|^invalid recap cue [0-9]+ in range index [0-9]+$|^invalid verifier (drop|replace) fact index [0-9]+$|^global replace fact index [0-9]+ cites unavailable excerpt at cue [0-9]+$`)
+	editRejectedPattern             = regexp.MustCompile(`^([A-Za-z ]{1,32}) revision ([0-9]{1,9}) attempt ([0-9]{1,9}): (.+); prior candidate retained$`)
+	reviewFailedPattern             = regexp.MustCompile(`^([A-Za-z ]{1,32}) revision ([0-9]{1,9}) attempt ([0-9]{1,9}): (.+)$`)
+	rewritePattern                  = regexp.MustCompile(`^([A-Za-z ]{1,32}): rewrite ([0-9]{1,9}) reserved(?:; prior candidate retained: (.+))?$`)
+	retainedVerdictPattern          = regexp.MustCompile(`^(.+); (prior verdict retained|no valid prior verdict): (.+)$`)
+	sceneCompressionPattern         = regexp.MustCompile(`^Full revision ([0-9]{1,9}), (passages|scenes): (.+); words before=([0-9]{1,9}) after=([0-9]{1,9}); sections [0-9 \[\]]*$`)
+	limerickSelectionPattern        = regexp.MustCompile(`^(requested=([0-9]{1,9}) eligible=([0-9]{1,9}) rejected=([0-9]{1,9}))(?: winner=([0-9]{1,9}); review reserved)?$`)
+	limerickAttemptPattern          = regexp.MustCompile(`^writer reserved; attempt ([0-9]{1,9})$`)
+	responseDiagnosticPattern       = regexp.MustCompile(`^[A-Za-z ]{1,32}: (invalid_utf8|invalid_json_syntax|unicode_surrogate|schema_mismatch|patch_rejected|comparison_declined|comparison_rejected|selection_rejected)(?: at byte [0-9]{1,9}(?: of normalized JSON)?)?$`)
+	evidenceCuesPattern             = regexp.MustCompile(`^Reading evidence cues ([0-9]{1,9})–([0-9]{1,9})$`)
+	evidenceExcludedPattern         = regexp.MustCompile(`^(Analyst|Verifier|Reconciliation) excluded ([0-9]{1,9}) optional provisional leads$`)
+	evidenceRequestPattern          = regexp.MustCompile(`^(analyst|verifier) request ([0-9]{1,9}) reserved$`)
+	analysisCuesPattern             = regexp.MustCompile(`^(Analysis cues|Verified cues) ([0-9]{1,9})–([0-9]{1,9}) saved$`)
+	evidenceFailurePattern          = regexp.MustCompile(`^Evidence cues ([0-9]{1,9})–([0-9]{1,9}) attempt ([0-9]{1,9}): (.+)$`)
+	analysisFailurePattern          = regexp.MustCompile(`^(analyst|verifier): response rejected by local validation: (.+)$`)
+	verdictDetailPattern            = regexp.MustCompile(`^([A-Za-z ]{1,32}): (accepted with warnings|accepted|held|revising|in review|drafting|omitted|reopened|draft)(?: \((accept_with_warnings|warn|advisory)\)| without stylistic rewrite \((accept_with_warnings|warn|advisory)\)| at rewrite cap \((accept_with_warnings|warn|advisory)\)| \(review validation failed (?:twice|three times)\))?(?: after compression comparison)?$`)
+	compressionOutcomeSafe          = regexp.MustCompile(`^(writer reserved|unsafe input; prior copy locked|writer interrupted; prior copy locked|edits rejected; prior verdict retained|unsafe result; prior copy locked|no-op; prior verdict retained|independent comparison reserved|unsafe comparison input; prior copy locked|comparison interrupted; prior copy locked|verdict save failed; prior copy locked|original retained: (invalid comparison|prior hold or invalid acceptance|protected or format finding|mechanical check|[a-z_]+)|compressed adopted: (clean|suggestion|minor|major))$`)
+	limerickCorrectionSafe          = regexp.MustCompile(`^(writer interrupted; original locked|unsafe comparison input; original locked|independent comparison reserved|comparison interrupted; original locked|correction adopted after independent comparison|retry feedback forwarded to writer)$`)
+	limerickComparisonReasonPattern = regexp.MustCompile(`^comparison (declined|inconclusive|adopted): revision ([0-9]{1,9}) attempt ([0-9]{1,9}): (.+)$`)
+	draftReservedPattern            = regexp.MustCompile(`^([A-Za-z ]{1,32}): (initial writer reserved|candidate saved, review reserved|corrective review reserved)$`)
+	evidenceDiagnosticPattern       = regexp.MustCompile(`^(coverage: (missing cue [0-9]+; expected [0-9]+ entries, actual [0-9]+|expected [0-9]+ entries, actual [0-9]+|unknown or duplicate cue [0-9]+ at index [0-9]+|cue [0-9]+ at index [0-9]+ (must exclude opening recap|outside opening recap candidates)|unknown status for cue [0-9]+ at index [0-9]+)|citation: (fact index [0-9]+ expected at least 1 citation, actual 0|nonexistent cue [0-9]+ at fact index [0-9]+|cue [0-9]+ marked non-evidence at fact index [0-9]+|empty or non-verbatim quote for cue [0-9]+ at fact index [0-9]+|cue [0-9]+ expected at least 1 citation, actual 0)|malformed/schema: (missing facts array|invalid evidence JSON|empty fact at index [0-9]+|invalid model response envelope|invalid model token usage))$`)
+	safeFailurePattern              = regexp.MustCompile(`^(timeout: model request failed|timeout: model response unreadable|transport: model request failed|transport: model response unreadable|model refusal|missing content|model response contains error|incomplete response: size limit exceeded|incomplete choice: tool/function call|model request exceeds input size limit|unsafe model output|invalid structured model output|empty evidence window|duplicate or oversized fact citation|invalid provisional lead|invalid provisional cue reference|invalid supplied quote|invalid analysis JSON|invalid research term|invalid verification JSON|invalid reconciliation JSON|missing full dialogue|missing analysis arrays or cues|facts out of cue order|invalid private research selection|invalid verifier correction)$|^model returned HTTP [0-9]{3}$|^incomplete choice: expected 1, actual [0-9]+$|^incomplete finish reason: (length|content_filter|tool_calls|function_call|missing|unknown)$|^fact index [0-9]+ citation [0-9]+ invalid (cue [0-9]+|exact quote at cue [0-9]+)$|^invalid recap range index [0-9]+ \([0-9]+–[0-9]+\)$|^invalid recap cue [0-9]+ in range index [0-9]+$|^invalid verifier (drop|replace) fact index [0-9]+$|^global replace fact index [0-9]+ cites unavailable excerpt at cue [0-9]+$`)
 )
 
 func (a *App) projectUsageEvent(event Event, secrets []string) processingEvent {
@@ -726,6 +727,9 @@ func (a *App) projectEvent(event Event, secrets []string) processingEvent {
 		}
 		if detail, ok := safeVerdictDetail(event.Detail, secrets); ok {
 			out.Outcome = detail
+			if revision, attempt, ok := limerickComparisonMetaFromDetail(detail); ok {
+				out.DocumentRevision, out.RewriteAttempt = intPointer(revision), intPointer(attempt)
+			}
 		} else {
 			out.Outcome = "Verdict checkpoint recorded"
 			out.Unavailable = append(out.Unavailable, "Verdict detail unavailable or not recognized safely")
@@ -738,6 +742,9 @@ func (a *App) projectEvent(event Event, secrets []string) processingEvent {
 		out.Category = "verdict"
 		if detail, ok := safeVerdictDetail(detail, secrets); ok {
 			out.Outcome = detail
+			if revision, attempt, ok := limerickComparisonMetaFromDetail(detail); ok {
+				out.DocumentRevision, out.RewriteAttempt = intPointer(revision), intPointer(attempt)
+			}
 		} else {
 			out.Outcome = "Verdict checkpoint recorded"
 			out.Unavailable = append(out.Unavailable, "Verdict detail unavailable or not recognized safely")
@@ -919,12 +926,44 @@ func (a *App) projectEvent(event Event, secrets []string) processingEvent {
 				out.Outcome = "Writer correction reserved"
 			}
 		case strings.HasSuffix(detail, "; original verdict retained"):
-			reason, ok := safeReviewReason(strings.TrimSuffix(detail, "; original verdict retained"), secrets)
-			if ok {
+			base := strings.TrimSuffix(detail, "; original verdict retained")
+			if reason, ok := safeReviewReason(base, secrets); ok {
 				out.Outcome = "Original verdict retained: " + reason
+				if revision, attempt, ok := parseLimerickComparisonReason(reason); ok {
+					out.DocumentRevision, out.RewriteAttempt = intPointer(revision), intPointer(attempt)
+				}
+			} else if kind, revision, attempt, ok := parseLimerickComparisonHeader(base); ok {
+				out.Outcome = fmt.Sprintf("Original verdict retained: comparison %s: revision %d attempt %d", kind, revision, attempt)
+				out.DocumentRevision, out.RewriteAttempt = intPointer(revision), intPointer(attempt)
+				out.Unavailable = append(out.Unavailable, "Concrete retained-verdict reason unavailable or not recognized safely")
 			} else {
 				out.Outcome = "Original verdict retained; diagnostic unavailable"
 				out.Unavailable = append(out.Unavailable, "Retained-verdict diagnostic unavailable or not recognized safely")
+			}
+		case strings.HasPrefix(detail, "comparison adopted:"):
+			if reason, ok := safeReviewReason(detail, secrets); ok {
+				out.Outcome = "Correction adopted after independent comparison: " + reason
+				if revision, attempt, ok := parseLimerickComparisonReason(reason); ok {
+					out.DocumentRevision, out.RewriteAttempt = intPointer(revision), intPointer(attempt)
+				}
+			} else if _, revision, attempt, ok := parseLimerickComparisonHeader(detail); ok {
+				out.Outcome = fmt.Sprintf("Correction adopted after independent comparison: comparison adopted: revision %d attempt %d", revision, attempt)
+				out.DocumentRevision, out.RewriteAttempt = intPointer(revision), intPointer(attempt)
+				out.Unavailable = append(out.Unavailable, "Adopted comparison concrete reason unavailable or not recognized safely")
+			} else {
+				out.Outcome = "Limerick correction checkpoint recorded"
+				out.Unavailable = append(out.Unavailable, "Limerick correction detail unavailable or not recognized safely")
+			}
+		case limerickComparisonReasonPattern.MatchString(detail):
+			if reason, ok := safeReviewReason(detail, secrets); ok {
+				out.Outcome = "Comparison diagnostic: " + reason
+				if revision, attempt, ok := parseLimerickComparisonReason(reason); ok {
+					out.DocumentRevision, out.RewriteAttempt = intPointer(revision), intPointer(attempt)
+				}
+			} else if kind, revision, attempt, ok := parseLimerickComparisonHeader(detail); ok {
+				out.Outcome = fmt.Sprintf("Comparison diagnostic: comparison %s: revision %d attempt %d", kind, revision, attempt)
+				out.DocumentRevision, out.RewriteAttempt = intPointer(revision), intPointer(attempt)
+				out.Unavailable = append(out.Unavailable, "Concrete comparison reason unavailable or not recognized safely")
 			}
 		default:
 			out.Outcome = "Limerick correction checkpoint recorded"
@@ -1035,10 +1074,93 @@ func exactSafeStageDetail(detail string) bool {
 	return false
 }
 
+func parseLimerickComparisonHeader(value string) (string, int, int, bool) {
+	match := limerickComparisonReasonPattern.FindStringSubmatch(value)
+	if len(match) != 5 {
+		return "", 0, 0, false
+	}
+	revision, revisionErr := strconv.Atoi(match[2])
+	attempt, attemptErr := strconv.Atoi(match[3])
+	if revisionErr != nil || attemptErr != nil || revision < 1 || attempt < 1 {
+		return "", 0, 0, false
+	}
+	return match[1], revision, attempt, true
+}
+
+func limerickPositiveNumber(value string) bool {
+	n, err := strconv.Atoi(value)
+	return err == nil && n > 0 && n <= 1_000_000_000
+}
+
+func limerickComparisonItemSafe(item string) bool {
+	category, reason, hasReason := strings.Cut(item, ": ")
+	if hasReason && !limerickConcreteSafe(reason) {
+		return false
+	}
+	switch category {
+	case "all original issues mistaken (no actual fix)", "additional items omitted", "no usable assessment":
+		return true
+	}
+	if rest, ok := strings.CutPrefix(category, "issue "); ok {
+		fields := strings.Fields(rest)
+		if len(fields) < 2 || !limerickPositiveNumber(fields[0]) {
+			return false
+		}
+		switch fields[1] {
+		case "fixed", "mistaken", "uncertain":
+			return len(fields) == 2
+		case "still":
+			if len(fields) == 3 {
+				return fields[2] == "present"
+			}
+			return len(fields) == 6 && fields[2] == "present" && fields[3] == "in" && fields[4] == "stanza" && limerickPositiveNumber(fields[5])
+		}
+		return false
+	}
+	if rest, ok := strings.CutPrefix(category, "regression in stanza "); ok {
+		fields := strings.Fields(rest)
+		if len(fields) != 2 || !limerickPositiveNumber(fields[0]) || !strings.HasPrefix(fields[1], "(") || !strings.HasSuffix(fields[1], ")") {
+			return false
+		}
+		code := FindingCode(strings.TrimSuffix(strings.TrimPrefix(fields[1], "("), ")"))
+		return limerickRegressionCodeAllowed(code) && !(protectedFinding(code) && hasReason)
+	}
+	return false
+}
+
+func parseLimerickComparisonReason(value string) (int, int, bool) {
+	_, revision, attempt, ok := parseLimerickComparisonHeader(value)
+	if !ok {
+		return 0, 0, false
+	}
+	match := limerickComparisonReasonPattern.FindStringSubmatch(value)
+	detail := match[4]
+	if len(detail) > 177 || !limerickConcreteSafe(detail) {
+		return 0, 0, false
+	}
+	for _, item := range strings.Split(detail, "; ") {
+		if !limerickComparisonItemSafe(item) {
+			return 0, 0, false
+		}
+	}
+	return revision, attempt, true
+}
+
+func limerickComparisonMetaFromDetail(detail string) (int, int, bool) {
+	const marker = "; prior verdict retained: "
+	if _, reason, ok := strings.Cut(detail, marker); ok {
+		return parseLimerickComparisonReason(reason)
+	}
+	return 0, 0, false
+}
+
 func safeReviewReason(value string, secrets []string) (string, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" || len(value) > 240 || safeDiagnostic(value, secrets, 240) == "" {
 		return "", false
+	}
+	if _, _, ok := parseLimerickComparisonReason(value); ok {
+		return value, true
 	}
 	// Reuse the runtime review correction allowlist so only safe, known
 	// diagnostics from stored rejection events are projected.
