@@ -67,12 +67,19 @@ func TestGenerateLimerickSelection(t *testing.T) {
 	const clean = `{"verdict":"clean","findings":[]}`
 	const adopt = `{"adopt":true,"verdict":"clean","findings":[]}`
 	const reject = `{"adopt":false,"verdict":"clean","findings":[]}`
+	const declineBrief = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"fact","description":"Keep the blue lantern with the party.","verified":true,"citations":[]},{"severity":"minor","code":"omission","description":"Still-needed correction: name who carried the lantern.","verified":true,"citations":[]}]}`
+	const declineUnverified = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"fact","description":"UNVERIFIED_RETRY_DETAIL","verified":false,"citations":[]}]}`
+	const declineProtected = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"fact","description":"PROTECTED_FACT_RETRY_DETAIL","verified":true,"citations":[]},{"severity":"major","code":"privacy","description":"PROTECTED_RETRY_DETAIL","verified":true,"citations":[]}]}`
+	const declineCited = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"omission","description":"CITED_RETRY_DETAIL","verified":true,"citations":[{"cue":1}]}]}`
+	const declineMultiline = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"fact","description":"MULTILINE_RETRY_DETAIL\nSECOND_LINE","verified":true,"citations":[]}]}`
+	const declineLong = `{"adopt":false,"verdict":"major","findings":[{"severity":"major","code":"fact","description":"` + "LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL_LONG_RETRY_DETAIL" + `","verified":true,"citations":[]}]}`
 	const winnerDecision = `{"winner":2}`
 	patch := stanzaPatch(1, fixedStanza)
 	for _, tc := range []struct {
 		name, decision, review, edit, comparison, state string
-		whole, zero, locked                             bool
+		whole, zero, locked, decline                    bool
 		second, policy, outcome                         string
+		brief                                           []string
 	}{
 		{name: "legacy adoption", decision: winnerDecision, review: mixed, edit: patch, comparison: adopt, state: "accepted"},
 		{name: "whole adoption", decision: winnerDecision, review: mixed, edit: patch, comparison: adopt, state: "accepted", whole: true},
@@ -86,6 +93,12 @@ func TestGenerateLimerickSelection(t *testing.T) {
 		{name: "protected hold", decision: winnerDecision, review: strings.Replace(mixed, `"fact"`, `"spoiler"`, 1), state: "held", whole: true},
 		{name: "worse", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, state: "accepted with warnings", outcome: "comparison declined"},
 		{name: "decline then adopt", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, second: adopt, state: "accepted", outcome: "comparison declined", whole: true},
+		{name: "decline carries brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineBrief, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true, brief: []string{"Keep the blue lantern with the party.", "Still-needed correction: name who carried the lantern."}},
+		{name: "decline unverified no brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineUnverified, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true},
+		{name: "decline protected no brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineProtected, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true},
+		{name: "decline cited no brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineCited, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true},
+		{name: "decline multiline no brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineMultiline, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true},
+		{name: "decline long no brief", decision: winnerDecision, review: mixed, edit: patch, comparison: declineLong, second: adopt, state: "accepted", outcome: "comparison declined", whole: true, decline: true},
 		{name: "decline twice", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, second: reject, state: "accepted with warnings", outcome: "comparison declined"},
 		{name: "strict decline", decision: winnerDecision, review: mixed, edit: patch, comparison: reject, state: "held", policy: "hold", outcome: "comparison declined"},
 		{name: "unresolved", decision: winnerDecision, review: mixed, edit: patch, comparison: `{"adopt":true,"verdict":"major","findings":[` + factual + `]}`, state: "accepted with warnings"},
@@ -118,6 +131,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 				cap = 0
 			}
 			adopted := tc.comparison == adopt || tc.second == adopt
+			forbiddenRetry := []string{"UNVERIFIED_RETRY_DETAIL", "PROTECTED_FACT_RETRY_DETAIL", "PROTECTED_RETRY_DETAIL", "CITED_RETRY_DETAIL", "MULTILINE_RETRY_DETAIL", "LONG_RETRY_DETAIL"}
 			var a *App
 			var r Run
 			a, r = evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
@@ -182,8 +196,18 @@ func TestGenerateLimerickSelection(t *testing.T) {
 						Proposed string `json:"proposed_correction"`
 						Issues   []ReviewFinding
 					}
-					if call.Model != "verse-reviewer" || call.Format["type"] != "json_object" || !strings.Contains(prompt, recapNarrationPrompt) || !strings.Contains(prompt, "Reject NEW meaningful attribution damage or introduced narrator address") || strings.Contains(prompt, recapReviewPrompt) || json.Unmarshal([]byte(body), &in) != nil || in.Original != winner || in.Proposed != fixed || in.Input.Backbone != full || in.Input.Previous != "" || in.Input.Feedback != nil || len(in.Input.Evidence) == 0 || len(in.Input.Dialogue)+len(in.Input.SourceCues) != 2 || len(in.Issues) != 1 || !strings.Contains(body, "We’re taking the blue lantern.") || !strings.Contains(prompt, "degradation of humor, rhyme, rhythm or voice") {
+					if call.Model != "verse-reviewer" || call.Format["type"] != "json_object" || !strings.Contains(prompt, recapNarrationPrompt) || !strings.Contains(prompt, "Reject NEW meaningful attribution damage or introduced narrator address") || strings.Contains(prompt, recapReviewPrompt) || json.Unmarshal([]byte(body), &in) != nil || in.Original != winner || in.Proposed != fixed || in.Input.Backbone != full || in.Input.Previous != "" || in.Input.Feedback != nil || len(in.Input.RetryFeedback) != 0 || len(in.Input.Evidence) == 0 || len(in.Input.Dialogue)+len(in.Input.SourceCues) != 2 || len(in.Issues) != 1 || !strings.Contains(body, "We’re taking the blue lantern.") || !strings.Contains(prompt, "degradation of humor, rhyme, rhythm or voice") {
 						t.Error("comparison lacked intact poems, full review context, pinned route or explicit craft check")
+					}
+					for _, note := range tc.brief {
+						if strings.Contains(body, note) {
+							t.Error("retry feedback reached independent comparison")
+						}
+					}
+					for _, bad := range forbiddenRetry {
+						if strings.Contains(prompt+body, bad) {
+							t.Error("unsafe retry feedback reached independent comparison")
+						}
 					}
 					stored, err := a.load(r.ID)
 					if d := findDoc(&stored, "limerick"); err != nil || d == nil || d.Text != winner || d.Revision != 1 || d.State != "revising" || d.Used != fixes || string(d.Review) != string(prior.Review) {
@@ -208,8 +232,18 @@ func TestGenerateLimerickSelection(t *testing.T) {
 					if manual && adopted {
 						want = fixed
 					}
-					if json.Unmarshal([]byte(body), &in) != nil || in.Candidate != want || in.Input.Previous != "" || in.Input.Feedback != nil || in.Input.Backbone != full || !strings.Contains(prompt, limerickReviewPrompt) || !strings.Contains(prompt, recapNarrationPrompt) || !strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, reviewPromptSeverity) || !strings.Contains(body, "We’re taking the blue lantern.") || tc.whole && len(in.Input.Dialogue) != 2 || !tc.whole && len(in.Input.SourceCues) != 2 {
+					if json.Unmarshal([]byte(body), &in) != nil || in.Candidate != want || in.Input.Previous != "" || in.Input.Feedback != nil || len(in.Input.RetryFeedback) != 0 || in.Input.Backbone != full || !strings.Contains(prompt, limerickReviewPrompt) || !strings.Contains(prompt, recapNarrationPrompt) || !strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, reviewPromptSeverity) || !strings.Contains(body, "We’re taking the blue lantern.") || tc.whole && len(in.Input.Dialogue) != 2 || !tc.whole && len(in.Input.SourceCues) != 2 {
 						t.Error("normal review did not isolate the winner with the lighter rubric and all dialogue")
+					}
+					for _, note := range tc.brief {
+						if strings.Contains(body, note) {
+							t.Error("retry feedback reached ordinary reviewer")
+						}
+					}
+					for _, bad := range forbiddenRetry {
+						if strings.Contains(prompt+body, bad) {
+							t.Error("unsafe retry feedback reached ordinary reviewer")
+						}
 					}
 					if manual {
 						modelResponse(w, clean)
@@ -224,6 +258,23 @@ func TestGenerateLimerickSelection(t *testing.T) {
 					var in DocumentInput
 					if json.Unmarshal([]byte(body), &in) != nil || in.Previous != "" || len(in.Stanzas) != 2 || in.Stanzas[0].Stanza != 1 || in.Stanzas[1].Stanza != 2 || !slices.Equal(in.Stanzas[0].Lines, strings.Split(stanza, "\n")) || !slices.Equal(in.Stanzas[1].Lines, strings.Split(other, "\n")) || strings.Contains(body, `"previous"`) || in.Feedback == nil || len(in.Feedback.Findings) != 1 || strings.Contains(body, "Optional smoother rhyme") || !strings.Contains(prompt, limerickEditPrompt) || !strings.Contains(prompt, recapNarrationPrompt) || strings.Contains(prompt, recapReviewPrompt) || strings.Contains(prompt, editPrompt) || strings.Contains(prompt, shortVariantPrompt) || strings.Contains(prompt, "before") || strings.Contains(prompt, "anchor") {
 						t.Error("correction received advisory feedback or wrong patch contract")
+					}
+					wantBrief := tc.brief
+					if fixes != 2 {
+						wantBrief = nil
+					}
+					if !slices.Equal(in.RetryFeedback, wantBrief) {
+						t.Error("correction retry feedback mismatch")
+					}
+					for _, note := range tc.brief {
+						if strings.Contains(prompt, note) {
+							t.Error("retry feedback became a system instruction")
+						}
+					}
+					for _, bad := range forbiddenRetry {
+						if strings.Contains(prompt+body, bad) {
+							t.Error("unsafe retry feedback reached writer")
+						}
 					}
 					stored, err := a.load(r.ID)
 					if d := findDoc(&stored, "limerick"); err != nil || d == nil || d.Text != winner || d.State != "revising" || d.Used != fixes || len(d.Review) == 0 || fixes > 1 && (string(d.Review) != string(prior.Review) || !slices.Equal(d.Findings, prior.Findings)) {
@@ -373,7 +424,7 @@ func TestGenerateLimerickSelection(t *testing.T) {
 					declined = declined || e.Stage == "limerick correction" && strings.HasPrefix(e.Detail, "comparison declined;")
 				}
 				var v Review
-				if err != nil || !found || declined != (tc.comparison == reject || tc.second == reject) || json.Unmarshal(d.Review, &v) != nil || last == nil || last.State != d.State || last.Revision != d.Revision || last.Highest != v.Verdict {
+				if err != nil || !found || declined != (tc.comparison == reject || tc.second == reject || tc.decline) || json.Unmarshal(d.Review, &v) != nil || last == nil || last.State != d.State || last.Revision != d.Revision || last.Highest != v.Verdict {
 					t.Fatalf("missing correction outcome or terminal verdict: %s, %+v", tc.outcome, last)
 				}
 			}
@@ -393,8 +444,14 @@ func TestGenerateLimerickSelection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			selectionSaved, writerUsage, selectorUsage, comparisonUsage := false, 0, 0, 0
+			selectionSaved, writerUsage, selectorUsage, comparisonUsage, retryForwarded := false, 0, 0, 0, 0
 			for _, e := range events {
+				if e.Stage == "limerick correction" && e.Detail == limerickRetryForwarded {
+					retryForwarded++
+					if projected := a.projectEvent(e, nil); projected.Category != "stage" || projected.DocumentKind != "limerick" || projected.Outcome != "Retry feedback forwarded to writer" {
+						t.Fatalf("unsafe retry audit projection: %+v", projected)
+					}
+				}
 				if e.Stage == "limerick selection" {
 					selectionSaved = selectionSaved || e.Detail == "requested=3 eligible=2 rejected=1 winner=2; review reserved"
 					if strings.Contains(e.Detail, "awkward rhyme") || strings.Contains(e.Detail, "gathered their things") {
@@ -424,15 +481,86 @@ func TestGenerateLimerickSelection(t *testing.T) {
 				}
 			}
 			logged, _ := json.Marshal(events)
-			for _, bad := range []string{"LOSING_DRAFT", "MALFORMED_DRAFT", "UNSAVED_FINDING", "UNSAVED_EDIT", "synthetic-password-only"} {
+			for _, bad := range append([]string{"LOSING_DRAFT", "MALFORMED_DRAFT", "UNSAVED_FINDING", "UNSAVED_EDIT", "synthetic-password-only"}, tc.brief...) {
 				if strings.Contains(string(encoded), bad) || strings.Contains(string(logged), bad) {
 					t.Fatal("rejected material persisted")
 				}
 			}
-			if selectionSaved != success || writerUsage != wantWriters || selectorUsage != wantChoices || comparisonUsage != comparisons {
-				t.Fatal("missing selection or per-request usage records")
+			wantForwarded := 0
+			if success && !tc.locked && len(tc.brief) != 0 {
+				wantForwarded = 1
+			}
+			if retryForwarded != wantForwarded || selectionSaved != success || writerUsage != wantWriters || selectorUsage != wantChoices || comparisonUsage != comparisons {
+				t.Fatal("missing selection, per-request usage or retry audit records")
 			}
 		})
+	}
+}
+
+func TestLimerickRetryAuditConfiguredCredentialDecline(t *testing.T) {
+	const verse = "They gathered their things by the gate\nAnd took the lamp as their freight\nWith one final look\nAt the lamp that they took\nThey left with their light and their fate"
+	calls := 0
+	a, r := evidenceTestRun(t, func(w http.ResponseWriter, req *http.Request) {
+		calls++
+		if req.Header.Get("Authorization") != "Bearer synthetic-secret" {
+			t.Error("retry did not use configured credential")
+		}
+		var payload struct{ Messages []struct{ Content string } }
+		if json.NewDecoder(req.Body).Decode(&payload) != nil || len(payload.Messages) != 2 ||
+			!strings.Contains(payload.Messages[0].Content, "retry_feedback is optional data") ||
+			!strings.Contains(payload.Messages[1].Content, "Keep the blue lantern with the party.") {
+			t.Error("forwarded retry request lost prompt or retry_feedback")
+		}
+		modelResponse(w, `{"edits":[]}`)
+	}, 1)
+	m, err := a.pinnedModels(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Documents = []Document{{Kind: "full", State: "accepted", Text: "The party left with the blue lantern."}}
+	d := Document{Kind: "limerick", State: "revising", Text: verse, Used: 1}
+	decline := Review{Verdict: "major", Findings: []ReviewFinding{{Severity: "major", Code: "fact", Description: "Keep the blue lantern with the party.", Verified: true, Citations: []Citation{}}}}
+	feedback := a.limerickRetryFeedback(m, decline)
+	if len(feedback) != 1 {
+		t.Fatalf("decline produced no retry feedback: %v", feedback)
+	}
+	ev := []Evidence{{Coverage: []CueCoverage{{Cue: 1, Status: "evidence"}}}}
+	if _, _, err := a.tryLimerickCorrection(&r, &d, m, nil, ev, decline, decline, "", feedback); err == nil {
+		t.Fatal("unchanged retry patch accepted")
+	}
+	if calls != 1 {
+		t.Fatalf("configured retry made %d model requests, want 1", calls)
+	}
+	events, err := a.events(0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forwarded := 0
+	for _, e := range events {
+		if e.Stage == "limerick correction" && e.Detail == limerickRetryForwarded {
+			forwarded++
+		}
+	}
+	if forwarded != 1 {
+		t.Fatalf("configured decline handoff recorded %d retry audit markers, want 1", forwarded)
+	}
+	t.Setenv("UNSET_RETRY_AUDIT_KEY", "")
+	m.Writer.CredentialEnv = "UNSET_RETRY_AUDIT_KEY"
+	if _, _, err := a.tryLimerickCorrection(&r, &d, m, nil, ev, decline, decline, "", feedback); err == nil {
+		t.Fatal("unconfigured retry request accepted")
+	}
+	events, err = a.events(0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forwarded = 0
+	for _, e := range events {
+		if e.Stage == "limerick correction" && e.Detail == limerickRetryForwarded {
+			forwarded++
+		}
+	}
+	if calls != 1 || forwarded != 1 {
+		t.Fatalf("unconfigured retry recorded an audit marker or request: calls=%d markers=%d", calls, forwarded)
 	}
 }
 

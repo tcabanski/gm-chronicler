@@ -65,7 +65,8 @@ type Evidence struct {
 
 // DocumentInput is the immutable evidence and trusted accepted context for one
 // document. On a rewrite Previous and Feedback describe only that document;
-// targeted limerick writes replace Previous with numbered Stanzas.
+// targeted limerick writes replace Previous with numbered Stanzas and may carry
+// transient RetryFeedback from a declined comparison to the next attempt only.
 type DocumentInput struct {
 	Kind          string           `json:"kind"` // full, variant, cumulative, teaser
 	Title         string           `json:"title"`
@@ -81,6 +82,7 @@ type DocumentInput struct {
 	Previous      string           `json:"previous,omitempty"`
 	Stanzas       []limerickStanza `json:"stanzas,omitempty"`
 	Feedback      *Review          `json:"feedback,omitempty"`
+	RetryFeedback []string         `json:"retry_feedback,omitempty"`
 	Rewrite       int              `json:"-"` // reserved rewrite number, not model input
 	Dialogue      []dialogueTurn   `json:"dialogue,omitempty"`
 
@@ -1354,6 +1356,9 @@ func (m *Models) Write(ctx context.Context, input DocumentInput, protected ...st
 	input.Outline = writerOutline(input.Outline, input.Kind == "full")
 	input.Stanzas = nil
 	kind := routeKind(input)
+	if kind != "limerick" || !input.targetedRewrite() {
+		input.RetryFeedback = nil
+	}
 	if input.Rewrite < 0 {
 		return "", UsageReceipt{}, errors.New("invalid writer rewrite number")
 	}
@@ -1595,7 +1600,7 @@ func (m *Models) review(ctx context.Context, input DocumentInput, document strin
 	}
 	// An independent review gets the original evidence, accepted context and
 	// candidate only, never the writer's previous draft or review findings.
-	input.Previous, input.Stanzas, input.Feedback = "", nil, nil
+	input.Previous, input.Stanzas, input.Feedback, input.RetryFeedback = "", nil, nil, nil
 	outlined := input.outlined || input.Outline != nil
 	if input.Kind == "teaser" {
 		input.Outline = nil
