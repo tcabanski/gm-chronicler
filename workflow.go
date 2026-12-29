@@ -352,6 +352,11 @@ func unknownDocument(r Run) bool {
 			return true
 		}
 	}
+	for _, p := range r.VariantProgress {
+		if p.State == "uncertain" || p.State == "drafting" {
+			return true
+		}
+	}
 	data, err := runData(r)
 	return err == nil && data.Outline != nil && (data.Outline.Pending != "" || data.Outline.InFlight)
 }
@@ -394,6 +399,7 @@ func refreshStatus(r *Run) {
 		}
 	}
 }
+
 var errRunStopped = errors.New("Run stopped by operator")
 
 const (
@@ -415,6 +421,9 @@ func (a *App) reserveCheckpoint(r *Run, stage, detail string) error {
 }
 
 func (a *App) checkpointStop(r *Run, stage, detail string, reserve bool) error {
+	if r.branch != nil {
+		return a.branchCheckpointStop(r, stage, detail, reserve)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	before, beforeErr := a.load(r.ID)
@@ -494,10 +503,16 @@ func (a *App) stopRequested(id string) bool {
 // Cooperative boundary checked under a.mu before starting the next model
 // operation. It persists all accumulated checkpoint state, then unwinds work.
 func (a *App) stopBoundary(r *Run) error {
+	if r.branch != nil {
+		return a.branchStopBoundary(r)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	current, err := a.load(r.ID)
-	if err != nil || (current.Status != "stopping" && current.Status != "stopped") {
+	if err != nil {
+		return err
+	}
+	if current.Status != "stopping" && current.Status != "stopped" {
 		return nil
 	}
 	if current.Version > r.Version {
@@ -619,6 +634,11 @@ func (a *App) resumeStopped(r *Run) error {
 	// checkpoints and drafting reservations still require reconciliation instead of replay.
 	if r.StopUncertain {
 		return errors.New("Stopped run has an uncertain model request; reconcile before resuming")
+	}
+	for _, p := range r.VariantProgress {
+		if p.State == "uncertain" {
+			return errors.New("Uncertain variant work requires reconciliation before resuming")
+		}
 	}
 	if r.Approved || hasEffects(*r) || unknownReceipt(*r) {
 		return errors.New("Uncertain or released work requires reconciliation before resuming")

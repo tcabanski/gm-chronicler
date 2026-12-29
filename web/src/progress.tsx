@@ -74,6 +74,10 @@ const formatDuration = (ms: number) => {
   return hours ? `${hours}h ${minutes}m ${rest}s` : minutes ? `${minutes}m ${rest}s` : `${rest}s`
 }
 
+const parallelKinds = [['snarky', 'Snarky'], ['limerick', 'Limerick'], ['dramatic', 'Dramatic']] as const
+const variantStatusLabels: Record<string, string> = {queued:'Queued', drafting:'Drafting', reviewing:'Reviewing', revising:'Revising', accepted:'Accepted', accepted_warnings:'Accepted with warnings', omitted:'Omitted', held:'Held', paused:'Paused', uncertain:'Uncertain'}
+const variantActionLabels: Record<string, string> = {draft:'Draft', review:'Review', rewrite:'Rewrite', verdict:'Verdict', limerick_selection:'Limerick selection', limerick_correction:'Limerick correction', edit:'Edit'}
+
 export function ProgressView({run, events, csrf, stale, connection, testMode, workbenchHref, workflowHref, onRefresh}: {
   run: Run; events: Event[]; csrf: string; stale: boolean; connection: 'connecting'|'live'|'stale'; testMode: boolean
   workbenchHref: (id: string) => string; workflowHref: (id: string) => string; onRefresh: () => void
@@ -103,6 +107,10 @@ export function ProgressView({run, events, csrf, stale, connection, testMode, wo
   const currentName = progress.privateSkipped && progress.index === progressStages.length - 1 ? 'Publish — skipped (private import)' : progressStages[progress.index]
   const latestTask = progress.latest ? progress.latest.detail?.trim() || label(progress.latest.stage) : ''
   const visibleSlot = run.slot && !/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/i.test(run.slot.trim()) ? run.slot : ''
+  const parallelEntries = parallelKinds.flatMap(([kind, name]) => {
+    const entry = run.variantProgress?.find(item => lower(item.kind ?? '') === kind)
+    return entry ? [{...entry, name}] : []
+  })
   const control = (action: 'stop' | 'resume') => {
     const pending = mutation.isPending && mutation.variables === action
     return <button className="primary" disabled={actionDisabled} aria-busy={pending} onClick={() => mutation.mutate(action)}>
@@ -117,13 +125,13 @@ export function ProgressView({run, events, csrf, stale, connection, testMode, wo
     {progress.mappingHold && <div className="notice" role="alert"><div><strong>Speaker matching needs attention.</strong> {run.reason || 'Confirm each transcript voice against a recorded track before processing can continue.'}</div><a className="button" href={workbenchHref(run.id)}>Open session workbench to match speakers →</a></div>}
     {progress.outlineHeld && <div className="notice" role="alert"><div><strong>Outline held.</strong> {run.reason && lower(run.reason) !== 'outline held' ? run.reason : 'Review the outline findings in the session workbench before continuing.'}</div><a className="button" href={workbenchHref(run.id)}>Open session workbench to review outline →</a></div>}
     {progress.publishing && <p className="notice" role="status">Publishing has started; stopping is no longer available.</p>}
-    {run.status === 'stopping' && <p className="notice" role="status">Stop requested. Finishing the current model operation before pausing.</p>}
-    {run.status === 'stopped' && <p className="notice" role="status">{run.resumeBlocked ? 'Stopped. This run cannot resume automatically; review and reconcile saved work before continuing.' : 'Stopped. Resume continues the same saved run.'}</p>}
+    {run.status === 'stopping' && <p className="notice" role="status">Stop requested. No new operations will start; any already running may finish before pausing.</p>}
+    {run.status === 'stopped' && <p className="notice" role="status">{run.resumeBlocked ? 'Stopped. This run cannot resume automatically; review and reconcile saved work before continuing.' : 'Stopped. Saved work is retained. Resume continues the same run.'}</p>}
     {run.reason && run.status !== 'running' && <p className="muted">{run.reason}</p>}
     {stale && !progress.finished && (run.canStop || run.canResume) && <p className="muted" role="status">Reconnect before changing processing.</p>}
     {mutation.isSuccess && <p role="status" className="muted">Request recorded. Waiting for the verified run update.</p>}
     {mutation.error && <p role="alert" className="notice">{mutation.error.message}</p>}
-    {!progress.finished && (run.canStop || run.canResume) && <p className="muted">Stop pauses after the current model operation and keeps saved work and recorded model charges. Stop is not an undo. Resume continues the same run.</p>}
+    {!progress.finished && (run.canStop || run.canResume) && <p className="muted">Stop prevents new operations from starting and lets any already running finish. Saved work and recorded model charges are retained. Stop is not an undo. Resume continues the same run.</p>}
     {!progress.finished && run.status === 'stopped' && run.resumeBlocked && <p className="muted">Inspect saved documents, analysis and receipts in the session workbench before continuing.</p>}
     <section className="panel progress-panel" aria-labelledby="progress-stage-heading">
       <p className="eyebrow">Processing progress</p>
@@ -134,6 +142,30 @@ export function ProgressView({run, events, csrf, stale, connection, testMode, wo
         <div><span className="eyebrow">Elapsed</span><strong>{elapsed == null ? 'Not recorded' : formatDuration(elapsed)}</strong></div>
         <div><span className="eyebrow">Last verified update</span>{progress.latest ? <p><time dateTime={progress.latest.at}>{stamp(progress.latest.at)}</time> · <strong>{label(progress.latest.stage)}</strong></p> : <p>{run.updated ? stamp(run.updated) : 'No verified update recorded yet.'}</p>}</div>
       </div>
+      {parallelEntries.length > 0 && <section className="progress-parallels" aria-labelledby="progress-parallels-heading">
+        <h3 id="progress-parallels-heading">Parallel summaries</h3>
+        <p className="muted">Each summary has a separate review and can finish in any order. Queued summaries may start later.</p>
+        <ul className="progress-parallel-list">
+          {parallelEntries.map(entry => {
+            const state = lower(String(entry.state ?? ''))
+            const statusLabel = variantStatusLabels[state] ?? 'Status unavailable'
+            const actionLabel = variantActionLabels[lower(String(entry.action ?? ''))]
+            const attempt = state === 'revising' && Number.isFinite(entry.attempt) && Number.isFinite(entry.limit) && entry.attempt > 0 && entry.limit > 0
+              ? `Attempt ${Math.min(Math.trunc(entry.attempt), Math.trunc(entry.limit))} of ${Math.trunc(entry.limit)}`
+              : ''
+            const held = state === 'held' || state === 'uncertain'
+            return <li key={entry.kind} className="progress-parallel-item">
+              <h4>{entry.name}</h4>
+              <p><span className="status">{statusLabel}</span></p>
+              {actionLabel && <p className="muted">Action: {actionLabel}</p>}
+              {attempt && <p className="muted">{attempt}</p>}
+              {state === 'held' && <p className="muted">Needs attention. Review this summary in the session workbench before continuing.</p>}
+              {state === 'uncertain' && <p className="muted">Status uncertain after an interrupted operation. Reconcile this summary in the session workbench before continuing.</p>}
+              {held && <a className="text-button" href={workbenchHref(run.id)}>Open session workbench to {state === 'held' ? 'review' : 'reconcile'} {entry.name} →</a>}
+            </li>
+          })}
+        </ul>
+      </section>}
       <ol className="progress-stages" aria-label="Processing stages">
         {progressStages.map((name, index) => {
           const skipped = name === 'Publish' && progress.privateSkipped

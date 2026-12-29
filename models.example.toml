@@ -41,8 +41,8 @@ context_tokens = 512000
 # Remove [verifier] to keep legacy evidence-window mode.
 [verifier]
 
-# Optional creative overrides for initial writing only. Standard edits and
-# rewrites keep the normal writing route; omit temperature to send no field.
+# Optional creative overrides for initial writing only. Omitted temperature
+# defaults to 0.8. Standard edits and rewrites keep the normal writing route.
 # [creative_drafting]
 # reasoning_effort = "low"
 # temperature = 0.7

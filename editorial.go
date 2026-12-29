@@ -242,57 +242,95 @@ func (a *App) generate(r *Run) error {
 		kinds = append(kinds, "dramatic")
 	}
 	kinds = append(kinds, "campaign so far", "teaser")
-	for _, kind := range kinds {
-		if e = a.stopBoundary(r); e != nil {
-			return e
+	if data.Outline != nil && data.Outline.Accepted != nil {
+		proceed, err := a.generateSerialKind(r, "full", m, cues, evidence, data)
+		if err != nil {
+			return err
 		}
-		d := findDoc(r, kind)
-		if d != nil {
-			if kind == "teaser" && accepted(*d) {
-				if finding := mechanicalFinding(*d, *r); finding != "" {
-					return a.holdStaleTeaser(r, d, finding)
-				}
-			}
-			if accepted(*d) || optional(kind) && d.State == "held" {
-				continue
-			}
+		if !proceed {
 			return nil
 		}
-		r.Documents = append(r.Documents, Document{Kind: kind, Max: m.RewriteLimit(kind), State: "drafting"})
-		d = findDoc(r, kind)
-		if kind == "campaign so far" {
-			if err := chronicleHistoryReady(data, m, r.Number); err != nil {
-				d.State, d.Findings = "held", []string{err.Error()}
-				if e = a.checkpoint(r, "draft", err.Error()); e != nil {
-					return e
-				}
-				continue
+		proceed, err = a.generateVariants(r, m, cues, evidence, data)
+		if err != nil {
+			return err
+		}
+		if !proceed {
+			return nil
+		}
+		for _, kind := range []string{"campaign so far", "teaser"} {
+			proceed, err = a.generateSerialKind(r, kind, m, cues, evidence, data)
+			if err != nil {
+				return err
+			}
+			if !proceed {
+				return nil
 			}
 		}
-		if e = a.reserveCheckpoint(r, "draft", kind+": initial writer reserved"); e != nil {
-			if errors.Is(e, errRunStopped) {
-				return e
-			}
-			return errors.New("Writer reservation could not be saved")
+		return a.rememberVerified(*r, m)
+	}
+	for _, kind := range kinds {
+		proceed, err := a.generateSerialKind(r, kind, m, cues, evidence, data)
+		if err != nil {
+			return err
 		}
-		if kind == "limerick" {
-			e = a.selectLimerick(r, d, m, cues, evidence)
-		} else {
-			e = a.writeAndReview(r, d, m, cues, evidence, "")
-		}
-		if e != nil {
-			return e
-		}
-		if kind == "full" {
-			if e = a.compressFull(r, d, m, cues, evidence); e != nil {
-				return e
-			}
-		}
-		if !accepted(*d) && !(optional(kind) && d.State == "held") {
+		if !proceed {
 			return nil
 		}
 	}
 	return a.rememberVerified(*r, m)
+}
+
+func (a *App) generateSerialKind(r *Run, kind string, m *Models, cues []SourceCue, evidence []Evidence, data RunData) (bool, error) {
+	if e := a.stopBoundary(r); e != nil {
+		return false, e
+	}
+	d := findDoc(r, kind)
+	if d != nil {
+		if kind == "teaser" && accepted(*d) {
+			if finding := mechanicalFinding(*d, *r); finding != "" {
+				return false, a.holdStaleTeaser(r, d, finding)
+			}
+		}
+		if accepted(*d) || optional(kind) && d.State == "held" {
+			return true, nil
+		}
+		return false, nil
+	}
+	r.Documents = append(r.Documents, Document{Kind: kind, Max: m.RewriteLimit(kind), State: "drafting"})
+	d = findDoc(r, kind)
+	if kind == "campaign so far" {
+		if err := chronicleHistoryReady(data, m, r.Number); err != nil {
+			d.State, d.Findings = "held", []string{err.Error()}
+			if e := a.checkpoint(r, "draft", err.Error()); e != nil {
+				return false, e
+			}
+			return true, nil
+		}
+	}
+	if e := a.reserveCheckpoint(r, "draft", kind+": initial writer reserved"); e != nil {
+		if errors.Is(e, errRunStopped) {
+			return false, e
+		}
+		return false, errors.New("Writer reservation could not be saved")
+	}
+	var e error
+	if kind == "limerick" {
+		e = a.selectLimerick(r, d, m, cues, evidence)
+	} else {
+		e = a.writeAndReview(r, d, m, cues, evidence, "")
+	}
+	if e != nil {
+		return false, e
+	}
+	if kind == "full" {
+		if e = a.compressFull(r, d, m, cues, evidence); e != nil {
+			return false, e
+		}
+	}
+	if !accepted(*d) && !(optional(kind) && d.State == "held") {
+		return false, nil
+	}
+	return true, nil
 }
 
 func (a *App) rememberVerified(r Run, m *Models) error {

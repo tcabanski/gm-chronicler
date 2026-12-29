@@ -9,9 +9,11 @@ import (
 	"math"
 )
 
+const defaultCreativeDraftTemperature = 0.8
+
 // CreativeDraftingConfig is the optional [creative_drafting] table. Empty
 // reasoning_effort keeps each format writer's configured effort; a nil
-// temperature omits the request field.
+// temperature uses defaultCreativeDraftTemperature.
 type CreativeDraftingConfig struct {
 	ReasoningEffort string   `toml:"reasoning_effort,omitempty"`
 	Temperature     *float64 `toml:"temperature,omitempty"`
@@ -110,11 +112,15 @@ func decodeCreativeDraftingJSON(raw json.RawMessage) (creativeDraftingSettings, 
 // normal writer at initial writing, keeping every other route untouched.
 func (m *Models) creativeDraftRoute(kind string) ModelRoute {
 	route := m.writerRoute(kind, 0)
+	temperature := defaultCreativeDraftTemperature
 	if value := m.CreativeDrafting; value != nil {
 		if value.ReasoningEffort != "" {
 			route.ReasoningEffort = value.ReasoningEffort
 		}
-		route.temperature = cloneTemperature(value.Temperature)
+		if value.Temperature != nil {
+			temperature = *value.Temperature
+		}
 	}
+	route.temperature = &temperature
 	return route
 }

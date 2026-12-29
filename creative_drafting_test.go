@@ -90,6 +90,57 @@ func TestCreativeDraftingSchemaAndValidation(t *testing.T) {
 	}
 }
 
+func TestCreativeDraftingDefaultTemperature(t *testing.T) {
+	legacy, err := resolveStandaloneModelText([]byte(legacyFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.CreativeDrafting != nil {
+		t.Fatal("legacy TOML gained creative_drafting settings")
+	}
+	if route := legacy.creativeDraftRoute("full"); route.ReasoningEffort != "medium" || route.temperature == nil || *route.temperature != defaultCreativeDraftTemperature {
+		t.Fatalf("legacy effective draft route wrong: %+v", route)
+	}
+	if normal := legacy.writerRoute("full", 0); normal.temperature != nil {
+		t.Fatalf("legacy normal writer gained temperature: %+v", normal)
+	}
+
+	zero := 0.0
+	for _, tc := range []struct {
+		name            string
+		config          *CreativeDraftingConfig
+		wantEffort      string
+		wantTemperature float64
+	}{
+		{"missing config", nil, "medium", defaultCreativeDraftTemperature},
+		{"nil temperature override", &CreativeDraftingConfig{ReasoningEffort: "low"}, "low", defaultCreativeDraftTemperature},
+		{"explicit zero", &CreativeDraftingConfig{Temperature: &zero}, "medium", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var raw map[string]json.RawMessage
+			m := modelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				data, _ := io.ReadAll(r.Body)
+				if err := json.Unmarshal(data, &raw); err != nil {
+					t.Error(err)
+					return
+				}
+				modelResponse(w, "Synthetic creation.")
+			})
+			m.Writer.ReasoningEffort = "medium"
+			m.CreativeDrafting = tc.config
+			initial := DocumentInput{Kind: "full", Title: "Synthetic", Evidence: []Evidence{{}}}
+			_, receipt, err := m.Write(context.Background(), initial)
+			if err != nil || receipt.ReasoningEffort != tc.wantEffort || receipt.Temperature == nil || *receipt.Temperature != tc.wantTemperature {
+				t.Fatalf("initial receipt wrong: %+v %v", receipt, err)
+			}
+			var got float64
+			if rawTemp, ok := raw["temperature"]; !ok || json.Unmarshal(rawTemp, &got) != nil || got != tc.wantTemperature {
+				t.Fatalf("initial request temperature wrong: %s", raw["temperature"])
+			}
+		})
+	}
+}
+
 func TestCreativeDraftingAPIContractAndWrites(t *testing.T) {
 	endpoint := tierTestEndpoint
 	t.Setenv("CREATIVE_KEY", "synthetic-secret")

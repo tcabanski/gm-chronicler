@@ -127,7 +127,9 @@ type Run struct {
 	ResumeBlocked    bool              `json:"resumeBlocked,omitempty"`
 	StopResume       string            `json:"stopResume,omitempty"`
 	StopUncertain    bool              `json:"stopUncertain,omitempty"`
+	VariantProgress  []VariantProgress `json:"variantProgress,omitempty"`
 	Internal         json.RawMessage   `json:"internal,omitempty"`
+	branch           *variantBranch
 }
 
 type Event struct {
@@ -166,15 +168,15 @@ type Action struct {
 	NextToken string            `json:"nextToken,omitempty"`
 }
 type App struct {
-	cfg             Config
-	db              *sql.DB
-	clientSecret    string
-	adminIDs        map[string]struct{}
-	authMu          sync.Mutex
-	authStates      map[string]time.Time
-	sessions        map[string]authSession
-	authHTTP        *http.Client
-	loc             *time.Location
+	cfg              Config
+	db               *sql.DB
+	clientSecret     string
+	adminIDs         map[string]struct{}
+	authMu           sync.Mutex
+	authStates       map[string]time.Time
+	sessions         map[string]authSession
+	authHTTP         *http.Client
+	loc              *time.Location
 	mu               sync.Mutex // serializes state transitions and admission, never remote calls
 	scanning         bool
 	active           map[string]bool
@@ -188,10 +190,10 @@ type App struct {
 }
 
 const (
-	testModeSettingKey    = "test_mode"
-	testModeScanBusy      = "Wait for the current scan to finish before changing Test mode."
-	testModeWorkBusy      = "Wait for in-progress session work or publication to finish before changing Test mode."
-	testModeProgressBusy  = "Wait for in-progress Scheduler progress updates to finish before changing Test mode."
+	testModeSettingKey   = "test_mode"
+	testModeScanBusy     = "Wait for the current scan to finish before changing Test mode."
+	testModeWorkBusy     = "Wait for in-progress session work or publication to finish before changing Test mode."
+	testModeProgressBusy = "Wait for in-progress Scheduler progress updates to finish before changing Test mode."
 )
 
 // TOML supplies the bootstrap default. A saved runtime override takes precedence.
@@ -495,6 +497,9 @@ func (a *App) runs() ([]Run, error) {
 	return out, rows.Err()
 }
 func (a *App) saveTx(tx *sql.Tx, r *Run, stage, detail string) error {
+	if r.branch == nil {
+		syncVariantProgress(r)
+	}
 	r.Version++
 	r.Updated = stamp()
 	persisted := *r
@@ -656,6 +661,11 @@ func (a *App) resumable(r Run) bool {
 			return false
 		}
 	}
+	for _, p := range r.VariantProgress {
+		if p.State == "uncertain" || p.State == "drafting" {
+			return false
+		}
+	}
 	return true
 }
 
@@ -688,6 +698,7 @@ func (a *App) publicRun(r Run) Run {
 	for i := range r.Documents {
 		r.Documents[i].Continuation = hasPrior && r.Documents[i].Kind == "campaign so far"
 	}
+	r.VariantProgress = slices.Clone(r.VariantProgress)
 	r.Internal = nil
 	return r
 }

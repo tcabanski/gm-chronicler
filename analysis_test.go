@@ -9,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -353,6 +354,7 @@ func TestWholeConsultedRouting(t *testing.T) {
 
 func TestWholeGenerate(t *testing.T) {
 	var calls []string
+	var mu sync.Mutex
 	const privateLead = "SYNTHETIC_PRIVATE_LEAD"
 	const privateReview = "SYNTHETIC_PRIVATE_REVIEW"
 	const privateSuggestion = "SYNTHETIC_PRIVATE_SUGGESTION"
@@ -373,7 +375,16 @@ func TestWholeGenerate(t *testing.T) {
 		}
 		body := request.Messages[1].Content
 		prompt := request.Messages[0].Content
-		calls = append(calls, request.Model)
+		call := request.Model
+		switch {
+		case request.Model == "writer" && strings.HasPrefix(prompt, compressorVersion+"\n"):
+			call = "compressor"
+		case request.Model == "reviewer" && strings.HasPrefix(prompt, fullComparisonVersion+"\n"):
+			call = "compare"
+		}
+		mu.Lock()
+		calls = append(calls, call)
+		mu.Unlock()
 		if strings.Contains(body, privateLead) || strings.Contains(body, privateReview) || strings.Contains(body, invalid) {
 			t.Error("private analysis or rejected response forwarded", request.Model)
 		}
@@ -387,12 +398,15 @@ func TestWholeGenerate(t *testing.T) {
 				modelResponse(w, fixtureOutlineResponse(t, body))
 				return
 			}
+			mu.Lock()
 			analyses++
+			analysisCalls := analyses
+			mu.Unlock()
 			var input analysisInput
 			if json.Unmarshal([]byte(body), &input) != nil || len(input.Dialogue) != 8 || input.Dialogue[7].Text != "Beat 8." || input.Dialogue[0].Speaker != "Speaker" {
 				t.Error("analyst missing full dialogue")
 			}
-			if analyses == 1 {
+			if analysisCalls == 1 {
 				modelResponse(w, `{"facts":[{"fact":"Beat 2 happened.","citations":[{"cue":2,"quote":"`+invalid+`"}]}],"recap":[],"queries":[],"memory":[]}`)
 				return
 			}
@@ -425,7 +439,6 @@ func TestWholeGenerate(t *testing.T) {
 					t.Error("full writer missing compact marked dialogue or outline backbone")
 				}
 				if strings.HasPrefix(request.Messages[0].Content, compressorVersion+"\n") {
-					calls[len(calls)-1] = "compressor"
 					if in.Previous != "The party left. They left without delay." || in.Feedback != nil || in.Dialogue[7].Text != "Beat 8." || len(in.Evidence) != 1 || len(in.Evidence[0].Facts) != 7 || strings.Contains(body, "scene_plan") {
 						t.Error("whole compressor lost verified evidence/dialogue or did not follow correction")
 					}
@@ -474,9 +487,11 @@ func TestWholeGenerate(t *testing.T) {
 				return
 			}
 			if strings.HasPrefix(request.Messages[0].Content, fullComparisonVersion+"\n") {
-				calls[len(calls)-1] = "compare"
+				mu.Lock()
+				prior := fullReviewInput
+				mu.Unlock()
 				var in compressionComparison
-				if json.Unmarshal([]byte(body), &in) != nil || in.Original != "The party left. They left without delay." || in.Compressed != "The party left." || in.Input.Previous != "" || in.Input.Feedback != nil || len(in.Input.SourceCues) != 0 || len(in.Input.Dialogue) != 8 || !in.Input.Dialogue[0].Recap || in.Input.Dialogue[7].Text != "Beat 8." || len(in.Input.Evidence) != 1 || len(in.Input.Evidence[0].Facts) != 7 || len(in.Input.Evidence[0].Coverage) != 0 || !reflect.DeepEqual(in.Input.Dialogue, fullReviewInput.Dialogue) || !reflect.DeepEqual(in.Input.Evidence, fullReviewInput.Evidence) {
+				if json.Unmarshal([]byte(body), &in) != nil || in.Original != "The party left. They left without delay." || in.Compressed != "The party left." || in.Input.Previous != "" || in.Input.Feedback != nil || len(in.Input.SourceCues) != 0 || len(in.Input.Dialogue) != 8 || !in.Input.Dialogue[0].Recap || in.Input.Dialogue[7].Text != "Beat 8." || len(in.Input.Evidence) != 1 || len(in.Input.Evidence[0].Facts) != 7 || len(in.Input.Evidence[0].Coverage) != 0 || !reflect.DeepEqual(in.Input.Dialogue, prior.Dialogue) || !reflect.DeepEqual(in.Input.Evidence, prior.Evidence) {
 					t.Error("comparison must keep both texts and match the ordinary review's marked dialogue and compact evidence, including citations")
 				} else {
 					for i, turn := range in.Input.Dialogue {
@@ -501,13 +516,16 @@ func TestWholeGenerate(t *testing.T) {
 				t.Error("reviewer missing independent full compact dialogue")
 			}
 			if in.Input.Kind == "full" {
+				mu.Lock()
 				fullReviewInput = in.Input
 				fullReviews++
-				if fullReviews >= 2 {
+				reviewCalls := fullReviews
+				mu.Unlock()
+				if reviewCalls >= 2 {
 					modelResponse(w, `{"verdict":"suggestion","findings":[{"severity":"suggestion","code":"style","description":"`+privateSuggestion+`","verified":true,"citations":[]}]}`)
 					return
 				}
-				if fullReviews == 1 {
+				if reviewCalls == 1 {
 					modelResponse(w, `{"verdict":"major","findings":[{"severity":"major","code":"privacy","description":"`+privateReview+`","verified":true,"citations":[]}]}`)
 					return
 				}
@@ -558,8 +576,12 @@ func TestWholeGenerate(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantCalls := []string{"evidence", "evidence", "verifier", "evidence", "reviewer", "writer", "reviewer", "writer", "reviewer", "compressor", "compare"}
-	if !allAccepted(r) || analyses != 2 || fullReviews != 2 || findDoc(&r, "full").Used != 1 || len(calls) < len(wantCalls) || !reflect.DeepEqual(calls[:len(wantCalls)], wantCalls) {
-		t.Fatalf("unexpected generation: %v", calls)
+	mu.Lock()
+	observedAnalyses, observedFullReviews := analyses, fullReviews
+	observedCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	if !allAccepted(r) || observedAnalyses != 2 || observedFullReviews != 2 || findDoc(&r, "full").Used != 1 || len(observedCalls) < len(wantCalls) || !reflect.DeepEqual(observedCalls[:len(wantCalls)], wantCalls) {
+		t.Fatalf("unexpected generation: %v", observedCalls)
 	}
 	stored, err := a.load(r.ID)
 	if err != nil {

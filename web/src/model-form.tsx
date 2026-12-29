@@ -111,7 +111,7 @@ function validateRoleDraft(value: RoleDraft, connections: string[]) {
     if (!reasoningOptions.some(option => option.value === setting.reasoningEffort)) errors[`${name}Reasoning`] = `Choose a supported reasoning effort for ${title}.`
   }
   if (!reasoningOptions.some(option => option.value === value.creativeDrafting.reasoningEffort)) errors.creativeThinking = 'Choose a supported draft thinking option.'
-  if (parseTemperature(value.creativeDrafting.temperature) === undefined) errors.creativeTemperature = 'Draft temperature must be a number from 0 to 2, or blank for the provider default.'
+  if (parseTemperature(value.creativeDrafting.temperature) === undefined) errors.creativeTemperature = 'Draft temperature must be a number from 0 to 2, or blank for the default 0.8.'
   return errors
 }
 
@@ -128,7 +128,7 @@ function displayCreativeReasoning(value?: string) {
 }
 
 function displayTemperature(value?: number | null) {
-  return value == null ? 'Provider default' : String(value)
+  return value == null ? 'Default (0.8)' : String(value)
 }
 
 function hasCreativeDrafting(value?: CreativeDrafting) {
@@ -236,7 +236,7 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHr
                 <p id="creative-drafts-title"><strong>Creative drafts</strong></p>
                 <div className="tier-fields">
                   <p className="muted" id="creative-drafts-help">Applies to first drafts in new sessions. Targeted edits and reviews keep their existing settings.</p>
-                  <span id="creative-temperature-hint" hidden>Optional. Leave blank for the provider default.</span>
+                  <span id="creative-temperature-hint" hidden>Optional. Leave blank for the default 0.8.</span>
                   <label>Draft thinking
                     <select value={value.creativeDrafting.reasoningEffort} disabled={saveMutation.isPending || busy} aria-invalid={creativeThinkingError ? true : undefined} aria-describedby={`creative-drafts-help${creativeThinkingError ? ' creative-thinking-error' : ''}`} onChange={e => change(current => ({...current, creativeDrafting: {...current.creativeDrafting, reasoningEffort: e.target.value as ReasoningEffort}}))}>
                       {creativeReasoningOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -244,7 +244,7 @@ export function ModelsEditor({csrf, stale, currentRevision, setDirty, workflowHr
                     </select>
                   </label>
                   <label>Draft temperature
-                    <input type="number" min={0} max={2} step="any" inputMode="decimal" placeholder="Provider default" value={value.creativeDrafting.temperature} disabled={saveMutation.isPending || busy} aria-invalid={creativeTemperatureError ? true : undefined} aria-describedby={`creative-drafts-help creative-temperature-hint${creativeTemperatureError ? ' creative-temperature-error' : ''}`} onChange={e => change(current => ({...current, creativeDrafting: {...current.creativeDrafting, temperature: e.target.value}}))}/>
+                    <input type="number" min={0} max={2} step="any" inputMode="decimal" placeholder="Default (0.8)" value={value.creativeDrafting.temperature} disabled={saveMutation.isPending || busy} aria-invalid={creativeTemperatureError ? true : undefined} aria-describedby={`creative-drafts-help creative-temperature-hint${creativeTemperatureError ? ' creative-temperature-error' : ''}`} onChange={e => change(current => ({...current, creativeDrafting: {...current.creativeDrafting, temperature: e.target.value}}))}/>
                   </label>
                 </div>
                 {creativeThinkingError && <p role="alert" className="field-error" id="creative-thinking-error">{creativeThinkingError}</p>}

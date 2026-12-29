@@ -862,7 +862,19 @@ summary {
 .progress-stage.current .progress-stage-index { background: var(--gold); border-color: var(--gold); color: #21191c; }
 .progress-stage.complete .progress-stage-index { border-color: var(--gold); color: var(--gold); }
 .progress-stage.skipped { border-style: dashed; opacity: .85; }
+.progress-parallels { margin: 16px 0; padding-top: 16px; border-top: 1px solid var(--edge); min-width: 0; }
+.progress-parallels h3 { margin: 0 0 4px; }
+.progress-parallels > p { max-width: 75ch; font-size: .92rem; margin-bottom: 12px; }
+.progress-parallel-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.progress-parallel-item { flex: 1 1 0; min-width: 0; border-top: 1px solid var(--edge); padding-top: 10px; overflow-wrap: anywhere; }
+.progress-parallel-item h4 { margin: 0 0 4px; font: 700 1.08rem/1.2 Georgia, serif; }
+.progress-parallel-item p { margin: 0; font-size: .92rem; }
+.progress-parallel-item p + p { margin-top: 4px; }
+.progress-parallel-item .text-button { margin-top: 4px; }
 .progress-outcome p + p { margin-top: 8px; }
+@media (min-width: 760px) {
+  .progress-parallel-list { flex-direction: row; align-items: stretch; gap: 24px; }
+}
 @media (max-width: 700px) {
   .run-actions > a.button { flex: 1 1 140px; justify-content: center; }
   .progress-stage { align-items: flex-start; }
